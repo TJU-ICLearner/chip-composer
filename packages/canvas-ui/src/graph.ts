@@ -167,6 +167,8 @@ export function expandBundles(state: CanvasState, edges: CanvasEdge[], open: Ope
         signalKind,
         clockDomain: member.clockDomain ?? edge.clockDomain,
         resetDomain: member.resetDomain ?? edge.resetDomain,
+        powerDomain: member.powerDomain ?? edge.powerDomain,
+        powerCrossing: member.powerCrossing ?? edge.powerCrossing,
         cdcCrossing: member.cdcCrossing ?? edge.cdcCrossing,
         cdcClassification: member.cdcClassification ?? edge.cdcClassification,
         cdcKind: member.cdcKind ?? edge.cdcKind,

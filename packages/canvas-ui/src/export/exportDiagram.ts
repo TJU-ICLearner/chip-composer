@@ -181,7 +181,8 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
     const style = computed(card);
     const railKind = card.getAttribute('data-kind');
     const railColor = signalColor(railKind === 'top_inputs' ? 'bus_ctrl' : railKind === 'top_outputs' ? 'irq' : 'bus_data');
-    const border = rail ? paint(style.getPropertyValue('--rail-color'), railColor) : palette.border;
+    const border = rail ? paint(style.getPropertyValue('--rail-color'), railColor) :
+      paint(style.getPropertyValue('--power-domain').trim(), palette.border);
     const surface = paint(style.backgroundColor, palette.surface);
     include(box);
     const group = add(cards, 'g', { 'data-kind': rail ? 'boundary-rail' : 'node' });
@@ -257,7 +258,7 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
     const color = ink(computed(row).getPropertyValue('--signal-color'), signalColor('signal'));
     return [{ kind: undefined, color, label: `${name} · ${count}` }];
   });
-  const legendItems = domainLegend === 'clock' || domainLegend === 'reset' ? domainItems : signalKinds.flatMap((kind) => {
+  const legendItems = domainLegend && domainLegend !== 'semantic' ? domainItems : signalKinds.flatMap((kind) => {
     const row = legendRows.find((element) => element.classList.contains(`signal-${kind}`));
     const count = textOf(row?.querySelector('.signal-legend-count') ?? null) || counts.get(kind);
     const name = textOf(row?.querySelector('.signal-legend-label') ?? null) || strings('en').signalLabels[kind];

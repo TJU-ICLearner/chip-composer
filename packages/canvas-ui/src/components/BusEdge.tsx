@@ -4,7 +4,7 @@ import { cdcStatus, crossingColors, type DomainMode } from '../domains';
 import { inferSignalKind, structuredMembers } from '../graph';
 import { strings } from '../i18n';
 import type { Point } from '../layout/geometry';
-import type { CanvasEdge, Language, SignalKind, Theme } from '../types';
+import type { CanvasEdge, Language, PowerCrossing, SignalKind, Theme } from '../types';
 import type { Crossing } from './SyncInsertPopover';
 
 export type BusFlowEdge = Edge<{
@@ -61,6 +61,14 @@ function moveToward(from: Point, to: Point, radius: number) {
   return `${from.x + (to.x - from.x) * scale},${from.y + (to.y - from.y) * scale}`;
 }
 
+function powerCrossingBadges(wire: CanvasEdge) {
+  const crossings = new Map<string, PowerCrossing>();
+  for (const crossing of [wire.powerCrossing, ...structuredMembers(wire).map((member) => member.powerCrossing)]) {
+    if (crossing) crossings.set(JSON.stringify(crossing), crossing);
+  }
+  return [...crossings];
+}
+
 function routedPath(points: Point[], sliceLabelFraction?: number) {
   let path = `M${points[0].x},${points[0].y}`;
   let labelX = 0;
@@ -110,7 +118,9 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const rdc = wire.rdcCrossing?.waived ? undefined : wire.rdcCrossing;
   const [fromClock, toClock] = cdc ? [cdc.sourceDomain, cdc.targetDomain] : data.clockEndpoints ?? [wire.clockDomain ?? '?', '?'];
   const crossing = rdc && (domain?.mode === 'reset' || !status) ? 'rdc' : status;
-  const stroke = crossing ? crossingColors[crossing][theme] : domain?.color;
+  const powerMode = domain?.mode === 'power';
+  const powerBadges = powerMode ? powerCrossingBadges(wire) : [];
+  const stroke = crossing && !powerMode ? crossingColors[crossing][theme] : domain?.color;
   const health = wire.hasError ? 'error' : wire.hasWarning || wire.isStale ? 'warning' : '';
   const matches = domain?.matches ?? (activeSignalFilter ? activeSignalFilter === kind : undefined);
   const visible = traced ?? matches;
@@ -139,21 +149,21 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
     {label && wire.invert ? ` ${label}` : label}</>;
   return (
     <>
-      {status === 'unplanned' && <>
+      {!powerMode && status === 'unplanned' && <>
         <path d={path} className={`cdc-halo cdc-outer-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
           stroke={crossingColors.cdcHalo[theme]} />
         <path d={path} className={`cdc-halo cdc-inner-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
           stroke={crossingColors.unplanned[theme]} />
       </>}
-      {rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+      {!powerMode && rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
         stroke={crossingColors.rdc[theme]} />}
       <BaseEdge id={props.id} path={path} interactionWidth={18}
         style={{ strokeDasharray: 'none', stroke, '--signal-color': stroke } as CSSProperties}
         {...signalMarkerProps(kind, markerPrefix, stroke)}
         className={['bus-edge', `signal-${kind}`, wire.concatTarget && 'concat-wire', health, filterClass,
-          domain && 'domain-wire', status && `cdc-crossing cdc-${status}`, rdc && 'rdc-crossing',
+          domain && 'domain-wire', !powerMode && status && `cdc-crossing cdc-${status}`, !powerMode && rdc && 'rdc-crossing',
           (active || selected) && 'active'].filter(Boolean).join(' ')} />
-      {(label || wire.invert || isInterface || status || rdc || slice) && <EdgeLabelRenderer>
+      {(label || wire.invert || isInterface || (!powerMode && (status || rdc)) || slice || powerBadges.length > 0) && <EdgeLabelRenderer>
         <div className="edge-label-stack" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           onContextMenu={(event) => {
             if (!data.onWireContext) return;
@@ -162,14 +172,24 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
             data.onWireContext(wire, { x: event.clientX, y: event.clientY });
           }}>
           {isInterface && <span className={`edge-badge interface-badge ${colorClass}`}>IF{wire.interfaceType && ` · ${wire.interfaceType}`}</span>}
-          {status === 'planned' && <span className={`edge-badge cdc-badge planned ${colorClass}`} title={copy.plannedCdc}>
+          {powerBadges.map(([key, power]) => {
+            const route = `${power.srcDomain} → ${power.dstDomain}`;
+            const protection = [power.needsIso && 'ISO', power.needsLs && 'LS'].filter(Boolean).join('+');
+            const protectedWire = power.classification === 'protected';
+            const label = protection || (protectedWire && /level|\bls\b/i.test(power.protectedKind ?? '') ? 'LS' : 'ISO');
+            return <span key={key} className={`edge-badge power-crossing-badge ${colorClass}`} data-protection={power.classification}
+              title={[protectedWire ? copy.protectedCrossing : copy.unprotectedCrossing, route, power.protectedKind].filter(Boolean).join(' · ')}>
+              {protectedWire ? `${label} ✓` : `⚠ ${label} · ${route}`}
+            </span>;
+          })}
+          {!powerMode && status === 'planned' && <span className={`edge-badge cdc-badge planned ${colorClass}`} title={copy.plannedCdc}>
             CDC ✓{wire.cdcKind && ` · ${wire.cdcKind}`}
           </span>}
-          {status === 'unplanned' && (syncEditable ? <button type="button" aria-haspopup="dialog" title={copy.quickSyncHint}
+          {!powerMode && status === 'unplanned' && (syncEditable ? <button type="button" aria-haspopup="dialog" title={copy.quickSyncHint}
             className={`edge-badge cdc-badge unplanned edge-command nodrag nopan ${colorClass}`}
             onClick={(event) => quickInsert(event, 'cdc')}>{cdcLabel}</button> :
             <span className={`edge-badge cdc-badge unplanned ${colorClass}`} title={copy.unplannedCdc}>{cdcLabel}</span>)}
-          {rdc && (syncEditable && rdc.classification !== 'planned' ? <button type="button" aria-haspopup="dialog" title={copy.quickSyncHint}
+          {!powerMode && rdc && (syncEditable && rdc.classification !== 'planned' ? <button type="button" aria-haspopup="dialog" title={copy.quickSyncHint}
             className={`edge-badge rdc-badge edge-command nodrag nopan ${colorClass}`}
             onClick={(event) => quickInsert(event, 'rdc')}>{rdcLabel}</button> :
             <span className={`edge-badge rdc-badge ${colorClass}`} title={copy.rdc}>{rdcLabel}</span>)}

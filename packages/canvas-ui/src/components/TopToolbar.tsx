@@ -2,12 +2,15 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { busToggleLabel, strings } from '../i18n';
 import type { ColorMode, DiagramFormat, FileKind, Language, Theme, VerilatorResult } from '../types';
 
-const colorModes = ['semantic', 'clock', 'reset'] as const;
+const colorModes = ['semantic', 'clock', 'reset', 'power'] as const;
+export type SignoffView = 'clockResetTrees' | 'addressMapMatrix' | 'dftBroadcast';
+const signoffViews = ['clockResetTrees', 'addressMapMatrix', 'dftBroadcast'] as const;
 
 interface Props {
   language: Language;
   colorMode: ColorMode;
   onColorMode: (mode: ColorMode) => void;
+  onOpenView: (view: SignoffView) => void;
   theme: Theme;
   folded: boolean;
   cursor?: { fileKind: FileKind; line: number };
@@ -40,6 +43,9 @@ export function TopToolbar(props: Props) {
   const themeLabel = theme === 'light' ? copy.switchDark : copy.switchLight;
   const more = language === 'zh' ? '更多操作' : 'More actions';
   const menu = useRef<HTMLDetailsElement>(null);
+  const views = useRef<HTMLDivElement>(null);
+  const viewsButton = useRef<HTMLButtonElement>(null);
+  const [viewsOpen, setViewsOpen] = useState(false);
   const toolbar = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
@@ -51,6 +57,16 @@ export function TopToolbar(props: Props) {
     observer.observe(area);
     return () => observer.disconnect();
   }, []);
+  useLayoutEffect(() => {
+    if (!viewsOpen) return;
+    const element = views.current;
+    if (!element) return;
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !element?.contains(event.target)) setViewsOpen(false);
+    }
+    element.ownerDocument.addEventListener('pointerdown', dismiss);
+    return () => element.ownerDocument.removeEventListener('pointerdown', dismiss);
+  }, [viewsOpen]);
   const secondaryActions = <>
     {props.onSyncDiff && <button type="button" aria-expanded={Boolean(props.syncDiffOpen)}
       onClick={props.onSyncDiff}>{copy.syncDiff}</button>}
@@ -98,6 +114,26 @@ export function TopToolbar(props: Props) {
               aria-label={copy.colorModes[mode]} title={copy.colorModes[mode]} onClick={() => props.onColorMode(mode)}>
               {copy.compactColorModes[mode]}
             </button>)}
+          </div>
+          <div ref={views} className="toolbar-views" onKeyDown={(event) => {
+            if (event.key !== 'Escape' || !viewsOpen) return;
+            event.stopPropagation();
+            setViewsOpen(false);
+            viewsButton.current?.focus();
+          }} onBlur={(event) => {
+            if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setViewsOpen(false);
+          }}>
+            <button ref={viewsButton} type="button" className="toolbar-views-trigger" aria-expanded={viewsOpen}
+              onClick={() => setViewsOpen((open) => !open)}>
+              {copy.views} <span aria-hidden="true">▾</span>
+            </button>
+            {viewsOpen && <div className="toolbar-more-items">
+              {signoffViews.map((view) => <button key={view} type="button" aria-haspopup="dialog" onClick={() => {
+                setViewsOpen(false);
+                viewsButton.current?.focus();
+                props.onOpenView(view);
+              }}>{copy[view]}</button>)}
+            </div>}
           </div>
           {narrow ? <details ref={menu} className="toolbar-more" onKeyDown={(event) => {
             if (event.key === 'Escape') {

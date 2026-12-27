@@ -3,14 +3,17 @@ import { Background, ConnectionMode, getViewportForBounds, MiniMap, ReactFlow, R
   type Connection, type OnConnectEnd, type OnConnectStart, type OnNodesChange, type Viewport } from '@xyflow/react';
 import type { HostBridge } from './bridge';
 import { pinBitRange, pinCanDrive, pinCanReceive, type SliceConnection } from './bitSlices';
+import { AddressMapDrawer } from './components/AddressMapDrawer';
 import { BitSliceModal, type BitSlicePrompt } from './components/BitSliceModal';
 import { BreadcrumbBar } from './components/BreadcrumbBar';
 import { BoundaryPortNode, type BoundaryFlowNode } from './components/BoundaryPortNode';
 import { BusEdge, SignalMarkers, type BusFlowEdge } from './components/BusEdge';
 import { CanvasSearch } from './components/CanvasSearch';
 import { CanvasMenu } from './components/CanvasMenu';
+import { ClockResetTreeDrawer } from './components/ClockResetTreeDrawer';
 import { ConcatNode, type ConcatFlowNode } from './components/ConcatNode';
 import { CrossTraceDrawer } from './components/CrossTraceDrawer';
+import { DftBroadcastModal } from './components/DftBroadcastModal';
 import { EdgeActionMenu } from './components/EdgeActionMenu';
 import { FsmDrawer } from './components/FsmDrawer';
 import { GlueConcatDialog } from './components/GlueConcatDialog';
@@ -24,9 +27,9 @@ import { StitchReview } from './components/StitchReview';
 import { SyncDiffPanel } from './components/SyncDiffPanel';
 import { SyncInsertPopover, type Crossing } from './components/SyncInsertPopover';
 import { TieOffPopover, type TieOffPrompt } from './components/TieOffPopover';
-import { TopToolbar } from './components/TopToolbar';
+import { TopToolbar, type SignoffView } from './components/TopToolbar';
 import { WidthMappingPopover } from './components/WidthMappingPopover';
-import { buildDomainView, cdcStatus } from './domains';
+import { buildDomainView, cdcStatus, unassignedPower } from './domains';
 import { exportCanvasToSvg, svgToPngDataUrl } from './export/exportDiagram';
 import { allGroups, classifyEdges, concatGraph, connectionEndpoints, expandBundles, presentationState,
   structuredMembers, syncIds, type DisplayEdge } from './graph';
@@ -55,7 +58,7 @@ type SmartConnectResult = Extract<CanvasMessage, { type: 'smartConnectResult' }>
 type PinHit = { nodeId: string; endpoint?: string };
 type SearchHit = PinHit | { edgeId: string } | { pins: PinHit[] };
 type Surface = 'open' | 'edge' | 'instance' | 'concat' | 'mapping' | 'tie' | 'review' | 'context' | 'layout' | 'canvas' | 'regions' |
-  'syncDiff' | 'syncInsert' | 'bitSlice' | 'crossTrace' | 'bubbleUp';
+  'syncDiff' | 'syncInsert' | 'bitSlice' | 'crossTrace' | 'bubbleUp' | 'dft';
 type Command = EditMessage | Extract<HostMessage, { type: 'requestSyncDiff' | 'applySyncDiff' | 'saveRegions' |
   'traceCrossHierarchy' | 'bubbleUpToTop' }> |
   { [K in Extract<HostMessage, RequestContext>['type']]:
@@ -162,6 +165,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const [colorMode, setColorMode] = useState<ColorMode>('semantic');
   const [domainFilter, setDomainFilter] = useState<string | null>(null);
   const [fsmNodeId, setFsmNodeId] = useState<string>();
+  const [signoffView, setSignoffView] = useState<SignoffView>();
   const root = useRef<HTMLElement>(null);
   const overlays = useRef<HTMLDivElement>(null);
   const project = useRef('');
@@ -234,6 +238,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     setInstanceEditor(undefined);
     setConcatEndpoint(undefined);
     setFsmNodeId(undefined);
+    setSignoffView(undefined);
     setSearchOpen(false);
     setSyncDiffOpen(false);
     setCanvasMenu(undefined);
@@ -518,7 +523,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     if (activeSignalFilter && !signalCounts.has(activeSignalFilter)) setActiveSignalFilter(null);
   }, [activeSignalFilter, signalCounts]);
   useEffect(() => {
-    if (domainFilter && !domainView?.legend.some(({ domain }) => domain === domainFilter)) setDomainFilter(null);
+    if (domainFilter !== null && !domainView?.legend.some(({ domain }) => domain === domainFilter)) setDomainFilter(null);
   }, [domainFilter, domainView]);
 
   const layoutInput = useMemo(() => JSON.stringify([
@@ -778,24 +783,29 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         onActivate: (trace) => trace || readOnly ? tracePin(card.concatTarget!) : editConcat(card.concatTarget!),
       },
     }];
-    if (card.kind === 'ip') return [{
-      ...node, selectable: !readOnly, selected: selectedIps.has(card.id), type: 'ipNode', dragHandle: '.ip-header', data: {
-        ...data, card: !card.clockDomains?.length && clockInfo.byNode.get(card.id)?.domains.size
-          ? { ...card, clockDomains: Array.from(clockInfo.byNode.get(card.id)!.domains) } : card,
-        showClockDomains: clockInfo.multiDomain, cdcCount: clockInfo.byNode.get(card.id)?.crossings,
-        domainMode: colorMode === 'semantic' ? undefined : colorMode,
-        onOpenFsm: () => { closePopovers(); setFsmNodeId(card.id); },
-        onPromote: promote, onEditTieOff: editTieOff,
-        onEditInstance: (node, x, y) => editInstance(node, { x, y }),
-        onPinFilter: (filter) => {
-          requestedAnchor.current = { id: card.id, point: position };
-          setPinFilters((previous) => ({ ...previous, [card.id]: filter }));
+    if (card.kind === 'ip') {
+      const powerKey = card.powerDomain ?? unassignedPower;
+      return [{
+        ...node, selectable: !readOnly, selected: selectedIps.has(card.id), type: 'ipNode', dragHandle: '.ip-header', data: {
+          ...data, card: !card.clockDomains?.length && clockInfo.byNode.get(card.id)?.domains.size
+            ? { ...card, clockDomains: Array.from(clockInfo.byNode.get(card.id)!.domains) } : card,
+          showClockDomains: clockInfo.multiDomain, cdcCount: clockInfo.byNode.get(card.id)?.crossings,
+          domainMode: colorMode === 'semantic' ? undefined : colorMode,
+          powerColor: colorMode === 'power' && domainView ? domainView.color(powerKey) : undefined,
+          powerMatch: colorMode === 'power' && domainFilter !== null ? powerKey === domainFilter : undefined,
+          onOpenFsm: () => { closePopovers(); setFsmNodeId(card.id); },
+          onPromote: promote, onEditTieOff: editTieOff,
+          onEditInstance: (node, x, y) => editInstance(node, { x, y }),
+          onPinFilter: (filter) => {
+            requestedAnchor.current = { id: card.id, point: position };
+            setPinFilters((previous) => ({ ...previous, [card.id]: filter }));
+          },
+          onSetFloating: (endpoint, floating) => sendRequest('canvas', { type: 'setFloating', endpoint, floating }),
+          onDrillDown: enterModule,
+          onRevealRtl: (path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line }),
         },
-        onSetFloating: (endpoint, floating) => sendRequest('canvas', { type: 'setFloating', endpoint, floating }),
-        onDrillDown: enterModule,
-        onRevealRtl: (path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line }),
-      },
-    }];
+      }];
+    }
     return [{
       ...node, type: 'boundaryPort', dragHandle: '.boundary-header', data: {
         ...data, card: { ...card, kind: card.kind },
@@ -844,7 +854,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       const domains = domainView?.byWire.get(edge.id);
       const domain = domainView && domains && colorMode !== 'semantic' ? {
         mode: colorMode, color: domainView.color(domains.primary),
-        matches: domainFilter ? domains.domains.has(domainFilter) : undefined,
+        matches: domainFilter !== null ? domains.domains.has(domainFilter) : undefined,
       } : undefined;
       return {
         id: edge.id, source: edge.sourceNode, sourceHandle: edge.sourceHandle, target: edge.targetNode, targetHandle: edge.targetHandle,
@@ -979,7 +989,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || fsmCard || bitSlice) return;
+      if (event.defaultPrevented || event.isComposing || fsmCard || bitSlice || signoffView === 'dftBroadcast') return;
       const target = event.target instanceof Element ? event.target : null;
       const focused = root.current?.ownerDocument.activeElement;
       const typing = target?.closest(textEntry) || focused?.closest(textEntry);
@@ -992,7 +1002,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       }
       if (typing || event.repeat) return;
       const hasPopover = Boolean(menuWire || prompt || tiePrompt || editedInstance || concatTarget || searchOpen ||
-        canvasMenu || review || batchDelete || syncDiffOpen || crossTrace || syncInsert);
+        canvasMenu || review || batchDelete || syncDiffOpen || crossTrace || syncInsert || signoffView);
       if (event.key === 'Escape' && (hasPopover || trace || selected.size || selectedIps.size || searchHit)) {
         event.preventDefault();
         closePopovers();
@@ -1019,7 +1029,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       }
       if (readOnly) return;
       if (!prompt && !tiePrompt && !editedInstance && !concatTarget && !searchOpen && !canvasMenu && !review && !batchDelete &&
-        !syncDiffOpen && !crossTrace && !syncInsert &&
+        !syncDiffOpen && !crossTrace && !syncInsert && !signoffView &&
         (event.key === 'Delete' || event.key === 'Backspace')) {
         const wires = displayedEdges.filter((edge) => selected.has(edge.id) && !edge.concatTarget);
         if (wires.length) {
@@ -1037,7 +1047,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [batchDelete, bitSlice, canvasMenu, closePopovers, concatTarget, crossTrace, disconnect, displayedEdges, editedInstance, fsmCard, menuWire, navigateBreadcrumb,
     openSearch, parentDepth, prompt, readOnly, review, searchHit, searchOpen, selected, selectedIps, sendRequest, showEdgeMenu,
-    syncDiffOpen, syncInsert, tiePrompt, trace]);
+    signoffView, syncDiffOpen, syncInsert, tiePrompt, trace]);
 
   function savePositions(dragged: FlowNode[]) {
     const ids = new Set(dragged.map(({ id }) => id));
@@ -1338,6 +1348,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
               setActiveSignalFilter(null);
               setDomainFilter(null);
             }}
+            onOpenView={(view) => { closePopovers(); setSignoffView(view); }}
             searchOpen={searchOpen} minimapOpen={minimapOpen} canExport={readyToExport && !exportRequest}
             onSearch={() => searchOpen ? setSearchOpen(false) : openSearch()}
             onSyncDiff={syncDiff || (context && !readOnly) ? toggleSyncDiff : undefined} syncDiffOpen={syncDiffOpen}
@@ -1388,11 +1399,24 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           </TopToolbar>
           {hasLegend && (domainView && colorMode !== 'semantic' ?
             <SignalLegend mode={colorMode} domains={domainView.legend} language={language} activeFilter={domainFilter}
+              unprotectedCount={colorMode === 'power' ? state?.powerSummary?.unprotectedCount : undefined}
               onFilter={setDomainFilter} markerPrefix={markerPrefix} /> :
             <SignalLegend counts={signalCounts} language={language} activeFilter={activeSignalFilter}
               onFilter={setActiveSignalFilter} markerPrefix={markerPrefix} />)}
         </div>
         {fsmCard && <FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)} />}
+        {signoffView === 'clockResetTrees' && <ClockResetTreeDrawer report={state?.clockResetTrees} language={language}
+          onFocusIp={(nodeId, endpoint) => {
+            selectSearchNode(nodeId, endpoint);
+            if (!readOnly && state?.nodes.some((node) => node.id === nodeId && node.kind === 'ip')) setSelectedIps(new Set([nodeId]));
+          }}
+          onClose={() => setSignoffView(undefined)} />}
+        {signoffView === 'addressMapMatrix' && <AddressMapDrawer report={state?.addressMap} language={language}
+          onClose={() => setSignoffView(undefined)} />}
+        {signoffView === 'dftBroadcast' && <DftBroadcastModal pins={state?.dftPins} language={language} readOnly={readOnly}
+          {...feedback.dft}
+          onClose={() => setSignoffView(undefined)}
+          onBroadcast={(payload) => sendRequest('dft', { type: 'broadcastDft', payload }, () => setSignoffView(undefined))} />}
         {syncInsert && !readOnly && <SyncInsertPopover wire={syncInsert.wire} crossing={syncInsert.crossing} language={language}
           x={canvasAnchor(root.current, syncInsert.anchor).screenX} y={canvasAnchor(root.current, syncInsert.anchor).screenY}
           {...feedback.syncInsert} onClose={() => setSyncInsert(undefined)} onInsert={(syncKind, target) =>

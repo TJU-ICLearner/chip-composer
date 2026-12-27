@@ -1,5 +1,5 @@
 import { acceptanceEdges, acceptanceNodes, endpoints, fixtureEdge, input, leafPort, node, output, previewSubCanvas } from '../preview/fixture';
-import type { CanvasEdge, CanvasFsmInfo } from '../types';
+import type { AddressMapReport, CanvasEdge, CanvasFsmInfo, CanvasState, ClockResetTreeReport, DftPinMatch } from '../types';
 
 const machines: CanvasFsmInfo[] = [
   {
@@ -36,9 +36,17 @@ export function createPreviewState() {
     leafPort(input('apb_fault'), 'left'), leafPort(input('mem_full'), 'left'),
     leafPort(input('sample_low', 8), 'left'), leafPort(input('sample_high', 8), 'left')]).busGroups);
   gpio.fsms = machines;
+  const apb = nodes.find(({ id }) => id === 'u_apb')!;
+  apb.busGroups.push(...node(apb.id, apb.subtitle, [leafPort(input('scan_en'), 'left'),
+    leafPort(input('test_mode', 1, "1'b0"), 'left')]).busGroups);
+  const fifo = nodes.find(({ id }) => id === 'u_fifo')!;
+  fifo.busGroups.push(...node(fifo.id, fifo.subtitle, [leafPort(input('scan_mode', 1, "1'b0"), 'left')]).busGroups);
+  const fifo64 = nodes.find(({ id }) => id === 'u_fifo64')!;
+  fifo64.busGroups.push(...node(fifo64.id, fifo64.subtitle, [leafPort(input('scan_en', 1, "1'b0"), 'left')]).busGroups);
   const sampler = nodes.find(({ id }) => id === 'u_sram_ctrl')!;
   sampler.busGroups.push(...node(sampler.id, sampler.subtitle, [leafPort(output('sample_data', 32, 'bus_data'), 'right')]).busGroups);
-  clocks.busGroups.push(...node(clocks.id, clocks.subtitle, [leafPort(output('clk_peri', 1, 'clock'), 'right')]).busGroups);
+  clocks.busGroups.push(...node(clocks.id, clocks.subtitle, [leafPort(output('clk_peri', 1, 'clock'), 'right'),
+    leafPort(input('test_mode'), 'left')]).busGroups);
   resets.busGroups.push(...node(resets.id, resets.subtitle, [leafPort(output('rst_peri_n', 1, 'reset'), 'right'),
     leafPort(output('rst_mem_n', 1, 'reset'), 'right')]).busGroups);
   for (const ip of nodes.filter(({ kind }) => kind === 'ip')) {
@@ -47,14 +55,17 @@ export function createPreviewState() {
     ip.clockDomains = dualClock ? ['clk_core', 'clk_peri'] : [peripheral ? 'clk_peri' : 'clk_core'];
     ip.resetDomains = ip === resets ? ['rst_core_n', 'rst_peri_n', 'rst_mem_n'] :
       [ip.id === 'u_gpio' ? 'rst_peri_n' : ip.id === 'u_fifo64' ? 'rst_mem_n' : 'rst_core_n'];
+    ip.powerDomain = dualClock ? 'PD_AON' : peripheral ? 'PD_IO' : 'PD_CORE';
   }
   const sync = node('u_cdc_fifo', 'async_fifo', [
     ['WRITE', 'CLOCK', 'left', [input('wr_clk'), input('wr_rst_n')]],
     ['READ', 'CLOCK', 'left', [input('rd_clk'), input('rd_rst_n')]],
     leafPort(input('wr_data', 32), 'left'), leafPort(output('rd_data', 32), 'right'),
+    leafPort(input('scan_en'), 'left'), leafPort(input('mbist_en'), 'left'),
   ]);
   sync.clockDomains = ['clk_core', 'clk_peri'];
   sync.resetDomains = ['rst_core_n', 'rst_peri_n'];
+  sync.powerDomain = 'PD_CORE';
   sync.cdcSyncKind = 'async_fifo';
   nodes.push(sync);
   const pins = endpoints(nodes);
@@ -73,7 +84,8 @@ export function createPreviewState() {
     const targetReset = target.pin.resetDomain ?? target.node.resetDomains?.[0];
     return { ...fixtureEdge(id, from, to, '', {}, pins),
       clockDomain: source.pin.clockDomain ?? targetClock ?? source.node.clockDomains?.[0],
-      resetDomain: source.pin.resetDomain ?? targetReset ?? source.node.resetDomains?.[0], ...metadata };
+      resetDomain: source.pin.resetDomain ?? targetReset ?? source.node.resetDomains?.[0],
+      powerDomain: source.node.powerDomain ?? target.node.powerDomain, ...metadata };
   };
   const connections = acceptanceEdges().map((wire) => {
     const peripheral = wire.targetNode === 'u_gpio' || wire.targetNode === 'u_fifo64';
@@ -81,8 +93,11 @@ export function createPreviewState() {
     const reset = peripheral && wire.sourceEndpoint === 'u_rst_ctrl.srst_n';
     if (clock) return edge(wire.id, 'u_clk_gen.clk_peri', wire.targetEndpoint);
     if (reset) return edge(wire.id, wire.targetNode === 'u_gpio' ? 'u_rst_ctrl.rst_peri_n' : 'u_rst_ctrl.rst_mem_n', wire.targetEndpoint);
-    const { clockDomain, resetDomain } = edge(wire.id, wire.sourceEndpoint, wire.targetEndpoint);
-    return { ...wire, clockDomain, resetDomain };
+    const { clockDomain, resetDomain, powerDomain } = edge(wire.id, wire.sourceEndpoint, wire.targetEndpoint);
+    const powerCrossing = wire.sourceEndpoint === 'u_clk_gen.clk_out' && wire.targetEndpoint === 'u_sram_ctrl.clk'
+      ? { srcDomain: 'PD_AON', dstDomain: 'PD_CORE', needsIso: false, needsLs: true, classification: 'protected' as const, protectedKind: 'LS_HL' }
+      : undefined;
+    return { ...wire, clockDomain, resetDomain, powerDomain, ...(powerCrossing && { powerCrossing }) };
   });
   connections.push(
     edge('demo_wr_clk', 'u_clk_gen.clk_out', 'u_cdc_fifo.wr_clk'),
@@ -91,15 +106,113 @@ export function createPreviewState() {
     edge('demo_rd_rst', 'u_rst_ctrl.rst_peri_n', 'u_cdc_fifo.rd_rst_n'),
     edge('demo_wr_data', 'u_sram_ctrl.rdata', 'u_cdc_fifo.wr_data'),
     edge('demo_planned', 'u_cdc_fifo.rd_data', 'u_gpio.fifo_data', { cdcClassification: 'planned', cdcKind: 'async_fifo',
-      cdcCrossing: { sourceDomain: 'clk_core', targetDomain: 'clk_peri' } }),
+      cdcCrossing: { sourceDomain: 'clk_core', targetDomain: 'clk_peri' },
+      powerCrossing: { srcDomain: 'PD_CORE', dstDomain: 'PD_IO', needsIso: true, needsLs: true, classification: 'protected', protectedKind: 'ISO_LS_CELL' } }),
     edge('demo_unplanned', 'u_apb.pslverr', 'u_gpio.apb_fault', { cdcClassification: 'unplanned',
-      cdcCrossing: { sourceDomain: 'clk_core', targetDomain: 'clk_peri', suggestion: 'Add a synchronizer for apb_fault.' } }),
-    edge('demo_slice_low', 'u_sram_ctrl.sample_data', 'u_gpio.sample_low', { srcSlice: '[7:0]' }),
+      cdcCrossing: { sourceDomain: 'clk_core', targetDomain: 'clk_peri', suggestion: 'Add a synchronizer for apb_fault.' },
+      powerCrossing: { srcDomain: 'PD_CORE', dstDomain: 'PD_IO', needsIso: true, needsLs: true, classification: 'unprotected' } }),
+    edge('demo_slice_low', 'u_sram_ctrl.sample_data', 'u_gpio.sample_low', { srcSlice: '[7:0]',
+      powerCrossing: { srcDomain: 'PD_CORE', dstDomain: 'PD_IO', needsIso: true, needsLs: false, classification: 'unprotected' } }),
     edge('demo_slice_high', 'u_sram_ctrl.sample_data', 'u_gpio.sample_high', { srcSlice: '[23:16]' }),
     edge('demo_rdc', 'u_fifo64.full', 'u_gpio.mem_full', { resetDomain: 'rst_mem_n',
       rdcCrossing: { srcResetDomain: 'rst_mem_n', dstResetDomain: 'rst_peri_n', classification: 'unplanned' } }),
   );
-  return { nodes, connections };
+  const clockResetTrees: ClockResetTreeReport = {
+    clockTrees: [{
+      label: 'TOP:clk_in', endpoint: 'TOP:clk_in',
+      children: [{
+        label: 'u_clk_gen (clk_gen)', nodeId: 'u_clk_gen', endpoint: 'u_clk_gen.clk_in',
+        children: [
+          {
+            label: 'clk_core (u_clk_gen.clk_out)',
+            children: [
+              { label: 'u_rst_ctrl.clk', nodeId: 'u_rst_ctrl', endpoint: 'u_rst_ctrl.clk' },
+              { label: 'u_apb.pclk', nodeId: 'u_apb', endpoint: 'u_apb.pclk' },
+              { label: 'u_sram_ctrl.clk', nodeId: 'u_sram_ctrl', endpoint: 'u_sram_ctrl.clk' },
+              { label: 'u_fifo.clk', nodeId: 'u_fifo', endpoint: 'u_fifo.clk' },
+              { label: 'u_cdc_fifo.wr_clk', nodeId: 'u_cdc_fifo', endpoint: 'u_cdc_fifo.wr_clk' },
+            ],
+          },
+          {
+            label: 'clk_peri (u_clk_gen.clk_peri)',
+            children: [
+              { label: 'u_gpio.clk', nodeId: 'u_gpio', endpoint: 'u_gpio.clk' },
+              { label: 'u_fifo64.clk', nodeId: 'u_fifo64', endpoint: 'u_fifo64.clk' },
+              { label: 'u_cdc_fifo.rd_clk', nodeId: 'u_cdc_fifo', endpoint: 'u_cdc_fifo.rd_clk' },
+            ],
+          },
+        ],
+      }],
+    }],
+    resetTrees: [{
+      label: 'TOP:arst_n', endpoint: 'TOP:arst_n', polarity: 'active_low',
+      children: [{
+        label: 'u_rst_ctrl (rst_ctrl)', nodeId: 'u_rst_ctrl', endpoint: 'u_rst_ctrl.arst_n', polarity: 'active_low',
+        children: [
+          {
+            label: 'rst_core_n (u_rst_ctrl.srst_n)', polarity: 'active_low',
+            children: [
+              { label: 'u_apb.presetn', nodeId: 'u_apb', endpoint: 'u_apb.presetn', polarity: 'active_low' },
+              { label: 'u_sram_ctrl.rst_n', nodeId: 'u_sram_ctrl', endpoint: 'u_sram_ctrl.rst_n', polarity: 'active_low' },
+              { label: 'u_fifo.rst_n', nodeId: 'u_fifo', endpoint: 'u_fifo.rst_n', polarity: 'active_low' },
+            ],
+          },
+          {
+            label: 'rst_peri_n (u_rst_ctrl.rst_peri_n)', polarity: 'active_low',
+            children: [
+              { label: 'u_gpio.rst_n', nodeId: 'u_gpio', endpoint: 'u_gpio.rst_n', polarity: 'active_low' },
+              { label: 'u_cdc_fifo.rd_rst_n', nodeId: 'u_cdc_fifo', endpoint: 'u_cdc_fifo.rd_rst_n', polarity: 'active_low' },
+            ],
+          },
+          {
+            label: 'rst_mem_n (u_rst_ctrl.rst_mem_n)', polarity: 'active_high',
+            children: [
+              { label: 'u_fifo64.rst_n', nodeId: 'u_fifo64', endpoint: 'u_fifo64.rst_n', polarity: 'active_low' },
+            ],
+          },
+        ],
+      }],
+    }],
+    issues: [{ code: 'RESET_POLARITY_MISMATCH', message: 'u_fifo64.rst_n expects active_low but receives active_high domain rst_mem_n.' }],
+  };
+  const addressMap: AddressMapReport = {
+    regions: [
+      { id: 'reg_apb', slave: 'u_apb', start: '0x4000_0000', end: '0x4000_0FFF', protocol: 'APB' },
+      { id: 'reg_gpio', slave: 'u_gpio', start: '0x4000_0800', end: '0x4000_17FF', protocol: 'APB' },
+      { id: 'reg_sram', slave: 'u_sram_ctrl', start: '0x4001_0000', end: '0x4001_FFFF', protocol: 'SRAM' },
+      { id: 'reg_fifo64', slave: 'u_fifo64', start: '0x4002_0000', end: '0x4002_0FFF', protocol: 'FIFO' },
+    ],
+    issues: [{ code: 'ADDR_OVERLAP', message: 'u_apb (0x4000_0000 – 0x4000_0FFF) overlaps u_gpio (0x4000_0800 – 0x4000_17FF).',
+      regionIds: ['reg_apb', 'reg_gpio'] }],
+    matrix: {
+      masters: ['u_apb', 'u_sram_ctrl', 'u_cdc_fifo'],
+      slaves: ['u_gpio', 'u_fifo', 'u_fifo64', 'u_cdc_fifo'],
+      links: [
+        { master: 'u_apb', slave: 'u_gpio', protocol: 'APB' },
+        { master: 'u_sram_ctrl', slave: 'u_cdc_fifo', protocol: 'SRAM' },
+        { master: 'u_sram_ctrl', slave: 'u_gpio', protocol: 'BUS' },
+        { master: 'u_cdc_fifo', slave: 'u_gpio', protocol: 'FIFO' },
+      ],
+    },
+  };
+  const powerSummary: NonNullable<CanvasState['powerSummary']> = {
+    domains: [
+      { name: 'PD_AON', voltage: 0.85, alwaysOn: true },
+      { name: 'PD_CORE', voltage: 0.75, alwaysOn: false },
+      { name: 'PD_IO', voltage: 1.8, alwaysOn: false },
+    ],
+    unprotectedCount: 2,
+  };
+  const dftPins: DftPinMatch[] = [
+    { signalKind: 'scan_en', endpoint: 'u_apb.scan_en', connected: false, tieOff: null },
+    { signalKind: 'scan_en', endpoint: 'u_fifo64.scan_en', connected: false, tieOff: "1'b0" },
+    { signalKind: 'scan_en', endpoint: 'u_cdc_fifo.scan_en', connected: false, tieOff: null },
+    { signalKind: 'scan_mode', endpoint: 'u_fifo.scan_mode', connected: false, tieOff: "1'b0" },
+    { signalKind: 'mbist_en', endpoint: 'u_cdc_fifo.mbist_en', connected: false, tieOff: null },
+    { signalKind: 'test_mode', endpoint: 'u_apb.test_mode', connected: false, tieOff: "1'b0" },
+    { signalKind: 'test_mode', endpoint: 'u_clk_gen.test_mode', connected: true, tieOff: null },
+  ];
+  return { nodes, connections, clockResetTrees, addressMap, powerSummary, dftPins };
 }
 
 export function createPreviewLevel(module: string) {
