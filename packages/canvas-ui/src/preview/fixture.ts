@@ -157,7 +157,7 @@ function bundle(edges: CanvasEdge[], pins: ReturnType<typeof endpoints>) {
   for (const edge of edges) {
     const left = pins.get(edge.sourceEndpoint)!;
     const right = pins.get(edge.targetEndpoint)!;
-    if (left.group.protocol === 'CLOCK' || right.group.protocol === 'CLOCK' || edge.mappingLabel || edge.isInout || edge.invert ||
+    if (left.group.protocol === 'CLOCK' || right.group.protocol === 'CLOCK' || edge.mappingLabel || edge.srcSlice || edge.dstSlice || edge.isInout || edge.invert ||
       edge.cdcClassification || edge.cdcCrossing || edge.rdcCrossing) continue;
     const key = JSON.stringify([left.group.id, right.group.id, edge.clockDomain, edge.resetDomain]);
     if (!groups.has(key)) groups.set(key, []);
@@ -231,10 +231,14 @@ export function acceptanceState(connections: CanvasEdge[], folded: boolean, sour
     .map((edge) => [edge.sourceEndpoint, edge.netName]));
   const net = (endpoint: string) => endpoint.startsWith('TOP:') ? endpoint.slice(4) : renamed.get(endpoint) ?? endpoint.replace('.', '__');
   const concat = (sources: string[]) => `{${sources.map(net).join(', ')}}`;
+  const slicedInputs = new Set(edges.filter((edge) => edge.dstSlice && pins.get(edge.targetEndpoint)?.node.kind === 'ip')
+    .map(({ targetEndpoint }) => targetEndpoint));
+  const sliceWire = (endpoint: string) => `${endpoint.replace('.', '__')}__slice`;
   for (const { node, pin } of pins.values()) {
     if (node.kind === 'ip' && pin.direction === 'OUTPUT' && !pin.isFloating) {
       wrapper.push(`  wire ${pin.range ? `${pin.range} ` : ''}${net(pin.endpoint)};`);
     }
+    if (slicedInputs.has(pin.endpoint)) wrapper.push(`  wire ${pin.range ? `${pin.range} ` : ''}${sliceWire(pin.endpoint)};`);
   }
   wrapper.push('');
   for (const ip of ipNodes) {
@@ -247,7 +251,8 @@ export function acceptanceState(connections: CanvasEdge[], folded: boolean, sour
       const driver = edges.find((edge) => edge.targetEndpoint === pin.endpoint);
       const signal = driver ? net(driver.sourceEndpoint) : pin.direction === 'OUTPUT' && !pin.isFloating ? net(pin.endpoint) : '';
       const sources = concats[pin.endpoint];
-      const value = driver ? mappedSignal(driver, signal, pins) : sources ? concat(sources) : signal || pin.tieOff;
+      const value = slicedInputs.has(pin.endpoint) ? sliceWire(pin.endpoint) :
+        driver ? mappedSignal(driver, signal, pins) : sources ? concat(sources) : signal || pin.tieOff;
       wrapper.push(`    .${pin.portName}(${value})${index === ipPins.length - 1 ? '' : ','}`);
       pin.verilogLine = wrapper.length;
       assignLine('verilog', wrapper.length, ip.id, pin.endpoint);
@@ -265,13 +270,15 @@ export function acceptanceState(connections: CanvasEdge[], folded: boolean, sour
   for (const edge of edges) {
     const source = pins.get(edge.sourceEndpoint)!;
     const target = pins.get(edge.targetEndpoint)!;
-    yaml.push(`  - {source: '${edge.sourceEndpoint}', target: '${edge.targetEndpoint}'${edge.mappingLabel ? `, mapping: "${edge.mappingLabel}"` : ''}${edge.invert ? ', invert: true' : ''}}`);
+    const slices = `${edge.srcSlice ? `, src_slice: '${edge.srcSlice}'` : ''}${edge.dstSlice ? `, dst_slice: '${edge.dstSlice}'` : ''}`;
+    yaml.push(`  - {source: '${edge.sourceEndpoint}', target: '${edge.targetEndpoint}'${edge.mappingLabel ? `, mapping: "${edge.mappingLabel}"` : ''}${slices}${edge.invert ? ', invert: true' : ''}}`);
     edge.yamlLine = yaml.length;
     source.pin.yamlLine ??= edge.yamlLine;
     target.pin.yamlLine ??= edge.yamlLine;
     source.pin.connected = target.pin.connected = true;
-    if (target.node.kind === 'top_outputs') {
-      wrapper.push(`  assign ${net(edge.targetEndpoint)} = ${mappedSignal(edge, net(edge.sourceEndpoint), pins)};`);
+    if (target.node.kind === 'top_outputs' || slicedInputs.has(edge.targetEndpoint)) {
+      const targetNet = target.node.kind === 'top_outputs' ? net(edge.targetEndpoint) : sliceWire(edge.targetEndpoint);
+      wrapper.push(`  assign ${targetNet}${edge.dstSlice ?? ''} = ${mappedSignal(edge, net(edge.sourceEndpoint), pins)};`);
       edge.verilogLine = wrapper.length;
     } else edge.verilogLine = target.pin.verilogLine;
     const refs = [edge.id, source.node.id, target.node.id, source.pin.endpoint, target.pin.endpoint];
@@ -320,7 +327,7 @@ export function acceptanceState(connections: CanvasEdge[], folded: boolean, sour
 }
 
 function mappedSignal(edge: CanvasEdge, signal: string, pins: ReturnType<typeof endpoints>) {
-  const mapped = mapWidth(edge, signal, pins);
+  const mapped = edge.srcSlice ? `${signal}${edge.srcSlice}` : mapWidth(edge, signal, pins);
   return edge.invert ? `~(${mapped})` : mapped;
 }
 

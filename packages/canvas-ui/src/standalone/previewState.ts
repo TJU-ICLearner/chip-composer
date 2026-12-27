@@ -1,4 +1,4 @@
-import { acceptanceEdges, acceptanceNodes, endpoints, fixtureEdge, input, leafPort, node, output } from '../preview/fixture';
+import { acceptanceEdges, acceptanceNodes, endpoints, fixtureEdge, input, leafPort, node, output, previewSubCanvas } from '../preview/fixture';
 import type { CanvasEdge, CanvasFsmInfo } from '../types';
 
 const machines: CanvasFsmInfo[] = [
@@ -33,8 +33,11 @@ export function createPreviewState() {
   const clocks = nodes.find(({ id }) => id === 'u_clk_gen')!;
   const resets = nodes.find(({ id }) => id === 'u_rst_ctrl')!;
   gpio.busGroups.push(...node(gpio.id, gpio.subtitle, [leafPort(input('fifo_data', 32), 'left'),
-    leafPort(input('apb_fault'), 'left'), leafPort(input('mem_full'), 'left')]).busGroups);
+    leafPort(input('apb_fault'), 'left'), leafPort(input('mem_full'), 'left'),
+    leafPort(input('sample_low', 8), 'left'), leafPort(input('sample_high', 8), 'left')]).busGroups);
   gpio.fsms = machines;
+  const sampler = nodes.find(({ id }) => id === 'u_sram_ctrl')!;
+  sampler.busGroups.push(...node(sampler.id, sampler.subtitle, [leafPort(output('sample_data', 32, 'bus_data'), 'right')]).busGroups);
   clocks.busGroups.push(...node(clocks.id, clocks.subtitle, [leafPort(output('clk_peri', 1, 'clock'), 'right')]).busGroups);
   resets.busGroups.push(...node(resets.id, resets.subtitle, [leafPort(output('rst_peri_n', 1, 'reset'), 'right'),
     leafPort(output('rst_mem_n', 1, 'reset'), 'right')]).busGroups);
@@ -91,8 +94,18 @@ export function createPreviewState() {
       cdcCrossing: { sourceDomain: 'clk_core', targetDomain: 'clk_peri' } }),
     edge('demo_unplanned', 'u_apb.pslverr', 'u_gpio.apb_fault', { cdcClassification: 'unplanned',
       cdcCrossing: { sourceDomain: 'clk_core', targetDomain: 'clk_peri', suggestion: 'Add a synchronizer for apb_fault.' } }),
+    edge('demo_slice_low', 'u_sram_ctrl.sample_data', 'u_gpio.sample_low', { srcSlice: '[7:0]' }),
+    edge('demo_slice_high', 'u_sram_ctrl.sample_data', 'u_gpio.sample_high', { srcSlice: '[23:16]' }),
     edge('demo_rdc', 'u_fifo64.full', 'u_gpio.mem_full', { resetDomain: 'rst_mem_n',
       rdcCrossing: { srcResetDomain: 'rst_mem_n', dstResetDomain: 'rst_peri_n', classification: 'unplanned' } }),
   );
   return { nodes, connections };
+}
+
+export function createPreviewLevel(module: string) {
+  const { nodes, edges } = previewSubCanvas(module);
+  for (const item of nodes) item.clockDomains = ['clk_peri'];
+  const leaf = nodes.find(({ id }) => id === 'u_event_latch');
+  if (leaf) leaf.busGroups.push(...node(leaf.id, leaf.subtitle, [leafPort(output('event_debug'), 'right')]).busGroups);
+  return { nodes, edges };
 }

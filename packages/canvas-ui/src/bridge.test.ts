@@ -140,3 +140,54 @@ describe('host bridge', () => {
     expect(previewEvents.at(-1)).toMatchObject({ type: 'syncDiffResult', requestId: 'req-diff', diff: { hasChanges: false } });
   });
 });
+
+it('applies synchronizers and slices and traverses bubbled ports in the standalone preview', () => {
+  const bridge = new HostBridge(new EventTarget() as unknown as Window);
+  const receive = vi.fn<(message: CanvasMessage) => void>();
+  bridge.subscribe(receive);
+  const lastState = () => receive.mock.calls.map(([message]) => message).reverse().find((message) => message.type === 'state')?.state;
+  bridge.post({ type: 'ready' });
+  bridge.post({ type: 'insertSynchronizer', payload: { netName: 'pslverr', dstEndpoint: 'u_gpio.apb_fault', syncKind: '2ff_sync' } });
+  expect(lastState()?.nodes.some((node) => node.cdcSyncKind === '2ff_sync')).toBe(true);
+  expect(lastState()?.edges.find((edge) => edge.targetEndpoint === 'u_gpio.apb_fault')?.cdcClassification).toBe('planned');
+
+  bridge.post({ type: 'updateBitSlice', payload: { netName: 'sample_data', srcEndpoint: 'u_sram_ctrl.sample_data',
+    dstEndpoint: 'u_gpio.sample_low', srcSlice: '[15:8]' } });
+  expect(lastState()?.edges.find((edge) => edge.targetEndpoint === 'u_gpio.sample_low')?.srcSlice).toBe('[15:8]');
+  expect(lastState()?.wrapperCode).toContain('.sample_low(u_sram_ctrl__sample_data[15:8])');
+
+  bridge.post({ type: 'traceCrossHierarchy', payload: { endpointOrNet: 'u_gpio.gpio_irq', levelPath: [], direction: 'both' } });
+  expect(receive).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'crossHierarchyTraceResult', payload:
+    expect.objectContaining({ fanin: expect.arrayContaining([expect.objectContaining({ levelPath: ['u_gpio', 'u_irq'],
+      endpoint: 'u_event_latch.gpio_irq' })]) }) }));
+
+  bridge.post({ type: 'drillDown', instance: 'u_gpio', module: 'gpio_ctrl' });
+  bridge.post({ type: 'drillDown', instance: 'u_irq', module: 'gpio_irq' });
+  bridge.post({ type: 'bubbleUpToTop', payload: { instancePath: ['u_gpio', 'u_irq', 'u_event_latch'], portName: 'event_debug' } });
+  expect(receive).toHaveBeenLastCalledWith({ type: 'bubbleUpResult', payload: { ok: true, topPortName: 'event_debug' } });
+  bridge.post({ type: 'navigateBreadcrumb', depth: 0 });
+  expect(lastState()?.edges.some((edge) => edge.targetEndpoint === 'TOP:event_debug' && edge.sourceEndpoint === 'u_gpio.event_debug')).toBe(true);
+});
+
+it('adapts hierarchy RPC results for the trace drawer and bubble-up feedback', () => {
+  const host = new EventTarget();
+  const bridge = new HostBridge(Object.assign(host, { acquireVsCodeApi: () => ({ postMessage: vi.fn() }) }) as unknown as Window);
+  const receive = vi.fn();
+  bridge.subscribe(receive);
+  host.dispatchEvent(new MessageEvent('message', { data: { type: 'crossHierarchyTraceResult', payload: {
+    origin: { level_path: [], instance_name: null, port_name: 'gpio_irq', net_name: 'irq' },
+    fanin_hops: [{ level_path: ['u_gpio'], instance_name: 'u_irq', port_name: 'gpio_irq', net_name: 'irq',
+      clock_domain: 'clk_peri', source_file: 'gpio.sv', line: 4 }],
+    fanout_hops: [],
+  } } }));
+  expect(receive).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'crossHierarchyTraceResult', payload: expect.objectContaining({
+    origin: expect.objectContaining({ endpoint: 'TOP:gpio_irq', levelPath: [] }),
+    fanin: [{ endpoint: 'u_irq.gpio_irq', levelPath: ['u_gpio'], netName: 'irq', clockDomain: 'clk_peri',
+      source: { file: 'rtl', path: 'gpio.sv', line: 4 } }],
+  }) }));
+  host.dispatchEvent(new MessageEvent('message', { data: { type: 'bubbleUpResult', payload: {
+    applied: false, top_port_name: 'gpio_irq', conflicts: ['Root port already exists'],
+  } } }));
+  expect(receive).toHaveBeenLastCalledWith({ type: 'bubbleUpResult',
+    payload: { ok: false, topPortName: 'gpio_irq', error: 'Root port already exists' } });
+});

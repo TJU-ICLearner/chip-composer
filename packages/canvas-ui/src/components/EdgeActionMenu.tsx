@@ -18,6 +18,9 @@ interface Props {
   onRenameNet: (netId: string, newName: string) => void;
   onDelete: (connIds: string[]) => void;
   onEditMapping?: () => void;
+  onEditSlice?: () => void;
+  onEditConcat?: () => void;
+  onCrossTrace?: () => void;
   onToggleInvert?: (connId: string, invert: boolean) => void;
   onToggleTrace: () => void;
   onClose: () => void;
@@ -37,7 +40,7 @@ export function EdgeActionMenu(props: Props) {
 }
 
 function EdgeActions({ wire, language, readOnly, x, y, tracing, pending, error, awaitResult, onExpandMember, onRenameNet, onDelete,
-  onEditMapping, onToggleInvert, onToggleTrace, onClose }: Props) {
+  onEditMapping, onEditSlice, onEditConcat, onCrossTrace, onToggleInvert, onToggleTrace, onClose }: Props) {
   const [draft, setDraft] = useState<string>();
   const [confirm, setConfirm] = useState(false);
   const form = useRef<HTMLFormElement>(null);
@@ -46,7 +49,7 @@ function EdgeActions({ wire, language, readOnly, x, y, tracing, pending, error, 
   const errorId = useId();
   const copy = labels[language];
   const kind = inferSignalKind(wire, wire.isBus ? wire.label.split(' · ')[0] : '');
-  const name = (wire.isBus ? wire.label : wire.netName) || wire.label || wire.id;
+  const name = wire.concatTarget || (wire.isBus ? wire.label : wire.netName) || wire.label || wire.id;
   const canRename = !readOnly && !wire.isBus && Boolean(wire.netId);
   const editing = canRename && draft !== undefined;
   const valid = draft !== undefined && /^[a-zA-Z_][a-zA-Z0-9_$]*$/.test(draft);
@@ -89,6 +92,9 @@ function EdgeActions({ wire, language, readOnly, x, y, tracing, pending, error, 
       </header>
       <div className="tie-presets">
         <button type="button" aria-pressed={tracing} onClick={onToggleTrace}>{copy.trace}</button>
+        {onCrossTrace && <button type="button" onClick={onCrossTrace}>{strings(language).crossTraceAction}</button>}
+        {onEditConcat && <button type="button" onClick={onEditConcat}>{strings(language).concat}</button>}
+        {!readOnly && onEditSlice && <button type="button" onClick={onEditSlice}>{strings(language).editBitSlice}</button>}
         {canRename && <button type="button" ref={renameButton} disabled={pending} aria-expanded={editing}
           onClick={() => setDraft(editing ? undefined : wire.netName)}>{copy.rename}</button>}
         {!readOnly && !wire.isBus && !wire.isInout && connId && onToggleInvert &&

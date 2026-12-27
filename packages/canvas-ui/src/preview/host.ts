@@ -1,8 +1,9 @@
-import type { BreadcrumbEntry, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasState, ConnectMessage,
-  HostMessage, Issue, Language, SmartConnectMismatch, StitchPlan, StitchRow, StitchScope, Theme } from '../types';
-import { createPreviewState } from '../standalone/previewState';
-import { acceptanceSmartConnectEdges, acceptanceState, emptyRail, endpoints,
-  fixtureEdge, previewSubCanvas } from './fixture';
+import { bitWidth, connectionSlice, formatBitRange, intersects, pinBitRange, pinCanDrive, pinCanReceive, sameSliceConnection, sliceInRange } from '../bitSlices';
+import type { BitSliceUpdate, BreadcrumbEntry, BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasState,
+  ConnectMessage, HostMessage, Issue, Language, PinPort, SmartConnectMismatch, StitchPlan, StitchRow, StitchScope, SyncKind, Theme } from '../types';
+import { createPreviewLevel, createPreviewState } from '../standalone/previewState';
+import { tracePreviewLevels } from '../standalone/previewTrace';
+import { acceptanceSmartConnectEdges, acceptanceState, emptyRail, endpoints, fixtureEdge, input, leafPort, node, output } from './fixture';
 
 export type RevealMessage = Extract<HostMessage, { type: 'revealSource' }>;
 
@@ -27,7 +28,8 @@ const identifier = /^[a-zA-Z_][\w$]*$/;
 const busStem = (name: string) => name.toLowerCase().replace(/^(?:(?:m\d+|s\d*|apb|axi|sram|mem|fifo\d*)_)+/, '').replaceAll('_', '');
 const edits = new Set<HostMessage['type']>(['promoteToTop', 'renameTopPort', 'removeTopPort', 'setTieOff', 'setFloating',
   'smartConnect', 'connect', 'disconnect', 'updateInstance', 'duplicateInstance', 'removeInstance', 'renameNet',
-  'connectBus', 'toggleInvert', 'setConcat', 'saveLayout', 'clearLayout', 'saveRegions', 'applyStitch', 'quickAdd']);
+  'connectBus', 'toggleInvert', 'setConcat', 'saveLayout', 'clearLayout', 'saveRegions', 'applyStitch', 'quickAdd',
+  'insertSynchronizer', 'updateBitSlice']);
 
 export function createPreviewHost(send: (message: CanvasMessage) => void): PreviewHost {
   const { nodes, connections } = createPreviewState();
@@ -85,19 +87,131 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
     if (message.file !== 'rtl') send({ type: 'cursorChanged', fileKind: message.file, line: message.line });
   }
 
+  function getLevel(path: string[]): PreviewProject | undefined {
+    const key = path.join('/');
+    const existing = projects.get(key);
+    if (existing) return existing;
+    const parent = getLevel(path.slice(0, -1));
+    const instance = path.at(-1)!;
+    const item = parent?.nodes.find((item) => item.id === instance && item.hasChildren);
+    if (!item) return;
+    const { nodes, edges } = createPreviewLevel(item.subtitle);
+    const child = { entry: { instance, module: item.subtitle, sourceFile: item.sourceFile }, nodes, connections: [...edges], baseline: edges };
+    projects.set(key, child);
+    return child;
+  }
+
   function drillDown(instance: string, module: string) {
-    const node = project.nodes.find((item) => item.id === instance && item.subtitle === module && item.hasChildren);
-    if (!node) return;
-    const key = [...trail.slice(1).map((item) => item.entry.instance), instance].join('/');
-    let child = projects.get(key);
-    if (!child) {
-      const { nodes, edges } = previewSubCanvas(module);
-      child = { entry: { instance, module, sourceFile: node.sourceFile }, nodes, connections: [...edges], baseline: edges };
-      projects.set(key, child);
-    }
+    const child = getLevel([...context().instancePath, instance]);
+    if (child?.entry.module !== module) return;
     trail = [...trail, child];
     project = child;
     publish();
+  }
+
+  function insertSynchronizer({ netName, dstEndpoint, syncKind }: { netName: string; dstEndpoint?: string; syncKind: SyncKind }) {
+    const { nodes, connections } = project;
+    const wire = connections.find((item) => item.netName === netName && (!dstEndpoint || item.targetEndpoint === dstEndpoint) &&
+      (item.cdcClassification === 'unplanned' || item.rdcCrossing?.classification === 'unplanned'));
+    if (!wire || wire.isInout || !wire.sourceWidth || !wire.targetWidth) return;
+    const id = `u_${syncKind}_${sequence++}`;
+    const sync = node(id, syncKind, [leafPort(input('din', wire.sourceWidth), 'left'), leafPort(output('dout', wire.sourceWidth), 'right')]);
+    sync.cdcSyncKind = syncKind;
+    sync.clockDomains = wire.cdcCrossing ? [wire.cdcCrossing.sourceDomain, wire.cdcCrossing.targetDomain] :
+      wire.clockDomain ? [wire.clockDomain] : [];
+    sync.resetDomains = wire.rdcCrossing ? [wire.rdcCrossing.srcResetDomain, wire.rdcCrossing.dstResetDomain] : [];
+    nodes.push(sync);
+    const pins = endpoints(nodes);
+    const first = fixtureEdge(`conn_${sequence++}`, wire.sourceEndpoint, `${id}.din`, '', {}, pins);
+    const last = fixtureEdge(wire.id, `${id}.dout`, wire.targetEndpoint, wire.widthMapping,
+      { msb: wire.mappingMsb, lsb: wire.mappingLsb, customPad: wire.mappingCustom }, pins);
+    project.connections = connections.flatMap((item) => item === wire ? [first, {
+      ...last, clockDomain: wire.cdcCrossing?.targetDomain ?? wire.clockDomain, resetDomain: wire.resetDomain,
+      srcSlice: wire.srcSlice, dstSlice: wire.dstSlice, invert: wire.invert,
+      cdcClassification: wire.cdcClassification ? 'planned' : undefined, cdcKind: syncKind, cdcCrossing: wire.cdcCrossing,
+      rdcCrossing: wire.rdcCrossing && { ...wire.rdcCrossing, classification: 'planned' },
+    }] : [item]);
+    publish();
+  }
+
+  function updateBitSlice(payload: BitSliceUpdate) {
+    const { srcEndpoint, dstEndpoint } = payload;
+    const pins = endpoints(project.nodes);
+    const source = pins.get(srcEndpoint);
+    const destination = pins.get(dstEndpoint);
+    if (!source || !destination || !pinCanDrive(source.node.kind, source.pin) || !pinCanReceive(destination.node.kind, destination.pin) ||
+      source.pin.isFloating || destination.pin.isFloating || destination.pin.tieOff || project.concats?.[dstEndpoint]) return;
+    const srcFull = pinBitRange(source.pin);
+    const dstFull = pinBitRange(destination.pin);
+    const src = srcFull && sliceInRange(payload.srcSlice, srcFull);
+    const dst = dstFull && sliceInRange(payload.dstSlice, dstFull);
+    if (!src || !dst || !dstFull || bitWidth(src) !== bitWidth(dst)) return;
+    const candidates = payload.netName ? project.connections.filter((edge) => sameSliceConnection(edge, payload)) : [];
+    const existing = candidates.length === 1 ? candidates[0] : candidates.find((edge) => edge.dstSlice === payload.dstSlice);
+    if (project.connections.some((edge) => {
+      if (edge === existing || edge.targetEndpoint !== dstEndpoint) return false;
+      const mapped = sliceInRange(connectionSlice(edge, 'destination', dstFull), dstFull);
+      return mapped && intersects(mapped, dst);
+    })) return;
+    const wire = { ...fixtureEdge(existing?.id ?? `conn_${sequence++}`, srcEndpoint, dstEndpoint, 'FULL', {}, pins),
+      ...(existing && { netId: existing.netId, netName: existing.netName, label: existing.label, invert: existing.invert,
+        clockDomain: existing.clockDomain, resetDomain: existing.resetDomain, cdcCrossing: existing.cdcCrossing,
+        cdcClassification: existing.cdcClassification, cdcKind: existing.cdcKind, rdcCrossing: existing.rdcCrossing }),
+      srcSlice: payload.srcSlice ? formatBitRange(src) : undefined, dstSlice: payload.dstSlice ? formatBitRange(dst) : undefined };
+    project.connections = existing ? project.connections.map((item) => item === existing ? wire : item) : [...project.connections, wire];
+    publish();
+  }
+
+  function bubbleUp({ instancePath, portName, topPortName }: { instancePath: string[]; portName: string; topPortName?: string }): BubbleUpResult {
+    if (!instancePath.length || (topPortName && !identifier.test(topPortName))) return { ok: false };
+    const staged: { original: PreviewProject; next: PreviewProject }[] = [];
+    let name = portName;
+    let inherited: PinPort | undefined;
+    for (let index = instancePath.length - 1; index >= 0; index--) {
+      const original = getLevel(instancePath.slice(0, index));
+      if (!original) return { ok: false };
+      const next = structuredClone(original);
+      const instance = next.nodes.find(({ id, kind }) => id === instancePath[index] && kind === 'ip');
+      if (!instance) return { ok: false };
+      const endpoint = `${instance.id}.${name}`;
+      let pins = endpoints(next.nodes);
+      if (!pins.has(endpoint) && inherited) {
+        instance.busGroups.push({ id: endpoint, label: name, protocol: '', count: 1,
+          side: inherited.direction === 'INPUT' ? 'left' : 'right', pins: [{ ...inherited, endpoint }] });
+        pins = endpoints(next.nodes);
+      }
+      const pin = pins.get(endpoint)?.pin;
+      if (!pin) return { ok: false };
+      const fromPin = pin.direction === 'OUTPUT';
+      const connected = next.connections.filter((wire) => fromPin ? wire.sourceEndpoint === endpoint : wire.targetEndpoint === endpoint);
+      const aliases = connected.map((wire) => fromPin ? wire.targetEndpoint : wire.sourceEndpoint).filter((ref) => ref.startsWith('TOP:'));
+      const preferred = index === 0 ? topPortName : undefined;
+      const alias = preferred ? aliases.find((ref) => ref === `TOP:${preferred}`) : aliases[0];
+      if (alias) inherited = pins.get(alias)?.pin;
+      else {
+        if (!fromPin && (connected.length || next.concats?.[endpoint])) return { ok: false };
+        const kind = pin.direction === 'OUTPUT' ? 'top_outputs' : pin.direction === 'INPUT' ? 'top_inputs' : 'top_inouts';
+        const base = preferred ?? name;
+        let available = base;
+        if (preferred && pins.has(`TOP:${preferred}`)) return { ok: false };
+        for (let suffix = 2; pins.has(`TOP:${available}`); suffix++) available = `${base}_${suffix}`;
+        let rail = next.nodes.find((item) => item.kind === kind);
+        if (!rail) { rail = emptyRail(kind); next.nodes.push(rail); }
+        const top = `TOP:${available}`;
+        pin.tieOff = '';
+        pin.isFloating = false;
+        inherited = { ...pin, endpoint: top, portName: available };
+        rail.busGroups.push({ id: top, label: available, protocol: '', count: 1, side: fromPin ? 'left' : 'right', pins: [inherited] });
+        next.connections.push(fixtureEdge(`conn_${sequence++}`, fromPin ? endpoint : top, fromPin ? top : endpoint,
+          'FULL', {}, endpoints(next.nodes)));
+      }
+      if (!inherited) return { ok: false };
+      name = inherited.portName;
+      staged.push({ original, next });
+    }
+    for (const { original, next } of staged) Object.assign(original, next);
+    publish();
+    return { ok: true, topPortName: name };
   }
 
   function connect(message: ConnectMessage, mismatches?: SmartConnectMismatch[]) {
@@ -466,6 +580,17 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
           break;
         case 'openYaml': reveal({ type: 'revealSource', file: 'yaml', line: 1 }); break;
         case 'revealSource': reveal(message); break;
+        case 'insertSynchronizer': if (editable) insertSynchronizer(message.payload); break;
+        case 'updateBitSlice': if (editable) updateBitSlice(message.payload); break;
+        case 'traceCrossHierarchy':
+          send({ type: 'crossHierarchyTraceResult', payload: tracePreviewLevels(message.payload, getLevel),
+            ...(versioned && { ctx: context(), requestId: message.requestId }) });
+          return;
+        case 'bubbleUpToTop': {
+          const payload = bubbleUp(message.payload);
+          send({ type: 'bubbleUpResult', payload, ...(versioned && { ctx: context(), requestId: message.requestId }) });
+          return;
+        }
         case 'drillDown': drillDown(message.instance, message.module); break;
         case 'navigateBreadcrumb':
           if (Number.isInteger(message.depth) && message.depth >= 0 && message.depth < trail.length - 1) {

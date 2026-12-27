@@ -2,12 +2,15 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEve
 import { Background, ConnectionMode, getViewportForBounds, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow, useStore, useStoreApi,
   type Connection, type OnConnectEnd, type OnConnectStart, type OnNodesChange, type Viewport } from '@xyflow/react';
 import type { HostBridge } from './bridge';
+import { pinBitRange, pinCanDrive, pinCanReceive, type SliceConnection } from './bitSlices';
+import { BitSliceModal, type BitSlicePrompt } from './components/BitSliceModal';
 import { BreadcrumbBar } from './components/BreadcrumbBar';
 import { BoundaryPortNode, type BoundaryFlowNode } from './components/BoundaryPortNode';
 import { BusEdge, SignalMarkers, type BusFlowEdge } from './components/BusEdge';
 import { CanvasSearch } from './components/CanvasSearch';
 import { CanvasMenu } from './components/CanvasMenu';
 import { ConcatNode, type ConcatFlowNode } from './components/ConcatNode';
+import { CrossTraceDrawer } from './components/CrossTraceDrawer';
 import { EdgeActionMenu } from './components/EdgeActionMenu';
 import { FsmDrawer } from './components/FsmDrawer';
 import { GlueConcatDialog } from './components/GlueConcatDialog';
@@ -19,6 +22,7 @@ import { SmartConnectBanner } from './components/SmartConnectBanner';
 import { SmartOpenBar } from './components/SmartOpenBar';
 import { StitchReview } from './components/StitchReview';
 import { SyncDiffPanel } from './components/SyncDiffPanel';
+import { SyncInsertPopover, type Crossing } from './components/SyncInsertPopover';
 import { TieOffPopover, type TieOffPrompt } from './components/TieOffPopover';
 import { TopToolbar } from './components/TopToolbar';
 import { WidthMappingPopover } from './components/WidthMappingPopover';
@@ -33,7 +37,8 @@ import { defaultPinFilter, groupKey, hasPinFilter, ipSummaryGeometry, isIndividu
 import { canvasRegions, projectRegions, regionBounds, regionNodeId } from './layout/regions';
 import { CodePreview } from './preview/CodePreview';
 import { traceFromEdge, traceFromEndpoint } from './trace/traceNet';
-import type { CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasNodeData, CanvasRegion, CanvasState, ColorMode, ConnectMessage, DiagramFormat,
+import type { BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasNodeData, CanvasRegion, CanvasState,
+  ColorMode, ConnectMessage, CrossHierarchyHop, CrossHierarchyTrace, DiagramFormat,
   EditMessage, FileKind, HostMessage, InstancePreview, IpSyncDiffPayload, Language, OpenProgress, OperationResult, PinFilterState, PinPort,
   RequestContext, SessionMode, SignalKind, SourceLines, StitchPlan, StitchScope, Theme, VerilatorResult, WidthMismatchPrompt } from './types';
 
@@ -49,8 +54,10 @@ type PromotionDrag = { start: Point; source: Element; direction: 'INPUT' | 'OUTP
 type SmartConnectResult = Extract<CanvasMessage, { type: 'smartConnectResult' }>;
 type PinHit = { nodeId: string; endpoint?: string };
 type SearchHit = PinHit | { edgeId: string } | { pins: PinHit[] };
-type Surface = 'open' | 'edge' | 'instance' | 'concat' | 'mapping' | 'tie' | 'review' | 'context' | 'layout' | 'canvas' | 'regions' | 'syncDiff';
-type Command = EditMessage | Extract<HostMessage, { type: 'requestSyncDiff' | 'applySyncDiff' | 'saveRegions' }> |
+type Surface = 'open' | 'edge' | 'instance' | 'concat' | 'mapping' | 'tie' | 'review' | 'context' | 'layout' | 'canvas' | 'regions' |
+  'syncDiff' | 'syncInsert' | 'bitSlice' | 'crossTrace' | 'bubbleUp';
+type Command = EditMessage | Extract<HostMessage, { type: 'requestSyncDiff' | 'applySyncDiff' | 'saveRegions' |
+  'traceCrossHierarchy' | 'bubbleUpToTop' }> |
   { [K in Extract<HostMessage, RequestContext>['type']]:
   Omit<Extract<HostMessage, { type: K }>, keyof RequestContext> }[Extract<HostMessage, RequestContext>['type']];
 type RequestFeedback = Partial<Record<Surface, { pending?: boolean; error?: string }>>;
@@ -111,7 +118,13 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const [feedback, setFeedback] = useState<RequestFeedback>({});
   const [instancePreview, setInstancePreview] = useState<InstancePreview>();
   const [review, setReview] = useState<{ scope: StitchScope; plan?: StitchPlan }>();
-  const [canvasMenu, setCanvasMenu] = useState<{ anchor: Point; position?: Point; nodeId?: string; regionId?: string }>();
+  const [canvasMenu, setCanvasMenu] = useState<{ anchor: Point; position?: Point; nodeId?: string; regionId?: string; endpoint?: string }>();
+  const [syncInsert, setSyncInsert] = useState<{ wire: CanvasEdge; crossing: Crossing; anchor: Point }>();
+  const [bitSlice, setBitSlice] = useState<BitSlicePrompt>();
+  const [crossTrace, setCrossTrace] = useState<{ endpointOrNet: string; levelPath: string[]; result?: CrossHierarchyTrace }>();
+  const [bubbleResult, setBubbleResult] = useState<BubbleUpResult>();
+  const [traceJump, setTraceJump] = useState<{ hop: CrossHierarchyHop; visited?: CanvasState }>();
+  const jumpingTrace = useRef(false);
   const [batchDelete, setBatchDelete] = useState<CanvasEdge[]>();
   const [pinFilters, setPinFilters] = useState<Record<string, PinFilterState>>({});
   const [language, setLanguage] = useState<Language>('en');
@@ -178,6 +191,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const copy = strings(language);
   const markerPrefix = useId();
   const hierarchy = state?.hierarchyContext;
+  const levelPath = context?.instancePath ?? hierarchy?.breadcrumb.slice(1).map(({ instance }) => instance) ?? [];
   const readOnly = mode === 'inspect' || hierarchy?.mode === 'readonly_rtl';
   const parentDepth = (hierarchy?.breadcrumb.length ?? 0) - 2;
   const hasSmartConnectBanner = !readOnly && Boolean(smartConnectResult?.widthMismatches.length);
@@ -212,6 +226,9 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
 
   const closePopovers = useCallback(() => {
     setMenu(undefined);
+    setSyncInsert(undefined);
+    setBitSlice(undefined);
+    if (!jumpingTrace.current) setCrossTrace(undefined);
     setTiePrompt(undefined);
     setPrompt(undefined);
     setInstanceEditor(undefined);
@@ -270,6 +287,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           }
           if (changedProject) {
             const level = viewportScope(snapshot, message.ctx);
+            if (viewportLevel.current?.family !== level.family) {
+              jumpingTrace.current = false;
+              setTraceJump(undefined);
+              setBubbleResult(undefined);
+            }
             if (viewportLevel.current?.family === level.family) rememberViewport();
             else viewports.current.clear();
             viewportLevel.current = level;
@@ -314,6 +336,24 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           break;
         }
         case 'cursorChanged': setCursor({ fileKind: message.fileKind, line: message.line }); break;
+        case 'crossHierarchyTraceResult': {
+          if (message.ctx && !sameScope(currentContext.current, message.ctx)) break;
+          const requestId = message.requestId ?? [...pendingRequests.current].find(([, request]) => request.type === 'traceCrossHierarchy')?.[0];
+          if (requestId && pendingRequests.current.get(requestId)?.type !== 'traceCrossHierarchy') break;
+          if (requestId) pendingRequests.current.delete(requestId);
+          setFeedback((previous) => ({ ...previous, crossTrace: {} }));
+          setCrossTrace((previous) => previous && (!message.payload.endpointOrNet || previous.endpointOrNet === message.payload.endpointOrNet) &&
+            JSON.stringify(previous.levelPath) === JSON.stringify(message.payload.levelPath)
+            ? { ...previous, result: message.payload } : previous);
+          break;
+        }
+        case 'bubbleUpResult': {
+          const requestId = message.requestId ?? [...pendingRequests.current].find(([, request]) => request.type === 'bubbleUpToTop')?.[0];
+          if (requestId && pendingRequests.current.get(requestId)?.type === 'bubbleUpToTop') pendingRequests.current.delete(requestId);
+          setFeedback((previous) => ({ ...previous, bubbleUp: {} }));
+          setBubbleResult(message.payload);
+          break;
+        }
         case 'languageChanged': setLanguage(message.language); break;
         case 'themeChanged': setTheme(message.theme); break;
         case 'openSearch': openSearch(); break;
@@ -442,6 +482,12 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const editedInstance = state?.nodes.find((node) => node.kind === 'ip' && node.id === instanceEditor?.nodeId);
   const fsmCard = state?.nodes.find((node) => node.id === fsmNodeId && node.fsms?.length);
   const contextNode = state?.nodes.find((node) => node.kind === 'ip' && node.id === canvasMenu?.nodeId);
+  const slicePins = useMemo(() => (state?.nodes ?? []).flatMap((node) => node.busGroups.flatMap((group) =>
+    group.pins.map((pin) => ({ node, pin })))), [state?.nodes]);
+  const pinsByEndpoint = useMemo(() => new Map(slicePins.map((entry) => [entry.pin.endpoint, entry])), [slicePins]);
+  const contextPin = canvasMenu?.endpoint ? pinsByEndpoint.get(canvasMenu.endpoint)?.pin : undefined;
+  const sliceWires = useMemo(() => (state?.edges ?? []).flatMap<SliceConnection>((wire) => wire.isBus
+    ? structuredMembers(wire) : [wire]), [state?.edges]);
   const contextRegion = regions.find((region) => region.id === canvasMenu?.regionId);
   const ungroupRegion = contextRegion ?? (contextNode && regions.find(({ nodeIds }) => nodeIds.includes(contextNode.id)));
   const groupCandidates = canvasMenu && !contextRegion ? graphNodes.filter(({ kind, id }) => kind === 'ip' &&
@@ -660,6 +706,48 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       initialPad: wire.mappingCustom, replaceExisting: true }, x || y ? { x, y } : undefined);
   }
 
+  function showSyncInsert(wire: CanvasEdge, crossing: Crossing, anchor: Point) {
+    if (readOnly) return;
+    closePopovers();
+    setSyncInsert({ wire, crossing, anchor });
+  }
+
+  function canEditSlice(wire: CanvasEdge) {
+    if (readOnly || wire.isBus || wire.interfaceType || wire.concatTarget) return false;
+    const source = pinsByEndpoint.get(wire.sourceEndpoint)?.pin;
+    const destination = pinsByEndpoint.get(wire.targetEndpoint)?.pin;
+    return Boolean(!wire.isInout && source && destination && pinBitRange(source) && pinBitRange(destination) &&
+      (source.width! > 1 || destination.width! > 1));
+  }
+
+  function editSlice(wire: CanvasEdge) {
+    if (!canEditSlice(wire)) return;
+    closePopovers();
+    setBitSlice({ source: wire.sourceEndpoint, destination: wire.targetEndpoint, wire });
+  }
+
+  function connectSlice(node: CanvasNode, pin: PinPort) {
+    closePopovers();
+    setBitSlice(pinCanDrive(node.kind, pin) ? { source: pin.endpoint } : { destination: pin.endpoint });
+  }
+
+  function showCrossTrace(endpointOrNet: string) {
+    if (feedback.crossTrace?.pending) return;
+    closePopovers();
+    setCrossTrace({ endpointOrNet, levelPath });
+    sendRequest('crossTrace', { type: 'traceCrossHierarchy', payload: { endpointOrNet, levelPath, direction: 'both' } }, undefined,
+      (error) => setCrossTrace((previous) => previous && { ...previous,
+        result: { endpointOrNet, levelPath, fanin: [], fanout: [], error } }));
+  }
+
+  function bubbleUp(node: CanvasNode, pin: PinPort) {
+    if (feedback.bubbleUp?.pending) return;
+    closePopovers();
+    setBubbleResult(undefined);
+    sendRequest('bubbleUp', { type: 'bubbleUpToTop', payload: { instancePath: [...levelPath, node.id], portName: pin.portName } }, undefined,
+      (error) => setBubbleResult({ ok: false, error }));
+  }
+
   function tracePin(endpoint: string) {
     closePopovers();
     setTraceStart({ endpoint });
@@ -741,8 +829,18 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     activeIds.has(edge.id) || edge[linkedLine] === cursor?.line).map((edge) => edge.originId));
   // While ELK reroutes, draw from React Flow's updated handles instead of the previous port geometry.
   const routesCurrent = routedLayoutInput === layoutInput;
+  const slicedWires = new Map<string, string[]>();
+  for (const wire of regionView.wires) {
+    if (!wire.srcSlice && !wire.dstSlice) continue;
+    const peers = slicedWires.get(wire.sourceEndpoint) ?? [];
+    peers.push(wire.id);
+    slicedWires.set(wire.sourceEndpoint, peers);
+  }
   const edges: BusFlowEdge[] = regionView.wires.filter((edge) => positioned.has(edge.sourceNode) && positioned.has(edge.targetNode))
     .map((edge) => {
+      const slicePeers = slicedWires.get(edge.sourceEndpoint);
+      const sliceLabelFraction = slicePeers && (edge.srcSlice || edge.dstSlice)
+        ? 0.2 + 0.6 * (slicePeers.indexOf(edge.id) + 1) / (slicePeers.length + 1) : undefined;
       const domains = domainView?.byWire.get(edge.id);
       const domain = domainView && domains && colorMode !== 'semantic' ? {
         mode: colorMode, color: domainView.color(domains.primary),
@@ -752,7 +850,9 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         id: edge.id, source: edge.sourceNode, sourceHandle: edge.sourceHandle, target: edge.targetNode, targetHandle: edge.targetHandle,
         type: 'bus', selected: selected.has(edge.id), ariaLabel: `${edge.sourceEndpoint} → ${edge.targetEndpoint}`,
         data: {
-          wire: edge, activeSignalFilter, domain, markerPrefix, language, theme, readOnly, onEditMapping: editMapping,
+          wire: edge, activeSignalFilter, domain, markerPrefix, language, theme, readOnly, sliceLabelFraction, onEditMapping: editMapping,
+          onInsertSync: showSyncInsert, onEditSlice: canEditSlice(edge) ? editSlice : undefined,
+          onWireContext: (wire, anchor) => showEdgeMenu(wire, anchor),
           clockEndpoints: edge.cdcClassification === 'unplanned' && !edge.cdcCrossing ? [
             clockInfo.byNode.get(edge.sourceNode)?.domains.values().next().value ?? edge.clockDomain ?? '?',
             clockInfo.byNode.get(edge.targetNode)?.domains.values().next().value ?? '?',
@@ -879,7 +979,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || fsmCard) return;
+      if (event.defaultPrevented || event.isComposing || fsmCard || bitSlice) return;
       const target = event.target instanceof Element ? event.target : null;
       const focused = root.current?.ownerDocument.activeElement;
       const typing = target?.closest(textEntry) || focused?.closest(textEntry);
@@ -892,7 +992,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       }
       if (typing || event.repeat) return;
       const hasPopover = Boolean(menuWire || prompt || tiePrompt || editedInstance || concatTarget || searchOpen ||
-        canvasMenu || review || batchDelete || syncDiffOpen);
+        canvasMenu || review || batchDelete || syncDiffOpen || crossTrace || syncInsert);
       if (event.key === 'Escape' && (hasPopover || trace || selected.size || selectedIps.size || searchHit)) {
         event.preventDefault();
         closePopovers();
@@ -918,7 +1018,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         }
       }
       if (readOnly) return;
-      if (!prompt && !tiePrompt && !editedInstance && !concatTarget && !searchOpen && !canvasMenu && !review && !batchDelete && !syncDiffOpen &&
+      if (!prompt && !tiePrompt && !editedInstance && !concatTarget && !searchOpen && !canvasMenu && !review && !batchDelete &&
+        !syncDiffOpen && !crossTrace && !syncInsert &&
         (event.key === 'Delete' || event.key === 'Backspace')) {
         const wires = displayedEdges.filter((edge) => selected.has(edge.id) && !edge.concatTarget);
         if (wires.length) {
@@ -934,9 +1035,9 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [batchDelete, canvasMenu, closePopovers, concatTarget, disconnect, displayedEdges, editedInstance, fsmCard, menuWire, navigateBreadcrumb,
+  }, [batchDelete, bitSlice, canvasMenu, closePopovers, concatTarget, crossTrace, disconnect, displayedEdges, editedInstance, fsmCard, menuWire, navigateBreadcrumb,
     openSearch, parentDepth, prompt, readOnly, review, searchHit, searchOpen, selected, selectedIps, sendRequest, showEdgeMenu,
-    syncDiffOpen, tiePrompt, trace]);
+    syncDiffOpen, syncInsert, tiePrompt, trace]);
 
   function savePositions(dragged: FlowNode[]) {
     const ids = new Set(dragged.map(({ id }) => id));
@@ -1023,6 +1124,37 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     focusRequest.current = { hit, waitFor: revealPins([hit]) ? layout : undefined };
     setSelected(new Set());
     setSearchHit(hit);
+  }
+
+  useEffect(() => {
+    if (!traceJump || !state || traceJump.visited === state) return;
+    const { hop } = traceJump;
+    const common = levelPath.findIndex((segment, index) => segment !== hop.levelPath[index]);
+    const depth = common < 0 ? levelPath.length : common;
+    if (depth < levelPath.length) {
+      setTraceJump({ hop, visited: state });
+      navigateBreadcrumb(depth);
+      return;
+    }
+    const next = hop.levelPath[depth];
+    const child = next && state.nodes.find((node) => node.id === next && node.hasChildren);
+    if (child) {
+      setTraceJump({ hop, visited: state });
+      enterModule(child.id, child.subtitle);
+      return;
+    }
+    jumpingTrace.current = false;
+    setTraceJump(undefined);
+    const pin = !next && pinsByEndpoint.get(hop.endpoint);
+    if (pin) selectSearchNode(pin.node.id, pin.pin.endpoint);
+    if (hop.source) bridge.post({ type: 'revealSource', ...hop.source });
+    else if (pin) reveal(pin.pin);
+  }, [bridge, enterModule, levelPath, navigateBreadcrumb, pinsByEndpoint, reveal, selectSearchNode, state, traceJump]);
+
+  function closeCrossTrace() {
+    jumpingTrace.current = false;
+    setTraceJump(undefined);
+    setCrossTrace(undefined);
   }
 
   function selectSearchEdge(edgeId: string, connId?: string, anchor?: Point) {
@@ -1143,6 +1275,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           if (event.target instanceof Element) {
             if (menu && !feedback.edge?.pending && !event.target.closest('.edge-action-menu')) setMenu(undefined);
             if (canvasMenu && !feedback.context?.pending && !feedback.regions?.pending && !event.target.closest('.canvas-menu')) setCanvasMenu(undefined);
+            if (syncInsert && !feedback.syncInsert?.pending && !event.target.closest('.sync-insert-popover')) setSyncInsert(undefined);
           }
         }}
         onPointerUpCapture={(event) => { pointer.current = { x: event.clientX, y: event.clientY }; }}>
@@ -1169,6 +1302,16 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             setCanvasMenu({ anchor, position: flow.screenToFlowPosition(anchor, { snapToGrid: false }) });
           } : undefined}
           onNodeContextMenu={(event, node) => {
+            const element = event.target instanceof Element ? event.target : null;
+            const handle = element?.closest('.react-flow__handle')?.getAttribute('data-handleid');
+            const endpoint = element?.closest<HTMLElement>('[data-pin-endpoint]')?.dataset.pinEndpoint ??
+              (handle && pinsByEndpoint.has(handle) ? handle : undefined);
+            if (endpoint) {
+              event.preventDefault();
+              closePopovers();
+              setCanvasMenu({ nodeId: node.id, endpoint, anchor: { x: event.clientX, y: event.clientY } });
+              return;
+            }
             if (node.type !== 'ipNode' && (node.type !== 'region' || readOnly)) return;
             event.preventDefault();
             closePopovers();
@@ -1179,7 +1322,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           onEdgeDoubleClick={(_, edge) => { if (edge.data) reveal(edge.data.wire); }}
           onEdgeContextMenu={(event, edge) => {
             event.preventDefault();
-            clickEdge(event, edge);
+            if (edge.data) showEdgeMenu(edge.data.wire, { x: event.clientX, y: event.clientY });
           }}>
           <Background gap={22} size={1.25} color="var(--grid)" bgColor="var(--canvas-bg)" />
           <SignalMarkers prefix={markerPrefix} theme={theme} domainColors={domainView?.palette} />
@@ -1250,14 +1393,34 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
               onFilter={setActiveSignalFilter} markerPrefix={markerPrefix} />)}
         </div>
         {fsmCard && <FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)} />}
+        {syncInsert && !readOnly && <SyncInsertPopover wire={syncInsert.wire} crossing={syncInsert.crossing} language={language}
+          x={canvasAnchor(root.current, syncInsert.anchor).screenX} y={canvasAnchor(root.current, syncInsert.anchor).screenY}
+          {...feedback.syncInsert} onClose={() => setSyncInsert(undefined)} onInsert={(syncKind, target) =>
+            sendRequest('syncInsert', { type: 'insertSynchronizer', payload: { ...(target ?? { netName: syncInsert.wire.netName,
+              dstEndpoint: syncInsert.wire.targetEndpoint }), syncKind } }, () => setSyncInsert(undefined))} />}
+        {bitSlice && !readOnly && <BitSliceModal prompt={bitSlice} language={language} wires={sliceWires}
+          sources={slicePins.filter(({ node, pin }) => pinBitRange(pin) && pinCanDrive(node.kind, pin)).map(({ pin }) => pin)}
+          destinations={slicePins.filter(({ node, pin }) => pinBitRange(pin) && pinCanReceive(node.kind, pin)).map(({ pin }) => pin)}
+          {...feedback.bitSlice} onClose={() => setBitSlice(undefined)} onApply={(payload) =>
+            sendRequest('bitSlice', { type: 'updateBitSlice', payload }, () => setBitSlice(undefined))} />}
+        {crossTrace && <CrossTraceDrawer endpointOrNet={crossTrace.endpointOrNet} trace={crossTrace.result}
+          language={language} onClose={closeCrossTrace} onJump={(hop) => { jumpingTrace.current = true; setTraceJump({ hop }); }} />}
+        {bubbleResult && <div className="bubble-up-result" role={bubbleResult.ok ? 'status' : 'alert'}>
+          <span>{bubbleResult.ok && bubbleResult.topPortName ? copy.bubbleComplete(bubbleResult.topPortName) :
+            bubbleResult.error ?? copy.bubbleFailed}</span>
+          <button type="button" className="popover-close" aria-label={copy.close} onClick={() => setBubbleResult(undefined)}>×</button>
+        </div>}
         {(!state || !state.nodes.length) && <p className="canvas-empty">{state ? copy.empty : copy.waiting}</p>}
-        {menu && menuWire && <EdgeActionMenu wire={menuWire} language={language} readOnly={readOnly}
+        {menu && menuWire && <EdgeActionMenu wire={menuWire} language={language} readOnly={readOnly || Boolean(menuWire.concatTarget)}
           x={canvasAnchor(root.current, menu.anchor).screenX} y={canvasAnchor(root.current, menu.anchor).screenY}
           tracing={trace?.edgeIds.has(menuWire.id) ?? false}
           {...feedback.edge} awaitResult={Boolean(context)}
           onRenameNet={(netId, newName) => sendRequest('edge', { type: 'renameNet', netId, newName },
             context ? () => setMenu(undefined) : undefined)}
           onDelete={() => disconnect([menuWire])}
+          onCrossTrace={() => showCrossTrace(menuWire.netName || menuWire.concatTarget || menuWire.sourceEndpoint)}
+          onEditConcat={!readOnly && menuWire.concatTarget ? () => editConcat(menuWire.concatTarget!) : undefined}
+          onEditSlice={canEditSlice(menuWire) ? () => editSlice(menuWire) : undefined}
           onExpandMember={(connId) => selectSearchEdge(menuWire.id, connId, menu.anchor)}
           onEditMapping={menuWire.allowedMappings?.length && menuWire.sourceWidth != null && menuWire.targetWidth != null &&
             menuWire.sourceWidth !== menuWire.targetWidth && !menuWire.isBus
@@ -1276,10 +1439,15 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           <button type="button" className="mapping-apply" disabled={feedback.edge?.pending}
             onClick={() => disconnect(batchDelete)}>{copy.disconnect}</button>
         </section>}
-        {canvasMenu && (contextNode || contextRegion || canvasMenu.position) && <CanvasMenu key={contextNode?.id ?? contextRegion?.id ?? 'library'}
+        {canvasMenu && (contextPin || contextNode || contextRegion || canvasMenu.position) &&
+          <CanvasMenu key={contextPin?.endpoint ?? contextNode?.id ?? contextRegion?.id ?? 'library'}
           language={language} x={canvasAnchor(root.current, canvasMenu.anchor).screenX}
           y={canvasAnchor(root.current, canvasMenu.anchor).screenY} packages={state?.ipTree ?? []}
-          node={contextNode} region={contextRegion} readOnly={readOnly}
+          node={contextNode} region={contextRegion} readOnly={readOnly} pin={contextPin?.endpoint}
+          onCrossTrace={contextPin && (() => showCrossTrace(contextPin.endpoint))}
+          onConnectSlice={!readOnly && contextNode && contextPin && contextPin.direction !== 'INOUT' && (contextPin.width ?? 0) > 1
+            ? () => connectSlice(contextNode, contextPin) : undefined}
+          onBubbleUp={contextNode && contextPin && (!readOnly || levelPath.length > 0) ? () => bubbleUp(contextNode, contextPin) : undefined}
           pending={feedback.context?.pending || feedback.regions?.pending} error={feedback.context?.error ?? feedback.regions?.error}
           onGroup={groupCandidates.length ? groupIntoRegion : undefined}
           onUngroup={ungroupRegion ? () => persistRegions(regions.filter(({ id }) => id !== ungroupRegion.id)) : undefined}

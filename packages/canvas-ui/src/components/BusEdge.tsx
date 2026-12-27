@@ -1,10 +1,11 @@
 import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, MouseEvent } from 'react';
 import { cdcStatus, crossingColors, type DomainMode } from '../domains';
-import { inferSignalKind } from '../graph';
+import { inferSignalKind, structuredMembers } from '../graph';
 import { strings } from '../i18n';
 import type { Point } from '../layout/geometry';
 import type { CanvasEdge, Language, SignalKind, Theme } from '../types';
+import type { Crossing } from './SyncInsertPopover';
 
 export type BusFlowEdge = Edge<{
   wire: CanvasEdge;
@@ -16,10 +17,14 @@ export type BusFlowEdge = Edge<{
   clockEndpoints?: [string, string];
   theme?: Theme;
   traced?: boolean;
+  sliceLabelFraction?: number;
   markerPrefix: string;
   language?: Language;
   readOnly?: boolean;
   onEditMapping?: (wire: CanvasEdge, screenX: number, screenY: number) => void;
+  onInsertSync?: (wire: CanvasEdge, crossing: Crossing, anchor: Point) => void;
+  onEditSlice?: (wire: CanvasEdge) => void;
+  onWireContext?: (wire: CanvasEdge, anchor: Point) => void;
 }, 'bus'>;
 
 function markerId(prefix: string, kind: SignalKind, color?: string) {
@@ -56,7 +61,7 @@ function moveToward(from: Point, to: Point, radius: number) {
   return `${from.x + (to.x - from.x) * scale},${from.y + (to.y - from.y) * scale}`;
 }
 
-function routedPath(points: Point[]) {
+function routedPath(points: Point[], sliceLabelFraction?: number) {
   let path = `M${points[0].x},${points[0].y}`;
   let labelX = 0;
   let labelY = 0;
@@ -75,6 +80,14 @@ function routedPath(points: Point[]) {
       ? ` L${moveToward(corner, previous, 8)} Q${corner.x},${corner.y} ${moveToward(corner, next, 8)}`
       : ` L${corner.x},${corner.y}`;
   }
+  if (sliceLabelFraction !== undefined) {
+    for (let index = points.length - 1; index > 0; index--) {
+      const [from, to] = [points[index - 1], points[index]];
+      if (from.y === to.y && Math.abs(from.x - to.x) >= 72) {
+        return [path, from.x + (to.x - from.x) * sliceLabelFraction, to.y] as const;
+      }
+    }
+  }
   const center = points[Math.floor(points.length / 2)];
   return longest >= 0 ? [path, labelX, labelY] as const : [path, center.x, center.y] as const;
 }
@@ -83,9 +96,13 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const { data, selected } = props;
   if (!data) return null;
   const { wire, active, route, protocol, activeSignalFilter, traced, markerPrefix, onEditMapping, domain, theme = 'dark' } = data;
-  const [path, labelX, labelY] = route && route.length > 1
-    ? routedPath(route)
+  const [path, centerX, centerY] = route && route.length > 1
+    ? routedPath(route, data.sliceLabelFraction)
     : getSmoothStepPath({ ...props, borderRadius: 8, offset: 22 });
+  const useTargetLeg = (!route || route.length < 2) && data.sliceLabelFraction !== undefined &&
+    Math.abs(props.targetX - centerX) >= 72;
+  const labelX = useTargetLeg ? centerX + (props.targetX - centerX) * data.sliceLabelFraction! : centerX;
+  const labelY = useTargetLeg ? props.targetY : centerY;
   const kind = inferSignalKind(wire, protocol);
   const isInterface = kind === 'sv_interface';
   const cdc = wire.cdcCrossing;
@@ -108,6 +125,16 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   };
   const colorClass = [`signal-${kind}`, filterClass].filter(Boolean).join(' ');
   const copy = strings(data.language ?? 'en');
+  const slice = [wire.srcSlice, wire.dstSlice !== wire.srcSlice && wire.dstSlice].filter(Boolean).join(' → ');
+  const syncEditable = !data.readOnly && (!wire.isBus || structuredMembers(wire).length > 0) && wire.netName && data.onInsertSync;
+  const cdcLabel = <><span aria-hidden="true">⚠ </span>
+    <span title={syncEditable ? undefined : cdc?.suggestion}>{`CDC · ${fromClock} → ${toClock}`}</span></>;
+  const rdcLabel = rdc && `${rdc.classification === 'planned' ? 'RDC ✓' : '⚠ RDC'} · ${rdc.srcResetDomain} → ${rdc.dstResetDomain}`;
+  function quickInsert(event: MouseEvent<HTMLButtonElement>, crossing: Crossing) {
+    event.stopPropagation();
+    const rect = event.currentTarget.getBoundingClientRect();
+    data?.onInsertSync?.(wire, crossing, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+  }
   const content = <>{wire.invert && <span className="edge-invert" role="img" aria-label={copy.inverted} title={copy.inverted}>~</span>}
     {label && wire.invert ? ` ${label}` : label}</>;
   return (
@@ -126,18 +153,30 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
         className={['bus-edge', `signal-${kind}`, wire.concatTarget && 'concat-wire', health, filterClass,
           domain && 'domain-wire', status && `cdc-crossing cdc-${status}`, rdc && 'rdc-crossing',
           (active || selected) && 'active'].filter(Boolean).join(' ')} />
-      {(label || wire.invert || isInterface || status || rdc) && <EdgeLabelRenderer>
-        <div className="edge-label-stack" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
+      {(label || wire.invert || isInterface || status || rdc || slice) && <EdgeLabelRenderer>
+        <div className="edge-label-stack" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+          onContextMenu={(event) => {
+            if (!data.onWireContext) return;
+            event.preventDefault();
+            event.stopPropagation();
+            data.onWireContext(wire, { x: event.clientX, y: event.clientY });
+          }}>
           {isInterface && <span className={`edge-badge interface-badge ${colorClass}`}>IF{wire.interfaceType && ` · ${wire.interfaceType}`}</span>}
           {status === 'planned' && <span className={`edge-badge cdc-badge planned ${colorClass}`} title={copy.plannedCdc}>
             CDC ✓{wire.cdcKind && ` · ${wire.cdcKind}`}
           </span>}
-          {status === 'unplanned' && <span className={`edge-badge cdc-badge unplanned ${colorClass}`} title={copy.unplannedCdc}>
-            <span aria-hidden="true">⚠ </span><span title={cdc?.suggestion}>{`CDC · ${fromClock} → ${toClock}`}</span>
-          </span>}
-          {rdc && <span className={`edge-badge rdc-badge ${colorClass}`} title={copy.rdc}>
-            {`⚠ RDC · ${rdc.srcResetDomain} → ${rdc.dstResetDomain}`}
-          </span>}
+          {status === 'unplanned' && (syncEditable ? <button type="button" aria-haspopup="dialog" title={copy.quickSyncHint}
+            className={`edge-badge cdc-badge unplanned edge-command nodrag nopan ${colorClass}`}
+            onClick={(event) => quickInsert(event, 'cdc')}>{cdcLabel}</button> :
+            <span className={`edge-badge cdc-badge unplanned ${colorClass}`} title={copy.unplannedCdc}>{cdcLabel}</span>)}
+          {rdc && (syncEditable && rdc.classification !== 'planned' ? <button type="button" aria-haspopup="dialog" title={copy.quickSyncHint}
+            className={`edge-badge rdc-badge edge-command nodrag nopan ${colorClass}`}
+            onClick={(event) => quickInsert(event, 'rdc')}>{rdcLabel}</button> :
+            <span className={`edge-badge rdc-badge ${colorClass}`} title={copy.rdc}>{rdcLabel}</span>)}
+          {slice && (!data.readOnly && !wire.isBus && data.onEditSlice ? <button type="button" title={copy.editBitSlice} aria-haspopup="dialog"
+            className={`edge-badge slice-badge edge-command nodrag nopan ${colorClass}`}
+            onClick={(event) => { event.stopPropagation(); data.onEditSlice?.(wire); }}>{slice}</button> :
+            <span className={`edge-badge slice-badge ${colorClass}`}>{slice}</span>)}
           {(label || wire.invert) && (editable ? <button type="button" className={`edge-badge mapping-editable nodrag nopan ${colorClass}`} {...badge}
             title={copy.editMapping}
             onClick={(event) => { event.stopPropagation(); onEditMapping(wire, event.clientX, event.clientY); }}>{content}</button> :

@@ -36,7 +36,7 @@ function BoundaryPin({ pin, group, data }: { pin: PinPort; group: BusGroup; data
     };
   }
   return (
-    <div className="boundary-row boundary-pin" data-synced={data.synced.has(pin.endpoint)} data-highlighted={data.highlighted?.has(pin.endpoint)}
+    <div className="boundary-row boundary-pin" data-pin-endpoint={pin.endpoint} data-synced={data.synced.has(pin.endpoint)} data-highlighted={data.highlighted?.has(pin.endpoint)}
       data-health={pin.hasError ? 'error' : pin.hasWarning || pin.stale ? 'warning' : undefined}>
       {data.readOnly || draft === undefined ? (
         <button type="button" className="boundary-chip nodrag" title={pin.endpoint}

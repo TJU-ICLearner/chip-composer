@@ -92,7 +92,7 @@ function PinRow({ pin, group, data }: PinProps) {
   const status = stub === 'tie' ? copy.tieOffValue : stub === 'float' ? copy.floating : disconnected ? copy.unconnected : '';
   const label = [directions[pin.direction], pin.portName, range, status].filter(Boolean).join(' ');
   return (
-    <div className="pin-row" data-synced={data.synced.has(pin.endpoint)} data-highlighted={data.highlighted?.has(pin.endpoint)}
+    <div className="pin-row" data-pin-endpoint={pin.endpoint} data-synced={data.synced.has(pin.endpoint)} data-highlighted={data.highlighted?.has(pin.endpoint)}
       data-health={health(pin.hasError, pin.hasWarning || pin.stale)}>
       <button type="button" className="pin-reveal nodrag" onClick={(event) =>
         event.altKey && data.onTracePin ? data.onTracePin(pin.endpoint) : data.onReveal(pin)}

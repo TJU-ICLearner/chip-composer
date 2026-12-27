@@ -186,6 +186,8 @@ export interface CanvasNodeData extends Record<string, unknown> {
 }
 
 export interface CanvasEdge {
+  srcSlice?: string;
+  dstSlice?: string;
   signalKind?: SignalKind;
   cdcCrossing?: { sourceDomain: string; targetDomain: string; suggestion?: string };
   cdcClassification?: 'planned' | 'unplanned';
@@ -228,7 +230,7 @@ export interface CanvasEdge {
 }
 
 type LegacyCanvasEdgeMember = Pick<CanvasEdge, 'yamlLine' | 'verilogLine' | 'widthMapping' | 'mappingLabel' |
-  'sourceWidth' | 'targetWidth' | 'mappingMsb' | 'mappingLsb' | 'mappingCustom' | 'allowedMappings' | 'invert'> &
+  'sourceWidth' | 'targetWidth' | 'mappingMsb' | 'mappingLsb' | 'mappingCustom' | 'allowedMappings' | 'invert' | 'srcSlice' | 'dstSlice'> &
   Partial<Pick<CanvasEdge, 'netId' | 'netName'>>;
 
 export type CanvasEdgeMember = LegacyCanvasEdgeMember & {
@@ -422,14 +424,39 @@ type LegacyHostMessage =
   | { type: 'undo' }
   | { type: 'redo' };
 
+export type SyncKind = '2ff_sync' | 'async_fifo' | 'reset_sync' | 'handshake';
+export type TraceDirection = 'both' | 'fanin' | 'fanout';
+export type BitSliceUpdate = { netName?: string; srcEndpoint: string; dstEndpoint: string; srcSlice?: string; dstSlice?: string };
+export type CrossHierarchyHop = {
+  endpoint: string;
+  levelPath: string[];
+  netName?: string;
+  clockDomain?: string;
+  source?: { file: FileKind | 'rtl'; path?: string; line: number };
+};
+export type CrossHierarchyTrace = {
+  endpointOrNet?: string;
+  levelPath: string[];
+  origin?: CrossHierarchyHop;
+  fanin: CrossHierarchyHop[];
+  fanout: CrossHierarchyHop[];
+  truncated?: boolean;
+  error?: string;
+};
+export type BubbleUpResult = { ok: boolean; topPortName?: string; error?: string };
+
 export type EditMessage = Extract<LegacyHostMessage, { type: 'connect' | 'disconnect' | 'setTieOff' |
   'setFloating' | 'applyQuickFix' | 'promoteSubProject' | 'promoteToTop' | 'renameTopPort' | 'removeTopPort' |
   'updateInstance' | 'removeInstance' | 'duplicateInstance' | 'renameNet' | 'saveLayout' | 'clearLayout' |
-  'connectBus' | 'toggleInvert' | 'setConcat' | 'undo' | 'redo' }>;
+  'connectBus' | 'toggleInvert' | 'setConcat' | 'undo' | 'redo' }>
+  | { type: 'insertSynchronizer'; payload: { netName: string; dstEndpoint?: string; syncKind: SyncKind } }
+  | { type: 'updateBitSlice'; payload: BitSliceUpdate };
 
 export type HostMessage =
   | Exclude<LegacyHostMessage, EditMessage>
   | (EditMessage & Partial<RequestContext>)
+  | ({ type: 'traceCrossHierarchy'; payload: { endpointOrNet: string; levelPath: string[]; direction?: TraceDirection } } & Partial<RequestContext>)
+  | ({ type: 'bubbleUpToTop'; payload: { instancePath: string[]; portName: string; topPortName?: string } } & Partial<RequestContext>)
   | { type: 'cancelOpen'; scanId: string }
   | ({ type: 'requestSyncDiff' } & Partial<RequestContext>)
   | ({ type: 'applySyncDiff'; acceptRenames?: [string, string][] } & Partial<RequestContext>)
@@ -454,6 +481,8 @@ export type CanvasMessage =
   | (RequestContext & { type: 'stitchPlan'; plan: StitchPlan })
   | InstancePreview
   | OperationResult
+  | ({ type: 'crossHierarchyTraceResult'; payload: CrossHierarchyTrace } & Partial<RequestContext>)
+  | ({ type: 'bubbleUpResult'; payload: BubbleUpResult } & Partial<RequestContext>)
   | { type: 'cursorChanged'; fileKind: FileKind; line: number }
   | { type: 'widthMismatch'; prompt: WidthMismatchPrompt }
   | { type: 'smartConnectResult'; applied: number; skipped: number; widthMismatches: SmartConnectMismatch[] }
