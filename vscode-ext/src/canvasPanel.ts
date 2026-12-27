@@ -1903,6 +1903,49 @@ export class CanvasPanel implements vscode.Disposable {
     });
   }
 
+  private async broadcastDft(
+    message: Extract<HostMessage, { type: "broadcastDft" }>,
+    expectedPath: string | undefined, ctx?: SessionContext,
+  ): Promise<{ applied?: number; issues: Issue[] }> {
+    return this.enqueue(async () => {
+      this.assertContext(ctx);
+      if (this.reportReadonly(!ctx)) throw new Error("The canvas is read-only.");
+      const project = await this.syncProject(this.requireActiveProject(expectedPath));
+      this.assertContext(ctx);
+      const previous = this.snapshot(project);
+      this.checkEditable(project, this.requireState(project));
+      if (project.mode === "inspect") await this.validateFork(project);
+      const saveToDisk = project.mode === "existing";
+      if (saveToDisk && await realpath(project.uri.fsPath) !== project.backendPath) {
+        throw new Error("The spec YAML moved. Reopen the project before editing.");
+      }
+      const doc = { ...this.doc(project), saveToDisk };
+      const response = await project.rpc.request("project.broadcastDft", { ...message.payload, ...doc });
+      const { applied, top_port_name: topPortName, connected_pins: connectedPins } = response.result;
+      if (applied) {
+        if (saveToDisk) {
+          const state = this.validateState(project, response.canvasState);
+          if (response.yamlText !== previous.yamlText) {
+            this.pushHistory(project.undo, { ...previous, layoutOnly: false });
+            project.redo.length = 0;
+          }
+          await this.refreshPublishedEdit(project, state, response);
+        } else {
+          await this.commitEdit(project, previous, { ...response, state: response.canvasState });
+        }
+        const count = connectedPins.length;
+        void vscode.window.showInformationMessage(this.language === "zh"
+          ? `已将 DFT 信号 ${topPortName} 广播至 ${count} 个引脚。`
+          : `Broadcast DFT signal ${topPortName} to ${count} pin(s).`);
+      } else {
+        void vscode.window.showInformationMessage(this.language === "zh"
+          ? `未找到可广播的 ${message.payload.signalKind} 引脚。`
+          : `No eligible ${message.payload.signalKind} pins to broadcast.`);
+      }
+      return { applied: connectedPins.length, issues: response.issues ?? [] };
+    });
+  }
+
   private async handleMessage(message: HostMessage): Promise<{ applied?: number; issues?: Issue[] } | undefined> {
     if (!message || typeof message.type !== "string") return;
     const state = this.activeState;
@@ -1983,6 +2026,8 @@ export class CanvasPanel implements vscode.Disposable {
       case "bubbleUpToTop":
         await this.bubbleUpToTop(message, request);
         break;
+      case "broadcastDft":
+        return this.broadcastDft(message, specPath, ctx);
       case "connect": {
         const { type: _type, ctx: _ctx, requestId: _requestId, ...params } = message;
         if (!params.isBus && (this.isInterfaceEndpoint(state, params.source) || this.isInterfaceEndpoint(state, params.target))) {

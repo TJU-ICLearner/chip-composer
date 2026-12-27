@@ -1,5 +1,7 @@
 """Project aggregate, editing history and project-file persistence."""
 
+from __future__ import annotations
+
 import json
 import os
 from collections import deque
@@ -7,6 +9,11 @@ from contextlib import contextmanager
 from copy import deepcopy
 from itertools import count
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from rtl_studio.checker.power_domain import PowerDomainSpec
+    from .address_map import AddressRegion
 
 from .bus_templates import BusProtocolTemplate, NamingConvention
 from .models import (
@@ -40,7 +47,7 @@ class Project:
     _EDITABLE = (
         "instances", "top_ports", "nets", "connections", "waivers", "tie_offs", "concats", "instance_packages",
         "floating_outputs", "top_parameters", "interface_bindings", "bus_templates", "naming_convention",
-        "primitive_filter",
+        "primitive_filter", "address_map", "power_domains",
     )
     _COLLECTIONS = {
         "modules": (ModuleDefinition, "module_name"),
@@ -78,6 +85,8 @@ class Project:
         self.bus_templates: list[BusProtocolTemplate] = []
         self.naming_convention: NamingConvention | None = None
         self.primitive_filter: PrimitiveFilterConfig | None = None
+        self.address_map: list[AddressRegion] = []
+        self.power_domains: list[PowerDomainSpec] = []
         self.logs = deque(maxlen=2000)
         self.dirty = False
         self._undo_stack = deque(maxlen=200)
@@ -672,6 +681,20 @@ class Project:
             data["naming_convention"] = self.naming_convention.to_dict()
         if self.primitive_filter is not None:
             data["primitive_filter"] = self.primitive_filter.to_dict()
+        if self.address_map:
+            from .address_map import AddressRegion
+
+            data["address_map"] = [
+                (item if isinstance(item, AddressRegion) else AddressRegion.from_dict(item)).to_dict()
+                for item in self.address_map
+            ]
+        if self.power_domains:
+            from rtl_studio.checker.power_domain import PowerDomainSpec
+
+            data["power_domains"] = [
+                (item if isinstance(item, PowerDomainSpec) else PowerDomainSpec.from_dict(item)).to_dict()
+                for item in self.power_domains
+            ]
         return data
 
     def save(self, path=None):
@@ -733,6 +756,26 @@ class Project:
         raw_naming = data.get("naming_convention")
         if (primitive_filter := data.get("primitive_filter")) is not None:
             project.primitive_filter = PrimitiveFilterConfig.from_dict(primitive_filter)
+        if raw_address_map := data.get("address_map"):
+            from .address_map import AddressRegion
+
+            project.address_map = [
+                item if isinstance(item, AddressRegion) else AddressRegion.from_dict(item)
+                for item in raw_address_map
+            ]
+        if raw_power_domains := data.get("power_domains"):
+            from rtl_studio.checker.power_domain import PowerDomainSpec
+
+            if isinstance(raw_power_domains, dict):
+                project.power_domains = [
+                    PowerDomainSpec.from_dict({**(fields or {}), "name": name})
+                    for name, fields in raw_power_domains.items()
+                ]
+            else:
+                project.power_domains = [
+                    item if isinstance(item, PowerDomainSpec) else PowerDomainSpec.from_dict(item)
+                    for item in raw_power_domains
+                ]
         if raw_naming is None:
             raw_naming = data.get("naming")
         project.naming_convention = (

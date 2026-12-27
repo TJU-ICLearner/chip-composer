@@ -5,10 +5,14 @@ from collections import defaultdict
 from functools import cached_property
 
 from rtl_studio.checker.cdc import analyze_domains
+from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
 from rtl_studio.checker.drc import DrcReport, DrcSeverity
 from rtl_studio.checker.fsm import extract_project_fsms
+from rtl_studio.checker.power_domain import analyze_power_domains
+from rtl_studio.core.address_map import build_address_map_and_matrix
 from rtl_studio.core.bit_slice import connection_slices, has_pin_slice_binding, slice_mapping_pad
 from rtl_studio.core.bus_templates import resolve_bus_templates, resolve_naming_convention
+from rtl_studio.core.dft_wiring import discover_dft_pins
 from rtl_studio.core.models import (
     ConnectionStatus, InstanceStatus, NetStatus, NetType, PortDirection, WidthMapping, parse_endpoint_ref,
 )
@@ -342,6 +346,181 @@ def _parameters(module, instance, effective):
     } for param in module.parameters]
 
 
+def _serialize_tree_node(node):
+    payload = {
+        "label": node.label,
+        "endpoint": node.id,
+    }
+    if node.instance_name:
+        payload["nodeId"] = node.instance_name
+    if node.polarity in ("active_low", "active_high"):
+        payload["polarity"] = node.polarity
+    if node.children:
+        payload["children"] = [_serialize_tree_node(child) for child in node.children]
+    return payload
+
+
+def serialize_clock_reset_trees(report) -> dict:
+    return {
+        "clockTrees": [_serialize_tree_node(tree) for tree in report.clock_trees],
+        "resetTrees": [_serialize_tree_node(tree) for tree in report.reset_trees],
+        "issues": [
+            {
+                "code": issue.code,
+                "severity": issue.severity,
+                "message": issue.message,
+                **({"netName": issue.net_name} if issue.net_name else {}),
+                "endpoints": list(issue.endpoints),
+            }
+            for issue in report.issues
+        ],
+        "summary": dict(report.summary),
+    }
+
+
+def serialize_address_map(report) -> dict:
+    protocol_by_slave_bus = {}
+    protocol_by_slave = {}
+    for entry in report.matrix:
+        proto = entry.protocol.upper() if entry.protocol else ""
+        if proto:
+            protocol_by_slave_bus.setdefault((entry.slave_inst, entry.slave_bus), proto)
+            protocol_by_slave.setdefault(entry.slave_inst, proto)
+
+    seen_ids = set()
+    ids_by_space_inst = defaultdict(list)
+    regions = []
+    for idx, region in enumerate(report.regions):
+        base_id = f"{region.addr_space}:{region.instance_name}:{region.bus_name}"
+        region_id = base_id if base_id not in seen_ids else f"{base_id}:{idx}"
+        seen_ids.add(region_id)
+        ids_by_space_inst[(region.addr_space, region.instance_name)].append(region_id)
+        proto = (
+            protocol_by_slave_bus.get((region.instance_name, region.bus_name))
+            or protocol_by_slave.get(region.instance_name)
+            or (region.bus_name.upper() if region.bus_name else "")
+        )
+        regions.append({
+            "id": region_id,
+            "slave": region.instance_name,
+            "start": region.base_hex,
+            "end": region.end_hex,
+            "protocol": proto,
+            "busName": region.bus_name,
+            "addrSpace": region.addr_space,
+            "sizeBytes": region.size_bytes,
+            "access": region.access,
+            **({"description": region.description} if region.description else {}),
+        })
+
+    issues = []
+    for issue in report.issues:
+        region_ids = []
+        for inst in issue.instances:
+            region_ids.extend(ids_by_space_inst.get((issue.addr_space, inst), ()))
+        entry = {
+            "code": issue.code,
+            "severity": issue.severity,
+            "message": issue.message,
+            "instances": list(issue.instances),
+            "addrSpace": issue.addr_space,
+        }
+        if region_ids:
+            entry["regionIds"] = region_ids
+        issues.append(entry)
+
+    return {
+        "regions": regions,
+        "issues": issues,
+        "matrix": {
+            "masters": list(report.masters),
+            "slaves": list(report.slaves),
+            "links": [
+                {
+                    "master": entry.master_inst,
+                    "slave": entry.slave_inst,
+                    "protocol": entry.protocol.upper() if entry.protocol else "",
+                    "masterBus": entry.master_bus,
+                    "slaveBus": entry.slave_bus,
+                    **({"viaBridge": entry.via_bridge} if entry.via_bridge else {}),
+                }
+                for entry in report.matrix
+            ],
+        },
+        "summary": dict(report.summary),
+    }
+
+
+def serialize_power_crossing(crossing) -> dict:
+    return {
+        "srcDomain": crossing.src_domain,
+        "dstDomain": crossing.dst_domain,
+        "needsIso": crossing.needs_iso,
+        "needsLs": crossing.needs_ls,
+        "classification": crossing.classification,
+        **({"protectedKind": crossing.protected_kind} if crossing.protected_kind else {}),
+    }
+
+
+def serialize_power_summary(report) -> dict:
+    return {
+        "domains": [
+            {"name": domain.name, "voltage": domain.voltage, "alwaysOn": domain.always_on}
+            for domain in report.domains
+        ],
+        "unprotectedCount": report.summary.get("unprotected", 0),
+    }
+
+
+def serialize_power_report(report) -> dict:
+    return {
+        "domains": [
+            {
+                "name": domain.name,
+                "voltage": domain.voltage,
+                "alwaysOn": domain.always_on,
+                "instances": list(domain.instances),
+                **({"description": domain.description} if domain.description else {}),
+            }
+            for domain in report.domains
+        ],
+        "instanceDomains": dict(report.instance_domains),
+        "crossings": [
+            {
+                "netName": crossing.net_name,
+                "srcEndpoint": crossing.src_endpoint,
+                "dstEndpoint": crossing.dst_endpoint,
+                "srcVoltage": crossing.src_voltage,
+                "dstVoltage": crossing.dst_voltage,
+                "reason": crossing.reason,
+                **serialize_power_crossing(crossing),
+            }
+            for crossing in report.crossings
+        ],
+        "issues": [dict(issue) for issue in report.issues],
+        "summary": dict(report.summary),
+        "unprotectedCount": report.summary.get("unprotected", 0),
+    }
+
+
+def serialize_dft_pins(pins) -> list[dict]:
+    return [
+        {
+            "signalKind": pin.signal_kind,
+            "endpoint": f"{pin.instance_name}.{pin.port_name}",
+            "connected": pin.current_status == "connected",
+            "tieOff": pin.current_detail if pin.current_status == "tied" else None,
+            "instanceName": pin.instance_name,
+            "moduleName": pin.module_name,
+            "portName": pin.port_name,
+            "direction": pin.direction,
+            "width": pin.width,
+            "status": pin.current_status,
+        }
+        for pin in pins
+    ]
+
+
 class _Canvas:
     def __init__(self, loaded, report):
         self.loaded = loaded
@@ -376,6 +555,18 @@ class _Canvas:
             for crossing in self.domains.rdc_crossings
         }
         self.fsms = extract_project_fsms(self.project)
+        self.clock_reset_trees = build_clock_reset_trees(self.project)
+        self.address_map = build_address_map_and_matrix(self.project)
+        self.power = analyze_power_domains(self.project)
+        self.power_crossings = {
+            (crossing.src_endpoint, crossing.dst_endpoint, crossing.net_name): crossing
+            for crossing in self.power.crossings
+        }
+        self.power_crossings_by_pair = {
+            (crossing.src_endpoint, crossing.dst_endpoint): crossing
+            for crossing in self.power.crossings
+        }
+        self.dft_pins = discover_dft_pins(self.project)
         self.region_by_node = {}
         for region in getattr(self.project, "regions", ()):
             for node_id in region.get("nodes", ()):
@@ -493,6 +684,8 @@ class _Canvas:
                     "clockDomains": self.domains.instance_clock_domains.get(node, []),
                     "resetDomains": sorted({_reset_name(domain)
                                             for domain in self.domains.instance_reset_domains.get(node, ())}),
+                    **({"powerDomain": power_domain}
+                       if (power_domain := self.power.instance_domains.get(node)) else {}),
                     "cdcSyncKind": self.domains.instance_cdc_kinds.get(node),
                     "fsms": [fsm.to_dict() for fsm in self.fsms.get(instance.module_name, ())],
                 } if instance else {}),
@@ -511,6 +704,21 @@ class _Canvas:
             fields["resetDomain"] = reset
         return fields
 
+    def _power_fields(self, source, target, net_name=""):
+        crossing = (
+            self.power_crossings.get((source, target, net_name))
+            or self.power_crossings_by_pair.get((source, target))
+        )
+        if crossing is not None:
+            return {
+                "powerDomain": crossing.src_domain,
+                "powerCrossing": serialize_power_crossing(crossing),
+            }
+        _, src_owner, _ = parse_endpoint_ref(source)
+        _, dst_owner, _ = parse_endpoint_ref(target)
+        domain = self.power.instance_domains.get(src_owner) or self.power.instance_domains.get(dst_owner)
+        return {"powerDomain": domain} if domain else {}
+
     def _edge_domains(self, conn):
         fields = self._wire_domains(conn.source, conn.destination)
         if cdc := self.cdc_by_conn.get(conn.conn_id):
@@ -525,6 +733,8 @@ class _Canvas:
                 "srcResetDomain": _reset_name(rdc.src_reset_domain), "dstResetDomain": _reset_name(rdc.dst_reset_domain),
                 "classification": rdc.classification, "waived": rdc.waived,
             }
+        net = self.project.nets.get(conn.net_id)
+        fields.update(self._power_fields(conn.source, conn.destination, net.net_name if net else ""))
         return fields
 
     def _stale(self, conn):
@@ -657,6 +867,7 @@ class _Canvas:
             "signalKind": "sv_interface",
             "interfaceType": binding.interface_type,
             **self._wire_domains(binding.source, binding.destination),
+            **self._power_fields(binding.source, binding.destination, binding.instance_name),
             "isStale": False,
             **_flags(severities),
             "yamlLine": yaml_line,
@@ -741,6 +952,10 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
                                     for domain in domains}),
             "filteredPrimitiveCount": filtered_count,
         },
+        "clockResetTrees": serialize_clock_reset_trees(canvas.clock_reset_trees),
+        "addressMap": serialize_address_map(canvas.address_map),
+        "powerSummary": serialize_power_summary(canvas.power),
+        "dftPins": serialize_dft_pins(canvas.dft_pins),
         "language": "sv" if language == "systemverilog" else language, "yamlPath": spec_path,
         "wrapperPath": rtl_path, "wrapperCode": loaded.wrapper_code,
         "hierarchyContext": {

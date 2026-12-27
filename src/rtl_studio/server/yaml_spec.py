@@ -15,6 +15,8 @@ from pathlib import Path
 from pyslang import ast, syntax
 
 from rtl_studio.checker.drc import DrcChecker, DrcReport
+from rtl_studio.checker.power_domain import PowerDomainSpec
+from rtl_studio.core.address_map import AddressRegion
 from rtl_studio.core.bit_slice import connection_slices, encode_slice_mapping, has_pin_slice_binding, parse_bit_slice, slice_mapping_pad
 from rtl_studio.core.bus_templates import (
     BusMemberTemplate, BusProtocolTemplate, NamingConvention, TeamConventions,
@@ -914,6 +916,70 @@ def _float_waiver(endpoint):
     return Waiver("FLOATING_OUTPUT", instance, name, INTENTIONAL_NC_REASON)
 
 
+def _parse_address_region_dict(row):
+    if not isinstance(row, dict):
+        raise ValueError("Each address_map entry must be a mapping")
+    data = dict(row)
+    if "instance" in data and "instance_name" not in data:
+        data["instance_name"] = data.pop("instance")
+    if "bus" in data and "bus_name" not in data:
+        data["bus_name"] = data.pop("bus")
+    if "base" in data and "base_addr" not in data:
+        data["base_addr"] = data.pop("base")
+    if "size" in data and "size_bytes" not in data:
+        data["size_bytes"] = data.pop("size")
+    if not isinstance(data.get("instance_name"), str) or not data["instance_name"].strip():
+        raise ValueError("Each address_map entry must specify a nonempty instance_name")
+    access = data.get("access", "rw")
+    if access not in ("rw", "ro", "wo"):
+        raise ValueError(f"Unsupported address_map access mode: {access!r}")
+    return AddressRegion.from_dict(data)
+
+
+def _parse_power_domain_dict(row, *, name=None):
+    if not isinstance(row, dict):
+        raise ValueError("Each power_domains entry must be a mapping")
+    data = dict(row)
+    if name is not None:
+        data.setdefault("name", name)
+    if not isinstance(data.get("name"), str) or not data["name"].strip():
+        raise ValueError("Each power_domains entry must specify a nonempty name")
+    if "always_on" in data:
+        data["always_on"] = _boolean(data["always_on"])
+    if "instances" in data:
+        data["instances"] = _string_seq(data["instances"], f"power_domains.{data['name']}.instances")
+    return PowerDomainSpec.from_dict(data)
+
+
+def _address_region_row(region):
+    r = region if isinstance(region, AddressRegion) else AddressRegion.from_dict(region)
+    row = {
+        "instance_name": r.instance_name,
+        "bus_name": r.bus_name,
+        "base_addr": r.base_hex,
+        "size_bytes": r.size_hex,
+        "addr_space": r.addr_space,
+        "access": r.access,
+    }
+    if r.description:
+        row["description"] = r.description
+    return row
+
+
+def _power_domain_row(spec):
+    d = spec if isinstance(spec, PowerDomainSpec) else PowerDomainSpec.from_dict(spec)
+    row = {
+        "name": d.name,
+        "voltage": d.voltage,
+        "always_on": d.always_on,
+    }
+    if d.instances:
+        row["instances"] = list(d.instances)
+    if d.description:
+        row["description"] = d.description
+    return row
+
+
 def _load_yaml(text, path):
     doc = _Document(text)
     top = doc.get("top", "top_wrapper")
@@ -964,6 +1030,25 @@ def _load_yaml(text, path):
     if "naming" in doc.root:
         naming_map = {key: node.plain() for key, node in doc.map("naming").items()}
         project.naming_convention = parse_naming_dict(naming_map) if naming_map else NamingConvention()
+    if "address_map" in doc.root:
+        project.address_map = [
+            _parse_address_region_dict(_mapping(node)) for node in doc.sequence("address_map")
+        ]
+    if "power_domains" in doc.root:
+        raw_pd = doc.root["power_domains"]
+        if raw_pd.value == "":
+            project.power_domains = []
+        elif isinstance(raw_pd.value, dict):
+            project.power_domains = [
+                _parse_power_domain_dict(_mapping(node), name=domain_name)
+                for domain_name, node in raw_pd.value.items()
+            ]
+        elif isinstance(raw_pd.value, list):
+            project.power_domains = [
+                _parse_power_domain_dict(_mapping(node)) for node in raw_pd.value
+            ]
+        else:
+            raise ValueError(f"Line {raw_pd.line}: power_domains must be a sequence or mapping")
     if project.bus_templates or project.naming_convention is not None:
         errors = TeamConventions(
             bus_templates=project.bus_templates,
@@ -1607,6 +1692,16 @@ def _sections(project, base):
             if getattr(project, "naming_convention", None) is not None
             else None
         ),
+        "address_map": {
+            (row["addr_space"], row["instance_name"], row["bus_name"], idx): row
+            for idx, region in enumerate(getattr(project, "address_map", ()))
+            for row in (_address_region_row(region),)
+        } or None,
+        "power_domains": {
+            row["name"]: row
+            for spec in getattr(project, "power_domains", ())
+            for row in (_power_domain_row(spec),)
+        } or None,
     }
 
 
@@ -1770,6 +1865,24 @@ def _original_entries(doc, section, loaded, original):
     elif section == "regions":
         for node in doc.sequence(section):
             yield node, [node.plain()["id"]]
+    elif section == "address_map":
+        for idx, node in enumerate(doc.sequence(section)):
+            row = node.plain()
+            key = (
+                row.get("addr_space", "sys_bus"),
+                row.get("instance_name", row.get("instance", "")),
+                row.get("bus_name", row.get("bus", "apb")),
+                idx,
+            )
+            yield node, [key]
+    elif section == "power_domains":
+        header_node = doc.root.get(section)
+        if header_node is not None and isinstance(header_node.value, dict):
+            for name, node in header_node.value.items():
+                yield node, [name]
+        else:
+            for node in doc.sequence(section):
+                yield node, [node.plain()["name"]]
     elif section == "connect":
         by_line = {}
         for key in original:
@@ -1877,7 +1990,7 @@ def edit_stitch_yaml(loaded, text, before, *, reelaborated_instance=None, rename
     edits = []
     for section, original in before.items():
         current = after[section]
-        reorder = section in ("bus_templates", "naming") and original != current
+        reorder = section in ("bus_templates", "naming", "address_map", "power_domains") and original != current
         if section == "top_ports":
             existing_order = [key for key in original if key in current]
             appended_order = [key for key in current if key not in original]

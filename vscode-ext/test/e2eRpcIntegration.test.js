@@ -48,6 +48,65 @@ test("v3.1 RPC round-trips all four P0 actions through the Python backend", { ti
   assert.equal((await rpc.request("project.runVerilator", { filePath: chip })).passed, true);
 });
 
+test("v3.2 RPC exposes signoff views, power/address CanvasState fields, and broadcastDft with Verilator lint", { timeout: 60_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v32-rpc-"));
+  const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
+  t.after(async () => {
+    rpc.dispose();
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  const capabilities = await rpc.request("backend.capabilities", {});
+  assert.ok(capabilities.methods.includes("project.broadcastDft"));
+  assert.ok(capabilities.methods.includes("project.getSignoffViews"));
+
+  const demo = join(workspace, "v30_chip_composer_demo");
+  await cp(join(repo, "examples", "v30_chip_composer_demo"), demo, { recursive: true });
+  const spec = join(demo, "chip_core_top.chip.yaml");
+  const original = await readFile(spec, "utf8");
+  await writeFile(spec, `${original}
+address_map:
+  - instance_name: u_uart
+    bus_name: s_apb
+    base_addr: 0x40000000
+    size_bytes: 4KB
+    addr_space: sys_bus
+    access: rw
+
+power_domains:
+  - name: PD_CORE
+    voltage: 0.75
+    always_on: false
+    instances: [u_ctrl_fsm]
+  - name: PD_PERI
+    voltage: 1.2
+    always_on: true
+    instances: [u_uart]
+`);
+
+  const loaded = await rpc.request("project.load", { filePath: spec, bundleBuses: false });
+  assert.ok(loaded.state.clockResetTrees.clockTrees.length >= 1);
+  assert.equal(loaded.state.addressMap.regions.length, 1);
+  assert.equal(loaded.state.addressMap.regions[0].slave, "u_uart");
+  assert.equal(loaded.state.powerSummary.domains.length, 3);
+  assert.equal(loaded.state.nodes.find((n) => n.id === "u_ctrl_fsm").powerDomain, "PD_CORE");
+  assert.ok(loaded.state.dftPins.some((pin) => pin.endpoint === "u_ctrl_fsm.scan_mode" && pin.tieOff === "1'b0"));
+
+  const views = await rpc.request("project.getSignoffViews", { filePath: spec });
+  assert.ok(views.clockResetTrees && views.addressMap && views.powerReport && views.dftPins);
+
+  const dft = await rpc.request("project.broadcastDft", {
+    filePath: spec,
+    signalKind: "scan_mode",
+    topPortName: "scan_mode",
+  });
+  assert.equal(dft.result.applied, true);
+  assert.deepEqual(dft.result.connected_pins, ["u_ctrl_fsm.scan_mode"]);
+  assert.deepEqual(dft.result.cleared_tie_offs, ["u_ctrl_fsm.scan_mode"]);
+  assert.equal(dft.canvasState.dftPins.find((pin) => pin.endpoint === "u_ctrl_fsm.scan_mode").connected, true);
+  assert.equal((await rpc.request("project.runVerilator", { filePath: spec })).passed, true);
+});
+
 async function subsystemProject(t) {
   const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v2-rpc-"));
   const subsys = join(workspace, "subsys_demo");

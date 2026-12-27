@@ -13,6 +13,8 @@ from typing import Any, Literal
 from rtl_studio.checker.cdc import CdcCrossing, DomainReport, analyze_domains
 from rtl_studio.checker.drc import DrcChecker, DrcFinding, DrcSeverity
 from rtl_studio.checker.fsm import FsmInfo, extract_project_fsms
+from rtl_studio.checker.power_domain import PowerDomainReport, analyze_power_domains
+from rtl_studio.core.address_map import AddressMapReport, build_address_map_and_matrix
 from rtl_studio.core.connection_engine import ConnectionIndex
 from rtl_studio.core.models import (
     NetType,
@@ -94,6 +96,33 @@ _I18N: dict[str, dict[str, str]] = {
         "fsm_transitions": "Transitions",
         "fsm_findings": "Findings",
         "fsm_empty": "No FSMs extracted.",
+        "addr_title": "Address Space Map & Bus Interconnect Matrix",
+        "addr_regions_title": "Address Regions",
+        "addr_matrix_title": "Master × Slave Bus Interconnect Matrix",
+        "addr_issues_title": "Address Map Findings",
+        "col_addr_space": "Address Space",
+        "col_bus": "Bus",
+        "col_base_addr": "Base Address",
+        "col_end_addr": "End Address",
+        "col_size": "Size",
+        "col_access": "Access",
+        "col_via_bridge": "Via Bridge",
+        "pwr_title": "Power Domain & Isolation/Level-Shifter Audit",
+        "pwr_domains_title": "Power Domain Inventory",
+        "pwr_crossings_title": "Cross-Domain Signal Audit",
+        "col_domain": "Power Domain",
+        "col_voltage": "Voltage (V)",
+        "col_always_on": "Always-On",
+        "col_instances": "Instances",
+        "col_net": "Net",
+        "col_src_dst": "Source → Destination",
+        "col_pwr_domains": "Domain Crossing",
+        "col_iso": "ISO",
+        "col_ls": "LS",
+        "pwr_protected": "Protected",
+        "pwr_unprotected": "Unprotected",
+        "yes": "Yes",
+        "no": "No",
         "sec7_title": "7. Unconnected / Unmapped Port Checklist",
         "meta_top": "Top Module",
         "meta_lang": "HDL Language",
@@ -190,6 +219,33 @@ _I18N: dict[str, dict[str, str]] = {
         "fsm_transitions": "转换数",
         "fsm_findings": "检查结果",
         "fsm_empty": "未提取到 FSM。",
+        "addr_title": "地址空间映射与总线互连矩阵",
+        "addr_regions_title": "地址区间映射表",
+        "addr_matrix_title": "Master × Slave 总线互连矩阵",
+        "addr_issues_title": "地址空间检查项",
+        "col_addr_space": "地址空间",
+        "col_bus": "总线接口",
+        "col_base_addr": "起始地址",
+        "col_end_addr": "结束地址",
+        "col_size": "空间大小",
+        "col_access": "访问权限",
+        "col_via_bridge": "经由桥接",
+        "pwr_title": "电源域与隔离/电平转换 (ISO/LS) 审计",
+        "pwr_domains_title": "电源域清单",
+        "pwr_crossings_title": "跨电源域信号审计",
+        "col_domain": "电源域",
+        "col_voltage": "电压 (V)",
+        "col_always_on": "常开 (AON)",
+        "col_instances": "归属实例",
+        "col_net": "线网",
+        "col_src_dst": "源端 → 目标端",
+        "col_pwr_domains": "跨域路径",
+        "col_iso": "隔离 (ISO)",
+        "col_ls": "电平转换 (LS)",
+        "pwr_protected": "已保护",
+        "pwr_unprotected": "未保护",
+        "yes": "是",
+        "no": "否",
         "sec7_title": "7. 未连接 / 未映射端口核对清单",
         "meta_top": "顶层模块",
         "meta_lang": "HDL 语言",
@@ -418,6 +474,8 @@ class _ReviewFacts:
     regions: list[dict[str, Any]]
     nc_endpoints: set[str]
     endpoint_protocols: dict[str, str]
+    address_map_report: AddressMapReport
+    power_report: PowerDomainReport
 
 
 def _extract_regions(project: Project) -> list[dict[str, Any]]:
@@ -767,6 +825,9 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
     top_out = sum(1 for p in top_ports_sorted if p.direction == PortDirection.OUTPUT)
     top_inout = sum(1 for p in top_ports_sorted if p.direction == PortDirection.INOUT)
 
+    address_map_report = build_address_map_and_matrix(project)
+    power_report = analyze_power_domains(project)
+
     summary: dict[str, Any] = {
         "top_module": top_module,
         "language": language_label,
@@ -793,6 +854,11 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
         "rdc_crossings": len(domain_report.rdc_crossings),
         "rdc_unwaived": rdc_unwaived,
         "unconnected_count": len(checklist_items),
+        "address_region_count": len(address_map_report.regions),
+        "bus_matrix_count": len(address_map_report.matrix),
+        "power_domain_count": len(power_report.domains),
+        "power_crossing_count": len(power_report.crossings),
+        "power_unprotected_count": power_report.summary.get("unprotected", 0),
     }
 
     return _ReviewFacts(
@@ -821,6 +887,8 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
         regions=regions,
         nc_endpoints=nc_endpoints,
         endpoint_protocols=endpoint_protocols,
+        address_map_report=address_map_report,
+        power_report=power_report,
     )
 
 
@@ -1534,6 +1602,126 @@ def _render_markdown(project: Project, facts: _ReviewFacts) -> str:
         lines.append(f"_{t['fsm_empty']}_")
     lines.append("")
 
+    # Optional P1-2: Address Space Map & Bus Interconnect Matrix
+    addr = facts.address_map_report
+    if addr.regions or addr.matrix:
+        lines.extend([f"## {t['addr_title']}", ""])
+        if addr.regions:
+            lines.extend([f"### {t['addr_regions_title']}", ""])
+            lines.extend(
+                _md_table(
+                    [
+                        t["col_addr_space"],
+                        t["col_inst"],
+                        t["col_bus"],
+                        t["col_base_addr"],
+                        t["col_end_addr"],
+                        t["col_size"],
+                        t["col_access"],
+                        t["col_notes"],
+                    ],
+                    [
+                        [
+                            _esc_md_code(r.addr_space),
+                            _esc_md_code(r.instance_name),
+                            _esc_md_code(r.bus_name),
+                            _esc_md_code(r.base_hex),
+                            _esc_md_code(r.end_hex),
+                            _esc_md_code(r.size_hex),
+                            r.access.upper(),
+                            r.description or "-",
+                        ]
+                        for r in addr.regions
+                    ],
+                )
+            )
+            lines.append("")
+        if addr.matrix:
+            lines.extend([f"### {t['addr_matrix_title']}", ""])
+            lines.extend(
+                _md_table(
+                    [t["col_master"], t["col_slave"], t["col_proto"], t["col_via_bridge"], t["col_base_addr"]],
+                    [
+                        [
+                            _esc_md_code(f"{e.master_inst}.{e.master_bus}"),
+                            _esc_md_code(f"{e.slave_inst}.{e.slave_bus}"),
+                            e.protocol.upper(),
+                            _esc_md_code(e.via_bridge) if e.via_bridge else "-",
+                            _esc_md_code(f"0x{e.base_addr:08X}") if e.base_addr is not None else "-",
+                        ]
+                        for e in addr.matrix
+                    ],
+                )
+            )
+            lines.append("")
+        if addr.issues:
+            lines.extend([f"### {t['addr_issues_title']}", ""])
+            lines.extend(
+                _md_table(
+                    [t["col_severity"], t["col_code"], t["col_message"], t["col_instances"]],
+                    [
+                        [i.severity, _esc_md_code(i.code), i.message, ", ".join(i.instances) or "-"]
+                        for i in addr.issues
+                    ],
+                )
+            )
+            lines.append("")
+
+    # Optional P1-3: Power Domain & Isolation/Level-Shifter Audit
+    pwr = facts.power_report
+    if pwr.domains or pwr.crossings:
+        lines.extend([f"## {t['pwr_title']}", ""])
+        if pwr.domains:
+            lines.extend([f"### {t['pwr_domains_title']}", ""])
+            lines.extend(
+                _md_table(
+                    [t["col_domain"], t["col_voltage"], t["col_always_on"], t["col_instances"], t["col_notes"]],
+                    [
+                        [
+                            _esc_md_code(d.name),
+                            f"{d.voltage:g} V",
+                            t["yes"] if d.always_on else t["no"],
+                            ", ".join(d.instances) or "-",
+                            d.description or "-",
+                        ]
+                        for d in pwr.domains
+                    ],
+                )
+            )
+            lines.append("")
+        if pwr.crossings:
+            lines.extend([f"### {t['pwr_crossings_title']}", ""])
+            lines.extend(
+                _md_table(
+                    [
+                        t["col_net"],
+                        t["col_src_dst"],
+                        t["col_pwr_domains"],
+                        t["col_iso"],
+                        t["col_ls"],
+                        t["col_status"],
+                        t["col_notes"],
+                    ],
+                    [
+                        [
+                            _esc_md_code(c.net_name),
+                            f"{_esc_md_code(c.src_endpoint)} → {_esc_md_code(c.dst_endpoint)}",
+                            f"{c.src_domain} ({c.src_voltage:g}V) → {c.dst_domain} ({c.dst_voltage:g}V)",
+                            t["yes"] if c.needs_iso else t["no"],
+                            t["yes"] if c.needs_ls else t["no"],
+                            (
+                                f"{t['pwr_protected']} ({c.protected_kind})"
+                                if c.classification == "protected" and c.protected_kind
+                                else (t["pwr_protected"] if c.classification == "protected" else t["pwr_unprotected"])
+                            ),
+                            c.reason or "-",
+                        ]
+                        for c in pwr.crossings
+                    ],
+                )
+            )
+            lines.append("")
+
     # Section 7: Unconnected / Unmapped Port Checklist
     lines.append(f"## {t['sec7_title']}")
     lines.append("")
@@ -2061,6 +2249,134 @@ def _render_html(facts: _ReviewFacts, svg: str) -> str:
         if fsm_rows else f'<p class="empty-msg">{_esc_html(t["fsm_empty"])}</p>'
     )
 
+    # Optional P1-2: Address Space Map & Bus Interconnect Matrix (HTML)
+    addr = facts.address_map_report
+    addr_section_html = ""
+    if addr.regions or addr.matrix:
+        addr_parts = [f'<section class="section"><h2>{_esc_html(t["addr_title"])}</h2>']
+        if addr.regions:
+            addr_parts.append(f'<h3>{_esc_html(t["addr_regions_title"])}</h3>')
+            addr_parts.append(
+                _html_table(
+                    [
+                        t["col_addr_space"],
+                        t["col_inst"],
+                        t["col_bus"],
+                        t["col_base_addr"],
+                        t["col_end_addr"],
+                        t["col_size"],
+                        t["col_access"],
+                        t["col_notes"],
+                    ],
+                    [
+                        [
+                            f"<code>{_esc_html(r.addr_space)}</code>",
+                            f"<code>{_esc_html(r.instance_name)}</code>",
+                            f"<code>{_esc_html(r.bus_name)}</code>",
+                            f"<code>{_esc_html(r.base_hex)}</code>",
+                            f"<code>{_esc_html(r.end_hex)}</code>",
+                            f"<code>{_esc_html(r.size_hex)}</code>",
+                            f'<span class="pill">{_esc_html(r.access.upper())}</span>',
+                            _esc_html(r.description or "-"),
+                        ]
+                        for r in addr.regions
+                    ],
+                )
+            )
+        if addr.matrix:
+            addr_parts.append(f'<h3>{_esc_html(t["addr_matrix_title"])}</h3>')
+            addr_parts.append(
+                _html_table(
+                    [t["col_master"], t["col_slave"], t["col_proto"], t["col_via_bridge"], t["col_base_addr"]],
+                    [
+                        [
+                            f"<code>{_esc_html(f'{e.master_inst}.{e.master_bus}')}</code>",
+                            f"<code>{_esc_html(f'{e.slave_inst}.{e.slave_bus}')}</code>",
+                            f'<span class="pill">{_esc_html(e.protocol.upper())}</span>',
+                            f"<code>{_esc_html(e.via_bridge)}</code>" if e.via_bridge else "-",
+                            f"<code>0x{e.base_addr:08X}</code>" if e.base_addr is not None else "-",
+                        ]
+                        for e in addr.matrix
+                    ],
+                )
+            )
+        if addr.issues:
+            addr_parts.append(f'<h3>{_esc_html(t["addr_issues_title"])}</h3>')
+            addr_parts.append(
+                _html_table(
+                    [t["col_severity"], t["col_code"], t["col_message"], t["col_instances"]],
+                    [
+                        [
+                            f'<span class="pill sev-{_esc_html(i.severity)}">{_esc_html(i.severity)}</span>',
+                            f"<code>{_esc_html(i.code)}</code>",
+                            _esc_html(i.message),
+                            _esc_html(", ".join(i.instances) or "-"),
+                        ]
+                        for i in addr.issues
+                    ],
+                )
+            )
+        addr_parts.append("</section>")
+        addr_section_html = "".join(addr_parts)
+
+    # Optional P1-3: Power Domain & Isolation/Level-Shifter Audit (HTML)
+    pwr = facts.power_report
+    pwr_section_html = ""
+    if pwr.domains or pwr.crossings:
+        pwr_parts = [f'<section class="section"><h2>{_esc_html(t["pwr_title"])}</h2>']
+        if pwr.domains:
+            pwr_parts.append(f'<h3>{_esc_html(t["pwr_domains_title"])}</h3>')
+            pwr_parts.append(
+                _html_table(
+                    [t["col_domain"], t["col_voltage"], t["col_always_on"], t["col_instances"], t["col_notes"]],
+                    [
+                        [
+                            f"<code>{_esc_html(d.name)}</code>",
+                            f"<code>{_esc_html(f'{d.voltage:g} V')}</code>",
+                            _esc_html(t["yes"] if d.always_on else t["no"]),
+                            _esc_html(", ".join(d.instances) or "-"),
+                            _esc_html(d.description or "-"),
+                        ]
+                        for d in pwr.domains
+                    ],
+                )
+            )
+        if pwr.crossings:
+            pwr_parts.append(f'<h3>{_esc_html(t["pwr_crossings_title"])}</h3>')
+            pwr_parts.append(
+                _html_table(
+                    [
+                        t["col_net"],
+                        t["col_src_dst"],
+                        t["col_pwr_domains"],
+                        t["col_iso"],
+                        t["col_ls"],
+                        t["col_status"],
+                        t["col_notes"],
+                    ],
+                    [
+                        [
+                            f"<code>{_esc_html(c.net_name)}</code>",
+                            f"<code>{_esc_html(c.src_endpoint)}</code> → <code>{_esc_html(c.dst_endpoint)}</code>",
+                            _esc_html(f"{c.src_domain} ({c.src_voltage:g}V) → {c.dst_domain} ({c.dst_voltage:g}V)"),
+                            _esc_html(t["yes"] if c.needs_iso else t["no"]),
+                            _esc_html(t["yes"] if c.needs_ls else t["no"]),
+                            (
+                                f'<span class="pill sev-INFO">{_esc_html(t["pwr_protected"])}'
+                                + (f" ({_esc_html(c.protected_kind)})" if c.protected_kind else "")
+                                + "</span>"
+                                if c.classification == "protected"
+                                else f'<span class="pill sev-WARNING">{_esc_html(t["pwr_unprotected"])}</span>'
+                            ),
+                            _esc_html(c.reason or "-"),
+                        ]
+                        for c in pwr.crossings
+                    ],
+                )
+            )
+        pwr_parts.append("</section>")
+        pwr_section_html = "".join(pwr_parts)
+
     # Section 7 checklist
     if facts.checklist_items:
         items_html = "".join(
@@ -2110,6 +2426,7 @@ def _render_html(facts: _ReviewFacts, svg: str) -> str:
         f'<h3>{_esc_html(t["sec5_1_title"])}</h3>{sec5_1}'
         f'<h3>{_esc_html(t["sec5_2_title"])}</h3>{sec5_2}'
         f'<h3>{_esc_html(t["sec5_3_title"])}</h3>{sec5_3}</section>',
+        *(s for s in (addr_section_html, pwr_section_html) if s),
         f'<section class="section"><h2>{_esc_html(t["sec7_title"])}</h2>{sec7_body}</section>',
         f'<footer class="footer">{_esc_html(t["footer_note"])} · {_esc_html(facts.generated_at)}</footer>',
         "</main>",

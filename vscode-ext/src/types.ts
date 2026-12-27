@@ -189,14 +189,112 @@ export interface CanvasNode {
   subSpecPath?: string;
   clockDomains?: string[];
   resetDomains?: string[];
+  powerDomain?: string;
   cdcSyncKind?: string | null;
   fsms?: CanvasFsmInfo[];
   regionId?: string;
 }
 
+export interface PowerCrossing {
+  srcDomain: string;
+  dstDomain: string;
+  needsIso: boolean;
+  needsLs: boolean;
+  classification: 'protected' | 'unprotected';
+  protectedKind?: string;
+}
+
+export type ResetPolarity = 'active_low' | 'active_high';
+
+export interface ClockResetTreeNode {
+  label: string;
+  nodeId?: string;
+  endpoint?: string;
+  polarity?: ResetPolarity;
+  children?: ClockResetTreeNode[];
+}
+
+export interface ClockResetTreeReport {
+  clockTrees: ClockResetTreeNode[];
+  resetTrees: ClockResetTreeNode[];
+  issues?: { code: string; severity?: string; message: string; netName?: string; endpoints?: string[] }[];
+  summary?: Record<string, number>;
+}
+
+export type AddressValue = number | string;
+
+export interface AddressRegion {
+  id: string;
+  slave: string;
+  start: AddressValue;
+  end: AddressValue;
+  protocol?: string;
+  busName?: string;
+  addrSpace?: string;
+  sizeBytes?: number;
+  access?: string;
+  description?: string;
+}
+
+export interface AddressMapReport {
+  regions: AddressRegion[];
+  issues?: { code: string; severity?: string; message: string; regionIds?: string[]; instances?: string[]; addrSpace?: string }[];
+  matrix?: {
+    masters: string[];
+    slaves: string[];
+    links: { master: string; slave: string; protocol: string; masterBus?: string; slaveBus?: string; viaBridge?: string }[];
+  };
+  summary?: Record<string, number>;
+}
+
+export interface PowerDomainSummary {
+  domains: { name: string; voltage: number; alwaysOn: boolean }[];
+  unprotectedCount: number;
+}
+
+export interface DftPinMatch {
+  signalKind: string;
+  endpoint: string;
+  connected?: boolean;
+  tieOff?: string | null;
+  instanceName?: string;
+  moduleName?: string;
+  portName?: string;
+  direction?: string;
+  width?: number;
+  status?: 'unconnected' | 'tied' | 'connected';
+}
+
+export interface DftBroadcast {
+  signalKind: string;
+  topPortName?: string;
+  targets?: string[];
+  replaceTieOffs?: boolean;
+  dryRun?: boolean;
+}
+
+export interface DftBroadcastResult {
+  applied: boolean;
+  signal_kind: string;
+  top_port_name: string;
+  net_name: string;
+  connected_pins: string[];
+  cleared_tie_offs: string[];
+  skipped_pins: string[];
+}
+
+export interface SignoffViewsResult {
+  clockResetTrees: ClockResetTreeReport;
+  addressMap: AddressMapReport;
+  powerReport: Record<string, unknown>;
+  dftPins: DftPinMatch[];
+}
+
 interface EdgeDomains {
   clockDomain?: string;
   resetDomain?: string;
+  powerDomain?: string;
+  powerCrossing?: PowerCrossing;
   cdcCrossing?: { sourceDomain: string; targetDomain: string; suggestion?: string };
   cdcClassification?: 'planned' | 'unplanned';
   cdcKind?: string;
@@ -273,6 +371,10 @@ export interface HierarchyContext {
 
 export interface CanvasState {
   domainSummary?: { clockDomains: string[]; resetDomains: string[]; filteredPrimitiveCount: number };
+  clockResetTrees?: ClockResetTreeReport;
+  addressMap?: AddressMapReport;
+  powerSummary?: PowerDomainSummary;
+  dftPins?: DftPinMatch[];
   issues?: Issue[];
   concats?: { target: string; sources: string[]; verilogLine?: number }[];
   protocolVersion: 2;
@@ -484,6 +586,7 @@ type LegacyHostMessage =
   | { type: 'updateBitSlice'; payload: BitSliceUpdate }
   | { type: 'traceCrossHierarchy'; payload: TraceRequest }
   | { type: 'bubbleUpToTop'; payload: BubbleUp }
+  | { type: 'broadcastDft'; payload: DftBroadcast }
   | ConnectMessage
   | { type: 'disconnect'; connIds?: string[]; endpoint?: string }
   | { type: 'setTieOff'; endpoint: string; value: string }
@@ -649,6 +752,14 @@ export interface RpcMethods {
     params: ProjectParams & BubbleUp & { saveToDisk?: boolean };
     result: ProjectResult & { canvasState: CanvasState;
       result: { applied: boolean; topPortName: string; modifiedFiles: string[]; conflicts: string[] } };
+  };
+  'project.broadcastDft': {
+    params: ProjectParams & DftBroadcast & { saveToDisk?: boolean };
+    result: ProjectResult & { canvasState: CanvasState; result: DftBroadcastResult };
+  };
+  'project.getSignoffViews': {
+    params: ProjectSource;
+    result: SignoffViewsResult;
   };
   'project.promoteSubProject': { params: ProjectParams & { instancePath: string[] }; result: InspectHierarchyResponse };
   'project.updateText': { params: ProjectParams & { text: string }; result: ProjectResult };

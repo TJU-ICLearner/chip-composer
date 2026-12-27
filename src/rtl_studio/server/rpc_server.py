@@ -21,7 +21,10 @@ from pathlib import Path
 from time import perf_counter
 
 from rtl_studio import __version__
+from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
 from rtl_studio.checker.drc import DrcChecker
+from rtl_studio.checker.power_domain import analyze_power_domains
+from rtl_studio.core.address_map import build_address_map_and_matrix
 from rtl_studio.core.bit_slice import apply_bit_slice_connection, connection_slices, parse_bit_slice
 from rtl_studio.core.bus_connect import apply_bus_connection, plan_bus_connection
 from rtl_studio.core.bus_templates import (
@@ -29,6 +32,7 @@ from rtl_studio.core.bus_templates import (
 )
 from rtl_studio.core.connection_engine import ConnectionEngine, ConnectionValidationError
 from rtl_studio.core.cdc_fixer import generate_synchronizer_rtl, insert_synchronizer
+from rtl_studio.core.dft_wiring import broadcast_dft_signal, discover_dft_pins
 from rtl_studio.core.hierarchy_ops import (
     _FileEdits, apply_bubble_up_to_top, plan_bubble_up_to_top, trace_signal_across_hierarchy,
 )
@@ -52,7 +56,10 @@ from rtl_studio.parser.ipxact import ipxact_to_ip_package, ipxact_to_module_info
 from rtl_studio.parser.reverse_import import reverse_import_top
 from rtl_studio.parser.sync_diff import apply_ip_sync_migrations, compute_ip_sync_diff
 
-from .protocol import build_canvas_state, instance_package, resolve_bus_groups
+from .protocol import (
+    build_canvas_state, instance_package, resolve_bus_groups,
+    serialize_address_map, serialize_clock_reset_trees, serialize_dft_pins, serialize_power_report,
+)
 from .smart_session import (
     RpcError as _RpcError, apply_stitch, inspect_targets, open_smart, prepare_save_as, project_inputs,
     reverse_issues, snapshot_fingerprint, stitch_plan, validate_choices, validate_doc, validate_tie_off_literal,
@@ -523,6 +530,68 @@ def _bubble_up_to_top(filePath, instancePath, portName, topPortName=None, dryRun
                    "exposedPort": step.exposed_port, "netName": step.net_name, "direction": step.direction,
                    "width": step.width, "action": step.action} for step in result.steps],
     }}
+
+
+def _broadcast_dft(
+    filePath,
+    signalKind="scan_mode",
+    topPortName=None,
+    targets=None,
+    replaceTieOffs=True,
+    dryRun=False,
+    text=None,
+    bundleBuses=True,
+    saveToDisk=None,
+):
+    if not isinstance(signalKind, str) or not signalKind.strip():
+        raise ValueError("signalKind must be a nonempty string")
+    if topPortName is not None and not isinstance(topPortName, str):
+        raise ValueError("topPortName must be a string")
+    if targets is not None and (
+        not isinstance(targets, list) or any(not isinstance(item, str) or not item for item in targets)
+    ):
+        raise ValueError("targets must be a list of nonempty endpoint strings")
+    if not isinstance(replaceTieOffs, bool):
+        raise ValueError("replaceTieOffs must be a boolean")
+    if not isinstance(dryRun, bool):
+        raise ValueError("dryRun must be a boolean")
+
+    loaded, original, files = _prepare_p0_edit(filePath, text, saveToDisk)
+    options = {
+        "signal_kind": signalKind,
+        "top_port_name": topPortName or None,
+        "targets": targets,
+        "replace_tie_offs": replaceTieOffs,
+    }
+    if dryRun:
+        result = broadcast_dft_signal(loaded.project, **options, dry_run=True)
+        response = _response(loaded, original, bundleBuses)
+        return {**response, "canvasState": response["state"], "result": result.to_dict()}
+
+    outcome = {}
+
+    def apply(project):
+        res = broadcast_dft_signal(project, **options, dry_run=False)
+        outcome["result"] = res
+        return {"result": res.to_dict()}
+
+    if files is not None:
+        files.read(wrapper_path(loaded.project))
+    response = _edit_loaded(loaded, original, bundleBuses, apply, cache=files is None)
+    if outcome["result"].applied and files is not None:
+        return _save_p0_edit(loaded, files, response)
+    return {**response, "canvasState": response["state"]}
+
+
+def _get_signoff_views(filePath, text=None):
+    loaded, _ = _loaded(filePath, text)
+    project = loaded.project
+    return {
+        "clockResetTrees": serialize_clock_reset_trees(build_clock_reset_trees(project)),
+        "addressMap": serialize_address_map(build_address_map_and_matrix(project)),
+        "powerReport": serialize_power_report(analyze_power_domains(project)),
+        "dftPins": serialize_dft_pins(discover_dft_pins(project)),
+    }
 
 
 def _promote_sub_project(filePath, instancePath, text=None, bundleBuses=True):
@@ -1633,6 +1702,8 @@ _METHODS = {
     "project.updateBitSlice": _update_bit_slice,
     "project.traceCrossHierarchy": _trace_cross_hierarchy,
     "project.bubbleUpToTop": _bubble_up_to_top,
+    "project.broadcastDft": _broadcast_dft,
+    "project.getSignoffViews": _get_signoff_views,
     "project.promoteSubProject": _promote_sub_project,
     "project.addIp": _add_ip,
     "project.instantiateIp": _instantiate_ip,

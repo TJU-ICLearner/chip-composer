@@ -1,8 +1,15 @@
-# Chip Composer v3.1.0
+# Chip Composer v3.2.0
 
-Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock and reset crossings, and runs Verilator on generated wrappers.
+Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock/reset/power crossings, analyzes address maps and bus matrices, and runs Verilator on generated wrappers.
 
-## What's new in v3.1.0
+## What's new in v3.2.0
+
+- **Clock & Reset Tree Explorer & Linter**: Extract hierarchical clock and reset forests from wired timing nets, inspect reset polarity pills (`active_low` / `active_high`), flag `RESET_POLARITY_MISMATCH`, `CLOCK_MULTI_SOURCE`, and `UNSYNC_ASYNC_RESET`, and click any sink to focus its IP on Canvas.
+- **Chip Address Map, Bus Interconnect Matrix & IEEE 1685 `<memoryMaps>`**: Persist `address_map` regions in `.chip.yaml` / `.soc.yaml`, validate overlaps (`ADDR_OVERLAP`) and alignment, inspect the auto-discovered Master × Slave bus matrix, round-trip `<memoryMaps>` in IEEE 1685 IP-XACT XML, and include address map & matrix tables in the Design Review Pack.
+- **Low-Power Domain Overlay & ISO/LS Audit**: Declare `(* chip_pwr = "PD_..." *)` RTL attributes or `power_domains` in YAML, switch the Canvas to the 4th color mode (**Power**), audit missing isolation (`PWR_MISSING_ISOLATION`) and level shifters (`PWR_LEVEL_SHIFTER_NEEDED`), and export the power audit table in the Design Review Pack.
+- **DFT Global Signal Broadcast**: Auto-discover conventional DFT pins (`scan_mode`, `scan_en`, `test_mode`, `mbist_en`, `cg_bypass`) across all placed IPs and broadcast a top-level port in one undoable action (`project.broadcastDft`), optionally clearing existing `Tie 值` / tie-offs.
+
+## Highlights from v3.1.0
 
 - **CDC quick insert** splits an unplanned crossing from its Canvas badge. Select a 2-FF synchronizer, asynchronous FIFO, reset synchronizer, or handshake synchronizer to match the signal and its timing requirements. Chip Composer wires the clock and reset pins from the design's domains.
 - **Pin bit slices** connect or edit portions of vectors from pin and wire menus. The Canvas shows mapped bits, gaps, and overlaps. Slice selections are stored as `src_slice` and `dst_slice` on YAML `pin` rules.
@@ -13,7 +20,7 @@ Chip Composer is an RTL-first integration workbench for digital IC and ASIC desi
 
 - **Chip Composer project manifests** use `.chip.yaml`. Existing `.soc.yaml` and `.stitch.yaml` projects open and save with the same YAML schema.
 - **Clock and reset domains** use IEEE 1800 attributes such as `(* chip_clk = "clk_core", chip_rstn = "rst_core_n" *)` on a port and `(* chip_cdc = "async_fifo" *)` on a module. Planned CDC is informational. Direct unplanned CDC and RDC are warnings and support scoped waivers.
-- **Tri-mode Canvas** switches among semantic, clock-domain, and reset-domain colors. Each hierarchy level remembers its pan and zoom. All signal wires use solid strokes, and Tie and ⊘ NC appear as external socket stubs.
+- **Quad-mode Canvas** switches among semantic, clock-domain, reset-domain, and power-domain colors. Each hierarchy level remembers its pan and zoom. All signal wires use solid strokes, and Tie and ⊘ NC appear as external socket stubs.
 - **FSM static linter and ASIC primitive filter** surface reset, reachability, and deadlock findings from the state diagram. The optional `primitive_filter` block hides selected standard-cell or helper modules from the hierarchy.
 - **Design Review Pack** exports a standalone HTML report, Markdown, and solid-wire SVG in English or Chinese. The sign-off table includes CDC and RDC alongside an FSM static audit.
 - **[Digital IC showcase](examples/v30_chip_composer_demo/README.md)** opens the dual-clock `chip_core_top.chip.yaml` reference design. Explore the async FIFO, raw status crossing, controller FSM, UART upgrade, and IP-XACT timer.
@@ -26,13 +33,13 @@ Chip Composer is an RTL-first integration workbench for digital IC and ASIC desi
 
 ## Quickstart
 
-Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.1.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
+Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.2.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
 
 From the repository root, install the backend and the downloaded extension. Use the VSIX path on your machine if it is in a different folder.
 
 ```sh
 uv sync --frozen --python 3.12
-code --install-extension ./chip-composer-3.1.0.vsix
+code --install-extension ./chip-composer-3.2.0.vsix
 code .
 ```
 

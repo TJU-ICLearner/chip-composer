@@ -1076,6 +1076,53 @@ test("v3.1 Webview routes synchronizer, bit-slice, cross-hierarchy trace, and bu
   assert.ok(log.includes("Exposed done at the chip top."));
 });
 
+test("v3.2 Webview routes broadcastDft, refreshes wrapper/canvas, and shows localized toast", async (t) => {
+  const original = "top: top\n";
+  const wrapper = "module top; endmodule\n";
+  const env = await mutationWorkbench(t, "chip", original, async (method, params, snapshot) => {
+    const { filePath, text } = params;
+    if (method === "project.broadcastDft") {
+      assert.equal(params.saveToDisk, true);
+      const next = `${text}# ${method}:${params.topPortName}\n`;
+      const code = `${wrapper}// ${method}:${params.topPortName}\n`;
+      await writeFile(filePath, next);
+      await writeFile(join(dirname(filePath), "top.sv"), code);
+      const data = snapshot(next, code);
+      return {
+        ...data,
+        canvasState: data.state,
+        result: {
+          applied: true,
+          signal_kind: params.signalKind,
+          top_port_name: params.topPortName || params.signalKind,
+          net_name: params.topPortName || params.signalKind,
+          connected_pins: params.targets ?? ["u_ip.scan_mode"],
+          cleared_tie_offs: ["u_ip.scan_mode"],
+          skipped_pins: [],
+        },
+      };
+    }
+    return snapshot(text, wrapper);
+  });
+  const { ready, send, posts, calls, yamlPath, wrapperPath, log, panel } = env;
+  ready(1);
+
+  const payload = { signalKind: "scan_mode", topPortName: "chip_scan_mode", targets: ["u_ip.scan_mode", "u_uart.scan_mode"] };
+  send({ type: "broadcastDft", payload, ctx: panel.context, requestId: "req-dft" });
+  await panel.pendingOperation;
+  await wait(0);
+
+  const reply = posts.findLast((message) => message.type === "operationResult" && message.requestId === "req-dft");
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.applied, 2);
+  assert.deepEqual(calls.at(-1), ["project.broadcastDft", {
+    ...payload, filePath: yamlPath, text: original, bundleBuses: true, saveToDisk: true,
+  }]);
+  assert.match(await readFile(wrapperPath, "utf8"), /project\.broadcastDft:chip_scan_mode/);
+  assert.match(posts.findLast((message) => message.type === "state").state.wrapperCode, /project\.broadcastDft:chip_scan_mode/);
+  assert.ok(log.includes("Broadcast DFT signal chip_scan_mode to 2 pin(s)."));
+});
+
 test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV interface connect cleanly", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-v23-panel-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
