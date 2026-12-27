@@ -1,6 +1,6 @@
 {
-  "name": "@soc-composer/canvas-ui",
-  "version": "2.4.0",
+  "name": "@chip-composer/canvas-ui",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "scripts": {

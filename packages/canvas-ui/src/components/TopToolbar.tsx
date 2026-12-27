@@ -1,9 +1,13 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { busToggleLabel, strings } from '../i18n';
-import type { DiagramFormat, FileKind, Language, Theme, VerilatorResult } from '../types';
+import type { ColorMode, DiagramFormat, FileKind, Language, Theme, VerilatorResult } from '../types';
+
+const colorModes = ['semantic', 'clock', 'reset'] as const;
 
 interface Props {
   language: Language;
+  colorMode: ColorMode;
+  onColorMode: (mode: ColorMode) => void;
   theme: Theme;
   folded: boolean;
   cursor?: { fileKind: FileKind; line: number };
@@ -39,34 +43,34 @@ export function TopToolbar(props: Props) {
   const toolbar = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
-    const canvas = toolbar.current?.closest('.canvas-area');
-    if (!canvas) return;
-    const update = () => setNarrow(canvas.clientWidth > 0 && canvas.clientWidth < 1060);
+    const area = toolbar.current;
+    if (!area) return;
+    const update = () => setNarrow(area.clientWidth > 0 && area.clientWidth < 880);
     const observer = new ResizeObserver(update);
     update();
-    observer.observe(canvas);
+    observer.observe(area);
     return () => observer.disconnect();
   }, []);
   const secondaryActions = <>
     {props.onSyncDiff && <button type="button" aria-expanded={Boolean(props.syncDiffOpen)}
       onClick={props.onSyncDiff}>{copy.syncDiff}</button>}
-    <button type="button" onClick={props.onLayout}><span aria-hidden="true">⊞</span> {copy.autoLayout}</button>
+    <button type="button" onClick={props.onLayout}><span className="toolbar-glyph" aria-hidden="true">⊞</span> {copy.autoLayout}</button>
     {props.onVerilator && <button type="button" onClick={props.onVerilator} disabled={running} title={result?.message}
       data-result={result && (result.passed ? 'pass' : 'fail')}>
-      <span aria-hidden="true">{result ? '▷' : '▶'}</span> {running ? copy.verilatorRunning : verilator}
+      <span className="toolbar-glyph" aria-hidden="true">{result ? '▷' : '▶'}</span> {running ? copy.verilatorRunning : verilator}
     </button>}
     <button type="button" className="icon-tool" title={copy.minimap} aria-label={copy.minimap}
       aria-pressed={props.minimapOpen} onClick={props.onMinimap}><span aria-hidden="true">🗺</span></button>
     <button type="button" title={copy.exportSvg} aria-label={copy.exportSvg} disabled={!props.canExport}
-      onClick={() => props.onExport('svg')}><span aria-hidden="true">⬇</span> SVG</button>
+      onClick={() => props.onExport('svg')}><span className="toolbar-glyph" aria-hidden="true">⬇</span> SVG</button>
     <button type="button" title={copy.exportPng} aria-label={copy.exportPng} disabled={!props.canExport}
       onClick={() => props.onExport('png')}>PNG</button>
     {props.onExportReviewPack && <button type="button" title={copy.exportReviewPack} aria-label={copy.exportReviewPack}
       disabled={!props.canExport} onClick={props.onExportReviewPack}>
-      <span aria-hidden="true">📋</span> {copy.reviewPack}
+      <span className="toolbar-glyph" aria-hidden="true">📋</span> {copy.reviewPack}
     </button>}
     {props.onOpenYaml && <button type="button" className="yaml-button" onClick={props.onOpenYaml}
-      title={copy.openYaml} aria-label={copy.openYaml}><span aria-hidden="true">{'</>'}</span> YAML</button>}
+      title={copy.openYaml} aria-label={copy.openYaml}><span className="toolbar-glyph" aria-hidden="true">{'</>'}</span> YAML</button>}
     <button type="button" className="theme-toggle" title={themeLabel} aria-label={themeLabel}
       onClick={() => props.onTheme(theme === 'light' ? 'dark' : 'light')}>
       <span aria-hidden="true" data-current={theme === 'light'}>☀</span><span aria-hidden="true">/</span>
@@ -82,11 +86,19 @@ export function TopToolbar(props: Props) {
       <div className="canvas-controls">
         <div className="canvas-toolbar" role="toolbar" aria-label={copy.canvas}>
           {props.onSmartConnect && <button type="button" onClick={props.onSmartConnect}>
-            <span aria-hidden="true">✨</span> {copy.smartConnect}
+            <span className="toolbar-glyph" aria-hidden="true">✨</span> {copy.smartConnect}
           </button>}
-          <button type="button" aria-pressed={folded} onClick={props.onFold}><span aria-hidden="true">▤</span> {busToggleLabel(language, folded)}</button>
+          <button type="button" aria-pressed={folded} onClick={props.onFold}>
+            <span className="toolbar-glyph" aria-hidden="true">▤</span> {busToggleLabel(language, folded)}
+          </button>
           <button type="button" className="icon-tool" title={copy.search} aria-label={copy.search}
             aria-pressed={props.searchOpen} onClick={props.onSearch}><span aria-hidden="true">🔍</span></button>
+          <div className="color-switcher" role="group" aria-label={copy.colorMode}>
+            {colorModes.map((mode) => <button key={mode} type="button" aria-pressed={props.colorMode === mode}
+              aria-label={copy.colorModes[mode]} title={copy.colorModes[mode]} onClick={() => props.onColorMode(mode)}>
+              {copy.compactColorModes[mode]}
+            </button>)}
+          </div>
           {narrow ? <details ref={menu} className="toolbar-more" onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.stopPropagation();

@@ -71,6 +71,18 @@ it('shows an indigo SV interface with a solid amber CDC halo and both badges', (
   expect(stylesheet).toMatch(/\.signal-sv_interface\s*{[^}]+--signal-weight:\s*3\.2px/);
 });
 
+it('renders a planned crossing from its classification and suppresses waived RDC markings', () => {
+  const wire = { ...acceptanceEdges()[0], cdcClassification: 'planned' as const, cdcKind: 'async_port',
+    rdcCrossing: { srcResetDomain: 'rst_a_n', dstResetDomain: 'rst_b_n', waived: true } };
+  const { container } = render(<svg><BusEdge id={wire.id} source={wire.sourceNode} target={wire.targetNode}
+    sourceX={0} sourceY={12} targetX={100} targetY={12} sourcePosition={Position.Right} targetPosition={Position.Left}
+    data={{ wire, protocol: '', active: false, markerPrefix: 'test', domain: { mode: 'reset', color: '#68758a' } }} /></svg>);
+  expect(screen.getByText('CDC ✓ · async_port')).toBeTruthy();
+  expect(container.querySelector('.cdc-planned')).toBeTruthy();
+  expect(container.querySelector('.cdc-halo, .rdc-halo, .rdc-crossing, .rdc-badge')).toBeNull();
+  expect(container.querySelector<SVGPathElement>('.bus-edge')?.style.strokeDasharray).toBe('none');
+});
+
 it('edits mismatched mapping badges with the click coordinates and preserves static labels for other wires', () => {
   const wire = acceptanceEdges().find((edge) => edge.widthMapping === 'PART_SELECT')!;
   const onEditMapping = vi.fn();

@@ -2,7 +2,7 @@ import { Handle, Position } from '@xyflow/react';
 import type { CSSProperties } from 'react';
 import type { BusGroup, PinPort } from '../types';
 
-export function NodeSocket({ id, side, label, folded = false, readOnly = false, proxy = false, onTrace, style }: {
+export function NodeSocket({ id, side, label, folded = false, readOnly = false, proxy = false, onTrace, style, colors }: {
   id: string;
   side: BusGroup['side'];
   label: string;
@@ -11,10 +11,12 @@ export function NodeSocket({ id, side, label, folded = false, readOnly = false, 
   proxy?: boolean;
   onTrace?: (endpoint: string) => void;
   style?: CSSProperties;
+  colors?: ReadonlyMap<string, string>;
 }) {
+  const color = colors?.get(id) ?? colors?.get(id.replace(/(?:::opposite|:out)$/, ''));
   return <Handle id={id} type={side === 'left' ? 'target' : 'source'}
     position={side === 'left' ? Position.Left : Position.Right}
-    style={style}
+    style={color ? { ...style, backgroundColor: color, borderColor: color } : style}
     isConnectable={!folded && !readOnly && !proxy} aria-hidden={folded || proxy || undefined}
     className={proxy ? 'proxy-socket' : folded ? 'folded-socket' : undefined}
     onMouseDownCapture={(event) => { if (event.altKey && onTrace) event.stopPropagation(); }}

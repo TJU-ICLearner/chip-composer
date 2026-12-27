@@ -1,3 +1,4 @@
+import { crossingColors } from '../domains';
 import { signalKinds } from '../graph';
 import { strings } from '../i18n';
 import type { SignalKind, Theme } from '../types';
@@ -7,7 +8,7 @@ const sans = 'Arial, sans-serif';
 const mono = 'Consolas, monospace';
 const padding = 24;
 const nodeSelector = '.ip-card, .boundary-rail, .region-node[data-collapsed="true"]';
-const edgeSelector = 'path.react-flow__edge-path, path.bus-edge';
+const edgeSelector = 'path.react-flow__edge-path, path.bus-edge, path.cdc-halo, path.rdc-halo';
 
 const palettes = {
   light: {
@@ -29,7 +30,7 @@ function visible({ width, height }: Box) {
 
 function ink(value: string, fallback: string) {
   const color = value.trim();
-  return /^(?:#[\da-f]{3,8}|rgba?\([^()]+\))$/i.test(color) && color !== 'rgba(0, 0, 0, 0)' ? color : fallback;
+  return /^(?:#[\da-f]{3,8}|(?:rgba?|hsl)\([^()]+\))$/i.test(color) && color !== 'rgba(0, 0, 0, 0)' ? color : fallback;
 }
 
 function kindOf(element: Element): SignalKind {
@@ -132,9 +133,9 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
     const style = computed(path);
     if (!d || style.visibility === 'hidden' || style.display === 'none') continue;
     const kind = kindOf(path);
-    const color = paint(style.stroke, signalColor(kind));
-    wireColors.set(kind, color);
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    const halo = path.classList.contains('cdc-outer-halo') ? { color: 'cdcHalo', width: 7, opacity: 0.30 } as const :
+      path.classList.contains('cdc-inner-halo') ? { color: 'unplanned', width: 4, opacity: 0.54 } as const :
+      path.classList.contains('rdc-halo') ? { color: 'rdc', width: 5, opacity: 0.48 } as const : undefined;
 
     const matrix = path.getScreenCTM?.();
     const transform: Attributes = matrix ? {
@@ -142,12 +143,18 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
     } : {};
     // Screen bounds also include bends that extend past all of the node boxes.
     include(boxOf(path));
-    const strokeWidth = parseFloat(style.strokeWidth) || (kind === 'sv_interface' ? 3.2 :
-      kind === 'bus_ctrl' || kind === 'bus_data' ? 2.8 : 1.8);
-    if (path.classList.contains('cdc-crossing')) {
-      add(wires, 'path', { d, ...transform, fill: 'none', stroke: signalColor('irq'), 'stroke-width': strokeWidth + 4,
-        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': 0.54 });
+    const weight = kind === 'sv_interface' ? 3.2 : kind === 'bus_ctrl' || kind === 'bus_data' ? 2.8 : 1.8;
+    const strokeWidth = parseFloat(style.strokeWidth) || weight + (halo?.width ?? 0);
+    if (halo) {
+      add(wires, 'path', { d, ...transform, fill: 'none', stroke: crossingColors[halo.color][options.theme], 'stroke-width': strokeWidth,
+        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-opacity': halo.opacity });
+      continue;
     }
+    const crossing = path.classList.contains('cdc-planned') ? 'planned' : path.classList.contains('cdc-unplanned') ? 'unplanned' :
+      path.classList.contains('rdc-crossing') ? 'rdc' : undefined;
+    const color = paint(style.stroke, crossing ? crossingColors[crossing][options.theme] : signalColor(kind));
+    if (!crossing && !path.classList.contains('domain-wire')) wireColors.set(kind, color);
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
     add(wires, 'path', { d, ...transform, fill: 'none', stroke: color,
       'stroke-width': strokeWidth,
       'stroke-linecap': 'round', 'stroke-linejoin': 'round',
@@ -198,7 +205,7 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
       line(content, area.x + 8, base, area.x + area.width - 8, base, palette.border);
     }
     const textParts = card.querySelectorAll(
-      '.ip-heading-text > :not(.ip-header-meta), .ip-header-meta > *, .ip-summary-badges > *, .region-header strong, .region-header span, ' +
+      '.ip-heading-text > :not(.ip-header-meta), .ip-header-meta > *, .ip-summary-badges > *, .ip-header > .ip-fsm, .region-header strong, .region-header span, ' +
       '.group-reveal strong, .group-count, .pin-direction, .pin-name, .pin-range, .boundary-title, .boundary-chip strong, .boundary-detail',
     );
     for (const part of textParts) domLabel(content, part, !part.matches('.ip-heading-text strong'), part.matches('strong') ? 700 : 400);
@@ -242,40 +249,49 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
   const title = options.title?.trim();
   const legend = canvasRoot.querySelector('.signal-legend');
   const legendRows = [...(legend?.querySelectorAll('.signal-legend-row') ?? [])];
-  const legendItems = signalKinds.flatMap((kind) => {
+  const domainLegend = legend?.getAttribute('data-color-mode');
+  const domainItems = legendRows.flatMap((row) => {
+    if (!row.hasAttribute('data-domain')) return [];
+    const name = textOf(row.querySelector('.signal-legend-label'));
+    const count = textOf(row.querySelector('.signal-legend-count'));
+    const color = ink(computed(row).getPropertyValue('--signal-color'), signalColor('signal'));
+    return [{ kind: undefined, color, label: `${name} · ${count}` }];
+  });
+  const legendItems = domainLegend === 'clock' || domainLegend === 'reset' ? domainItems : signalKinds.flatMap((kind) => {
     const row = legendRows.find((element) => element.classList.contains(`signal-${kind}`));
     const count = textOf(row?.querySelector('.signal-legend-count') ?? null) || counts.get(kind);
     const name = textOf(row?.querySelector('.signal-legend-label') ?? null) || strings('en').signalLabels[kind];
-    return count ? [{ kind, label: `${name} · ${count}` }] : [];
+    return count ? [{ kind, color: wireColors.get(kind) ?? signalColor(kind), label: `${name} · ${count}` }] : [];
   });
   const cellWidth = 156;
   const legendWidth = Math.min(4, legendItems.length) * cellWidth;
   const width = Math.ceil(Math.max(320, graph.width + padding * 2, legendWidth + padding * 2, (title?.length ?? 0) * 20 + padding * 2));
   const columns = Math.max(1, Math.floor((width - padding * 2) / cellWidth));
-  const graphTop = padding + (title ? 48 : 0);
+  const graphTop = padding + (title ? 60 : 34);
   const legendTop = graphTop + Math.max(graph.height, 72) + padding;
   const height = Math.ceil(legendTop + 30 + Math.ceil(legendItems.length / columns) * 22 + padding);
 
   svg.setAttribute('width', String(width));
   svg.setAttribute('height', String(height));
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  add(svg, 'title', {}, title || 'SoC Schematic');
+  add(svg, 'title', {}, title || 'Chip Composer');
   add(svg, 'rect', { width, height, fill: palette.background });
+  label(svg, 'Chip Composer', { x: padding, y: padding, width: width - padding * 2, height: 12 },
+    { fill: palette.muted, 'font-weight': 700 });
   if (title) {
-    label(svg, title, { x: padding, y: padding, width: width - padding * 2, height: 22 },
+    label(svg, title, { x: padding, y: padding + 16, width: width - padding * 2, height: 22 },
       { 'font-size': 22, 'font-weight': 700 });
-    line(svg, padding, graphTop - 16, width - padding, graphTop - 16, palette.border);
   }
+  line(svg, padding, graphTop - 14, width - padding, graphTop - 14, palette.border);
   const content = add(svg, 'g', { transform: `translate(${padding - graph.x} ${graphTop - graph.y})` });
   content.append(regions, wires, cards, badges);
 
   line(svg, padding, legendTop, width - padding, legendTop, palette.border);
   label(svg, textOf(legend?.querySelector('h2') ?? null) || 'Signal Legend',
     { x: padding, y: legendTop + 8, width: 140, height: 16 }, { 'font-weight': 700 });
-  legendItems.forEach(({ kind, label: name }, index) => {
+  legendItems.forEach(({ kind, color, label: name }, index) => {
     const x = padding + (index % columns) * cellWidth;
     const y = legendTop + 30 + Math.floor(index / columns) * 22;
-    const color = wireColors.get(kind) ?? signalColor(kind);
     add(svg, 'path', { d: `M${x} ${y + 8}h23`, fill: 'none', stroke: color, 'stroke-width': 2,
       'marker-end': `url(#${markerFor(color)})`,
       ...(kind === 'inout' ? { 'marker-start': `url(#${markerFor(color, true)})` } : {}),

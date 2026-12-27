@@ -78,7 +78,7 @@ function BoundaryPin({ pin, group, data }: { pin: PinPort; group: BusGroup; data
           }}>{removing ? confirm : '×'}</button>
       </div>}
       {error && <span className="boundary-error" role="alert">{error}</span>}
-      <NodeSocket id={pin.endpoint} side={pinSide(data.card, group, pin)} label={pin.endpoint}
+      <NodeSocket colors={data.socketColors} id={pin.endpoint} side={pinSide(data.card, group, pin)} label={pin.endpoint}
         readOnly={data.readOnly} onTrace={data.onTracePin} />
     </div>
   );
@@ -119,9 +119,9 @@ export function BoundaryPortNode({ id, data }: NodeProps<BoundaryFlowNode>) {
                 <span className="boundary-caret" aria-hidden="true">▾</span>
               </button>
               {group.overflow ? !expanded && group.pins.map((pin) =>
-                <NodeSocket key={pin.endpoint} id={pin.endpoint} side={pinSide(card, group, pin)} label={pin.endpoint} folded />,
+                <NodeSocket colors={data.socketColors} key={pin.endpoint} id={pin.endpoint} side={pinSide(card, group, pin)} label={pin.endpoint} folded />,
               ) : sockets(card, group).map((socket) =>
-                <NodeSocket key={socket.id} {...socket} label={label} readOnly={data.readOnly} onTrace={data.onTracePin} />)}
+                <NodeSocket colors={data.socketColors} key={socket.id} {...socket} label={label} readOnly={data.readOnly} onTrace={data.onTracePin} />)}
             </div>
             {expanded && <div className="boundary-group-pins">
               {group.pins.map((pin) => <BoundaryPin key={pin.endpoint} pin={pin} group={group} data={data} />)}

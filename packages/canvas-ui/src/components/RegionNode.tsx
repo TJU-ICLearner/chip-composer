@@ -9,6 +9,7 @@ export type RegionFlowNode = Node<{
   region: CanvasRegion;
   collapsed: boolean;
   sockets: RegionSocket[];
+  socketColors?: ReadonlyMap<string, string>;
   language: Language;
   onToggle: () => void;
 }, 'region'>;
@@ -28,7 +29,7 @@ export function RegionNode({ id, data, width, height }: NodeProps<RegionFlowNode
     </header>
     {collapsed && (['left', 'right'] as const).flatMap((side) => {
       const ports = sockets.filter((socket) => socket.side === side);
-      return ports.map((socket, index) => <NodeSocket key={socket.id} {...socket} readOnly
+      return ports.map((socket, index) => <NodeSocket colors={data.socketColors} key={socket.id} {...socket} readOnly
         style={{ top: 8 + (REGION_SUMMARY_HEIGHT - 16) * (index + 1) / (ports.length + 1) }} />);
     })}
   </section>;

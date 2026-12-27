@@ -1,8 +1,10 @@
 import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
+import type { CSSProperties } from 'react';
+import { cdcStatus, crossingColors, type DomainMode } from '../domains';
 import { inferSignalKind } from '../graph';
 import { strings } from '../i18n';
 import type { Point } from '../layout/geometry';
-import type { CanvasEdge, Language, SignalKind } from '../types';
+import type { CanvasEdge, Language, SignalKind, Theme } from '../types';
 
 export type BusFlowEdge = Edge<{
   wire: CanvasEdge;
@@ -10,6 +12,9 @@ export type BusFlowEdge = Edge<{
   active: boolean;
   route?: Point[];
   activeSignalFilter?: SignalKind | null;
+  domain?: { mode: DomainMode; color: string; matches?: boolean };
+  clockEndpoints?: [string, string];
+  theme?: Theme;
   traced?: boolean;
   markerPrefix: string;
   language?: Language;
@@ -17,22 +22,29 @@ export type BusFlowEdge = Edge<{
   onEditMapping?: (wire: CanvasEdge, screenX: number, screenY: number) => void;
 }, 'bus'>;
 
-export function signalMarkerProps(kind: SignalKind, prefix: string) {
+function markerId(prefix: string, kind: SignalKind, color?: string) {
+  return `${prefix}-${kind}${color ? `-${color.replace(/[^a-z0-9]+/gi, '-')}` : ''}`;
+}
+
+export function signalMarkerProps(kind: SignalKind, prefix: string, color?: string) {
   if (kind !== 'irq' && kind !== 'inout') return {};
-  const marker = `url(#${prefix}-${kind})`;
+  const marker = `url(#${markerId(prefix, kind, color)})`;
   return { markerEnd: marker, markerStart: kind === 'inout' ? marker : undefined };
 }
 
-export function SignalMarkers({ prefix }: { prefix: string }) {
+export function SignalMarkers({ prefix, theme = 'dark', domainColors = [] }: { prefix: string; theme?: Theme; domainColors?: string[] }) {
+  const colors = [undefined, ...new Set([
+    ...domainColors, crossingColors.planned[theme], crossingColors.unplanned[theme], crossingColors.rdc[theme],
+  ])];
   return (
     <svg className="signal-markers" width="0" height="0" aria-hidden="true">
       <defs>
-        {(['irq', 'inout'] as const).map((kind) => (
-          <marker key={kind} id={`${prefix}-${kind}`} className={`signal-${kind}`} orient="auto-start-reverse"
-            viewBox="0 0 12 10" refX="12" refY="5" markerWidth="12" markerHeight="10" markerUnits="userSpaceOnUse">
-            <path d="M 0 1 L 8 5 L 0 9 Z" />
-          </marker>
-        ))}
+        {(['irq', 'inout'] as const).flatMap((kind) => colors.map((color) => {
+          const id = markerId(prefix, kind, color);
+          return <marker key={id} id={id} className={`signal-${kind}`} style={color ? { fill: color } : undefined}
+            orient="auto-start-reverse" viewBox="0 0 12 10" refX="12" refY="5" markerWidth="12" markerHeight="10"
+            markerUnits="userSpaceOnUse"><path d="M 0 1 L 8 5 L 0 9 Z" /></marker>;
+        }))}
       </defs>
     </svg>
   );
@@ -70,16 +82,22 @@ function routedPath(points: Point[]) {
 export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const { data, selected } = props;
   if (!data) return null;
-  const { wire, active, route, protocol, activeSignalFilter, traced, markerPrefix, onEditMapping } = data;
+  const { wire, active, route, protocol, activeSignalFilter, traced, markerPrefix, onEditMapping, domain, theme = 'dark' } = data;
   const [path, labelX, labelY] = route && route.length > 1
     ? routedPath(route)
     : getSmoothStepPath({ ...props, borderRadius: 8, offset: 22 });
   const kind = inferSignalKind(wire, protocol);
   const isInterface = kind === 'sv_interface';
   const cdc = wire.cdcCrossing;
+  const status = cdcStatus(wire);
+  const rdc = wire.rdcCrossing?.waived ? undefined : wire.rdcCrossing;
+  const [fromClock, toClock] = cdc ? [cdc.sourceDomain, cdc.targetDomain] : data.clockEndpoints ?? [wire.clockDomain ?? '?', '?'];
+  const crossing = rdc && (domain?.mode === 'reset' || !status) ? 'rdc' : status;
+  const stroke = crossing ? crossingColors[crossing][theme] : domain?.color;
   const health = wire.hasError ? 'error' : wire.hasWarning || wire.isStale ? 'warning' : '';
-  const filterClass = traced !== undefined ? traced ? 'filtered-match' : 'dimmed' :
-    activeSignalFilter ? activeSignalFilter === kind ? 'filtered-match' : 'dimmed' : '';
+  const matches = domain?.matches ?? (activeSignalFilter ? activeSignalFilter === kind : undefined);
+  const visible = traced ?? matches;
+  const filterClass = visible === undefined ? '' : visible ? 'filtered-match' : 'dimmed';
   const mappingLabel = wire.invert ? wire.mappingLabel.replace(/^~\s*/, '') : wire.mappingLabel;
   const label = mappingLabel || (!isInterface && wire.isBus ? wire.label : '');
   const editable = mappingLabel && !wire.isBus && !data.readOnly && onEditMapping && wire.allowedMappings?.length &&
@@ -89,23 +107,39 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
     'data-mapping': Boolean(mappingLabel),
   };
   const colorClass = [`signal-${kind}`, filterClass].filter(Boolean).join(' ');
-  const inverted = strings(data.language ?? 'en').inverted;
-  const content = <>{wire.invert && <span className="edge-invert" role="img" aria-label={inverted} title={inverted}>~</span>}
+  const copy = strings(data.language ?? 'en');
+  const content = <>{wire.invert && <span className="edge-invert" role="img" aria-label={copy.inverted} title={copy.inverted}>~</span>}
     {label && wire.invert ? ` ${label}` : label}</>;
   return (
     <>
-      {cdc && <path d={path} className={`cdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true" />}
-      <BaseEdge id={props.id} path={path} interactionWidth={18} style={{ strokeDasharray: 'none' }} {...signalMarkerProps(kind, markerPrefix)}
+      {status === 'unplanned' && <>
+        <path d={path} className={`cdc-halo cdc-outer-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+          stroke={crossingColors.cdcHalo[theme]} />
+        <path d={path} className={`cdc-halo cdc-inner-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+          stroke={crossingColors.unplanned[theme]} />
+      </>}
+      {rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+        stroke={crossingColors.rdc[theme]} />}
+      <BaseEdge id={props.id} path={path} interactionWidth={18}
+        style={{ strokeDasharray: 'none', stroke, '--signal-color': stroke } as CSSProperties}
+        {...signalMarkerProps(kind, markerPrefix, stroke)}
         className={['bus-edge', `signal-${kind}`, wire.concatTarget && 'concat-wire', health, filterClass,
-          cdc && 'cdc-crossing', (active || selected) && 'active'].filter(Boolean).join(' ')} />
-      {(label || wire.invert || isInterface || cdc) && <EdgeLabelRenderer>
+          domain && 'domain-wire', status && `cdc-crossing cdc-${status}`, rdc && 'rdc-crossing',
+          (active || selected) && 'active'].filter(Boolean).join(' ')} />
+      {(label || wire.invert || isInterface || status || rdc) && <EdgeLabelRenderer>
         <div className="edge-label-stack" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
           {isInterface && <span className={`edge-badge interface-badge ${colorClass}`}>IF{wire.interfaceType && ` · ${wire.interfaceType}`}</span>}
-          {cdc && <span className={`edge-badge cdc-badge ${colorClass}`} title={cdc.suggestion}>
-            CDC · {cdc.sourceDomain} → {cdc.targetDomain}
+          {status === 'planned' && <span className={`edge-badge cdc-badge planned ${colorClass}`} title={copy.plannedCdc}>
+            CDC ✓{wire.cdcKind && ` · ${wire.cdcKind}`}
+          </span>}
+          {status === 'unplanned' && <span className={`edge-badge cdc-badge unplanned ${colorClass}`} title={copy.unplannedCdc}>
+            <span aria-hidden="true">⚠ </span><span title={cdc?.suggestion}>{`CDC · ${fromClock} → ${toClock}`}</span>
+          </span>}
+          {rdc && <span className={`edge-badge rdc-badge ${colorClass}`} title={copy.rdc}>
+            {`⚠ RDC · ${rdc.srcResetDomain} → ${rdc.dstResetDomain}`}
           </span>}
           {(label || wire.invert) && (editable ? <button type="button" className={`edge-badge mapping-editable nodrag nopan ${colorClass}`} {...badge}
-            title={strings(data.language ?? 'en').editMapping}
+            title={copy.editMapping}
             onClick={(event) => { event.stopPropagation(); onEditMapping(wire, event.clientX, event.clientY); }}>{content}</button> :
             <span className={`edge-badge ${colorClass}`} {...badge}>{content}</span>)}
         </div>
