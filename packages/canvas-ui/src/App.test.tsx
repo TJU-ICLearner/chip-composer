@@ -916,7 +916,8 @@ it('posts v3.1 commands from crossing badges, slice badges, and pin context menu
   fireEvent.change(within(slice).getByRole('textbox', { name: /源位段/ }), { target: { value: '[15:8]' } });
   fireEvent.click(within(slice).getByRole('button', { name: '应用' }));
   expect(postMessage).toHaveBeenLastCalledWith({ type: 'updateBitSlice',
-    payload: { netName: 'sample_data', srcEndpoint: 'u_sram_ctrl.sample_data', dstEndpoint: 'u_gpio.sample_low', srcSlice: '[15:8]' } });
+    payload: { netName: 'sample_data', srcEndpoint: 'u_sram_ctrl.sample_data', dstEndpoint: 'u_gpio.sample_low', srcSlice: '[15:8]',
+      originalConnId: 'demo_slice_low', replaceExisting: true } });
 
   const pin = container.querySelector('[data-pin-endpoint="u_sram_ctrl.sample_data"] button.pin-reveal')!;
   fireEvent.contextMenu(pin);

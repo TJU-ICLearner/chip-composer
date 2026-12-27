@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from rtl_studio.checker.cdc import ResetDomainInfo, _clock_source_name, _project_attrs, analyze_domains
+from rtl_studio.core.bit_slice import apply_bit_slice_connection, connection_slices, has_pin_slice_binding
 from rtl_studio.core.connection_engine import ConnectionIndex
 from rtl_studio.core.models import (
     ModuleParseStatus, NetType, PortDirection, WidthMapping, make_inst_ref, parse_endpoint_ref,
@@ -564,22 +565,32 @@ def _apply_split(project, plan):
     if any(project.get_endpoint(ref) is None or project.get_endpoint(ref).width != plan.width for ref in (din, dout)):
         raise ValueError(f"{instance.module_name} did not elaborate with data width {plan.width}")
 
-    incoming = engine.connect(plan.source, din)
-    if incoming.net_id != plan.net_id:
-        raise ValueError(f"Source {plan.source} is represented by more than one net")
+    index = ConnectionIndex(project)
+    index.driver_nets[plan.source] = project.nets[plan.net_id]
+    engine.connect(plan.source, din, index=index)
     original = project.connections.pop(plan.original_connection, None)
     project.nets[plan.net_id].sinks.remove(plan.target)
     # Preserve the sink's existing mapping and polarity downstream of the
     # synchronizer. Other sinks and their connections stay on the original net.
-    outgoing = engine.connect(
-        dout, plan.target,
-        original.width_mapping if original else WidthMapping.FULL,
-        original.mapping_msb if original else None,
-        original.mapping_lsb if original else None,
-        original.mapping_custom if original else "",
-        invert=original.invert if original else False,
-    )
-    engine.rename_net(outgoing.net_id, plan.output_net)
+    if original is not None and has_pin_slice_binding(original):
+        src, dst = connection_slices(original)
+        net = apply_bit_slice_connection(project, src_endpoint=dout, dst_endpoint=plan.target,
+                                         src_slice=src.as_sv() if src else None, dst_slice=dst.as_sv() if dst else None,
+                                         net_name=plan.output_net)
+        outgoing = next(conn for conn in project.connections.values() if conn.net_id == net.net_id)
+        outgoing.width_mapping = original.width_mapping
+        outgoing.mapping_msb, outgoing.mapping_lsb = original.mapping_msb, original.mapping_lsb
+        outgoing.mapping_custom, outgoing.invert = original.mapping_custom, original.invert
+    else:
+        outgoing = engine.connect(
+            dout, plan.target,
+            original.width_mapping if original else WidthMapping.FULL,
+            original.mapping_msb if original else None,
+            original.mapping_lsb if original else None,
+            original.mapping_custom if original else "",
+            invert=original.invert if original else False,
+        )
+        engine.rename_net(outgoing.net_id, plan.output_net)
     for pin, wire in (plan.clocks | plan.resets).items():
         engine.connect(wire.driver, make_inst_ref(name, pin), invert=wire.invert)
     for pin, value in plan.tie_offs.items():

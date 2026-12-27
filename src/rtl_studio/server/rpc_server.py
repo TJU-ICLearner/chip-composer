@@ -22,11 +22,16 @@ from time import perf_counter
 
 from rtl_studio import __version__
 from rtl_studio.checker.drc import DrcChecker
+from rtl_studio.core.bit_slice import apply_bit_slice_connection, connection_slices, parse_bit_slice
 from rtl_studio.core.bus_connect import apply_bus_connection, plan_bus_connection
 from rtl_studio.core.bus_templates import (
     NamingConvention, TeamConventions, resolve_bus_templates, resolve_naming_convention,
 )
 from rtl_studio.core.connection_engine import ConnectionEngine, ConnectionValidationError
+from rtl_studio.core.cdc_fixer import generate_synchronizer_rtl, insert_synchronizer
+from rtl_studio.core.hierarchy_ops import (
+    _FileEdits, apply_bubble_up_to_top, plan_bubble_up_to_top, trace_signal_across_hierarchy,
+)
 from rtl_studio.core.models import (
     ConnectionStatus, InstanceStatus, NetType, PortDirection, WidthMapping, parse_endpoint_ref,
 )
@@ -342,6 +347,182 @@ def _inspect_hierarchy(filePath, instancePath, text=None, bundleBuses=True):
     project, report = reverse_import_top(inputs.files, target["module"], **inputs.options)
     loaded = load_rtl_preview(project, target["sourceFile"], inputs.files, warnings=report.warnings, **inputs.options)
     return _hierarchy_result(loaded, breadcrumb, "readonly_rtl", bundleBuses)
+
+
+def _prepare_p0_edit(file_path, text, save_to_disk):
+    loaded, original = _loaded(file_path, text)
+    if not loaded.lossless:
+        raise _RpcError(-32011, "A partial model cannot be edited")
+    files = None
+    if save_to_disk is not None and not isinstance(save_to_disk, bool):
+        raise ValueError("saveToDisk must be a boolean")
+    if save_to_disk is True or (save_to_disk is None and text is None):
+        files = _FileEdits()
+        if files.read(loaded.yaml_path) != original.encode():
+            raise ValueError("The manifest changed on disk")
+    return loaded, original, files
+
+
+def _save_p0_edit(loaded, files, response):
+    if files is not None:
+        files.set(loaded.yaml_path, response["yamlText"])
+        refreshed, _ = _loaded(loaded.yaml_path, response["yamlText"])
+        project = refreshed.project
+        report = DrcChecker.run(project)
+        if report.passed:
+            target = wrapper_path(project)
+            _check_wrapper_output(refreshed, response["yamlText"], target)
+            files.set(target, render_wrapper(project, report=report, preview=False))
+        files.commit()
+    return {**response, "canvasState": response["state"]}
+
+
+def _insert_synchronizer(filePath, netName, dstEndpoint=None, syncKind="2ff_sync", customModule=None,
+                         instanceName=None, text=None, bundleBuses=True, saveToDisk=None):
+    loaded, original, files = _prepare_p0_edit(filePath, text, saveToDisk)
+    options = {"net_name": netName, "dst_endpoint": dstEndpoint, "sync_kind": syncKind,
+               "custom_module": customModule, "instance_name": instanceName}
+    if files is None:
+        response = _edit_loaded(loaded, original, bundleBuses, lambda project: {
+            "result": insert_synchronizer(project, **options).to_dict(),
+        })
+        return {**response, "canvasState": response["state"]}
+
+    project = loaded.project
+    target = wrapper_path(project)
+    _check_wrapper_output(loaded, original, target)
+    files.read(target)
+    before = None if is_legacy_text(loaded.yaml_path, original) else snapshot_spec(project)
+    generated = None
+    if customModule is None:
+        module, rtl, _ = generate_synchronizer_rtl(syncKind)
+        if module not in project.modules:
+            generated = loaded.yaml_path.parent / f"{module}.sv"
+            if generated.resolve() in (target, loaded.yaml_path):
+                raise ValueError(f"Synchronizer RTL would overwrite a project output: {generated}")
+            if files.read(generated) not in (None, rtl.encode()):
+                raise ValueError(f"Existing RTL differs from the generated synchronizer: {generated}")
+            files.set(generated, rtl)
+
+    # Parse and validate the new RTL before publishing it with the manifest and wrapper.
+    with tempfile.TemporaryDirectory(prefix="chip-composer-sync-") as staging:
+        result = insert_synchronizer(project, **options, rtl_output_dir=staging if generated else None)
+        revised = edit_stitch_yaml(loaded, original, before)
+        staged = load_stitch_yaml(loaded.yaml_path, text_override=revised)
+        report = DrcChecker.run(staged.project)
+        if report.passed:
+            files.set(target, render_wrapper(staged.project, report=report, preview=False))
+        if generated is not None:
+            old_source = str(result.rtl_path)
+            project.modules[result.module_name].source_file = str(generated)
+            project.settings.rtl_files = [str(generated) if path == old_source else path for path in project.settings.rtl_files]
+            result.rtl_path = generated.resolve()
+            revised = edit_stitch_yaml(loaded, original, before)
+        files.set(loaded.yaml_path, revised)
+        files.commit()
+    response = _load(loaded.yaml_path, bundleBuses=bundleBuses)
+    return {**response, "canvasState": response["state"], "result": result.to_dict()}
+
+
+def _update_bit_slice(filePath, srcEndpoint, dstEndpoint, netName=None, srcSlice=None, dstSlice=None,
+                      replaceExisting=True, originalConnId=None, text=None, bundleBuses=True, saveToDisk=None):
+    loaded, original, files = _prepare_p0_edit(filePath, text, saveToDisk)
+    if not isinstance(replaceExisting, bool):
+        raise ValueError("replaceExisting must be a boolean")
+    requested = parse_bit_slice(dstSlice) if dstSlice is not None else None
+
+    def update(project):
+        engine = project.connection_engine
+        if dstEndpoint in project.tie_offs or dstEndpoint in project.concats:
+            raise ValueError(f"{dstEndpoint} already has a Tie value or concatenation")
+        candidates = [conn for conn in project.connections.values()
+                      if conn.source == srcEndpoint and conn.destination == dstEndpoint]
+        named = [conn for conn in candidates if project.nets[conn.net_id].net_name == netName]
+        exact = next((conn for conn in candidates if connection_slices(conn)[1] == requested), None)
+        existing = None
+        if originalConnId is not None:
+            existing = next((conn for conn in candidates if conn.conn_id == originalConnId), None)
+            if existing is None or not replaceExisting:
+                raise ValueError("The selected bit-slice binding has changed")
+        elif replaceExisting:
+            existing = (named[0] if len(named) == 1 else exact or (candidates[0] if len(candidates) == 1 else None))
+            if existing is None and netName is not None and candidates:
+                raise ValueError("Select the original bit-slice binding before changing its destination slice")
+        if exact is not None and exact is not existing:
+            raise ValueError(f"{srcEndpoint} already drives that selection of {dstEndpoint}")
+        with project.transaction("Update bit slice"):
+            effective_name = netName
+            if existing is not None:
+                effective_name = netName or project.nets[existing.net_id].net_name
+                engine.disconnect(existing.conn_id)
+            net = apply_bit_slice_connection(project, src_endpoint=srcEndpoint, dst_endpoint=dstEndpoint,
+                                             src_slice=srcSlice, dst_slice=dstSlice, net_name=effective_name)
+            if existing is not None and existing.invert:
+                for conn in project.connections.values():
+                    if conn.net_id == net.net_id and conn.source == srcEndpoint and conn.destination == dstEndpoint:
+                        if connection_slices(conn)[1] == requested:
+                            conn.invert = True
+                            break
+        return {"netName": net.net_name}
+
+    if files is not None:
+        files.read(wrapper_path(loaded.project))
+    response = _edit_loaded(loaded, original, bundleBuses, update, cache=files is None)
+    return _save_p0_edit(loaded, files, response)
+
+
+def _trace_cross_hierarchy(filePath, endpointOrNet, levelPath=None, direction="both", maxDepth=8, text=None,
+                           bundleBuses=True):
+    if levelPath is not None:
+        _validate_instance_path(levelPath)
+    loaded, _ = _loaded(filePath, text)
+    trace = trace_signal_across_hierarchy(loaded.project, endpoint_or_net=endpointOrNet, level_path=levelPath,
+                                          direction=direction, max_depth=maxDepth)
+
+    def hop(item):
+        result = {
+            "endpoint": f"{item.instance_name}.{item.port_name}" if item.instance_name else f"TOP:{item.port_name}",
+            "levelPath": item.level_path, "netName": item.net_name, "moduleName": item.module_name,
+            "direction": item.direction, "relation": item.relation, "depth": item.depth,
+        }
+        if item.clock_domain is not None:
+            result["clockDomain"] = item.clock_domain
+        if item.source_file and item.line:
+            result["source"] = {"file": "rtl" if Path(item.source_file).suffix.lower() in (".sv", ".v") else "yaml",
+                                "path": item.source_file, "line": item.line}
+        return result
+
+    return {"trace": {"endpointOrNet": endpointOrNet, "levelPath": trace.origin.level_path, "origin": hop(trace.origin),
+                      "fanin": [hop(item) for item in trace.fanin_hops], "fanout": [hop(item) for item in trace.fanout_hops],
+                      "levelsVisited": trace.levels_visited, "totalHops": trace.total_hops, "truncated": trace.truncated}}
+
+
+def _bubble_up_to_top(filePath, instancePath, portName, topPortName=None, dryRun=False, text=None,
+                      bundleBuses=True, saveToDisk=None):
+    _validate_instance_path(instancePath)
+    loaded, original, files = _prepare_p0_edit(filePath, text, saveToDisk)
+    args = {"instance_path": instancePath, "port_name": portName, "top_port_name": topPortName,
+            "persist": files is not None}
+    if dryRun:
+        result = plan_bubble_up_to_top(loaded.project, **args)
+        response = _response(loaded, original, bundleBuses)
+    elif files is not None:
+        result = apply_bubble_up_to_top(loaded.project, expected_root_text=original, **args)
+        response = _load(loaded.yaml_path, bundleBuses=bundleBuses) if result.applied else _response(loaded, original, bundleBuses)
+    else:
+        def apply(project):
+            return {"bubble": apply_bubble_up_to_top(project, **args)}
+
+        response = _edit_loaded(loaded, original, bundleBuses, apply)
+        result = response.pop("bubble")
+    return {**response, "canvasState": response["state"], "result": {
+        "applied": result.applied, "topPortName": result.top_port_name, "direction": result.direction,
+        "width": result.width, "modifiedFiles": result.modified_files, "conflicts": result.conflicts,
+        "steps": [{"levelPath": step.level_path, "moduleName": step.module_name, "projectFile": step.project_file,
+                   "rtlFile": step.rtl_file, "instanceName": step.instance_name, "childPort": step.child_port,
+                   "exposedPort": step.exposed_port, "netName": step.net_name, "direction": step.direction,
+                   "width": step.width, "action": step.action} for step in result.steps],
+    }}
 
 
 def _promote_sub_project(filePath, instancePath, text=None, bundleBuses=True):
@@ -1146,6 +1327,15 @@ def _import_table(filePath, tablePath, text=None, replaceExisting=False, bundleB
     return _edit(filePath, text, bundleBuses, apply)
 
 
+def _check_wrapper_output(loaded, original, target):
+    project = loaded.project
+    sources = set(project_inputs(loaded, original))
+    if target == loaded.yaml_path or str(target) in sources or any(
+        module.source_file and target == Path(module.source_file).resolve() for module in project.modules.values()
+    ):
+        raise ValueError(f"Wrapper output would overwrite a project input: {target}")
+
+
 def _generate(filePath, text=None, outputPath=None, language=None, ansiStyle=None, force=False):
     loaded, original = _loaded(filePath, text)
     project = loaded.project
@@ -1160,11 +1350,7 @@ def _generate(filePath, text=None, outputPath=None, language=None, ansiStyle=Non
         target = normalize_output_path(loaded.yaml_path.parent / outputPath, options.language).resolve()
     else:
         target = wrapper_path(project, language=options.language)
-    sources = set(project_inputs(loaded, original))
-    if target == loaded.yaml_path or str(target) in sources or any(
-        module.source_file and target == Path(module.source_file).resolve() for module in project.modules.values()
-    ):
-        raise ValueError(f"Wrapper output would overwrite a project input: {target}")
+    _check_wrapper_output(loaded, original, target)
     code = render_wrapper(project, options, preview=False)
     _atomic_write(target, code)
     return {"outputPath": str(target), "wrapperCode": code}
@@ -1443,6 +1629,10 @@ _METHODS = {
     "project.applyStitch": _apply_stitch,
     "project.previewInstance": _preview_instance,
     "project.inspectHierarchy": _inspect_hierarchy,
+    "project.insertSynchronizer": _insert_synchronizer,
+    "project.updateBitSlice": _update_bit_slice,
+    "project.traceCrossHierarchy": _trace_cross_hierarchy,
+    "project.bubbleUpToTop": _bubble_up_to_top,
     "project.promoteSubProject": _promote_sub_project,
     "project.addIp": _add_ip,
     "project.instantiateIp": _instantiate_ip,

@@ -34,8 +34,8 @@ it.each([
 it('shows mapped ranges, gaps and overlap, and blocks width and destination conflicts', () => {
   const editable = { ...acceptanceEdges()[0], netName: 'samples', sourceEndpoint: 'ip.data', targetEndpoint: 'sink.data',
     srcSlice: '[3:0]', dstSlice: '[3:0]' };
-  const other = { ...editable, sourceEndpoint: 'ip.other', dstSlice: '[7:4]' };
-  const fanout = { ...editable, targetEndpoint: 'another.data', srcSlice: '[9:6]' };
+  const other = { ...editable, connIds: ['other'], sourceEndpoint: 'ip.other', dstSlice: '[7:4]' };
+  const fanout = { ...editable, connIds: ['fanout'], targetEndpoint: 'another.data', srcSlice: '[9:6]' };
   const source = { endpoint: 'ip.data', width: 16, range: '[15:0]', tieOff: '' };
   const destination = { endpoint: 'sink.data', width: 16, range: '[15:0]', tieOff: '' };
   const onApply = vi.fn();
@@ -60,7 +60,7 @@ it('shows mapped ranges, gaps and overlap, and blocks width and destination conf
   expect(screen.getByText('Some source bits feed more than one connection.')).toBeTruthy();
   fireEvent.click(apply);
   expect(onApply).toHaveBeenCalledWith({ netName: 'samples', srcEndpoint: 'ip.data', dstEndpoint: 'sink.data',
-    srcSlice: '[9:6]', dstSlice: '[11:8]' });
+    srcSlice: '[9:6]', dstSlice: '[11:8]', originalConnId: editable.connIds[0], replaceExisting: true });
   fireEvent.change(destEditor, { target: { value: '[16:13]' } });
   expect(screen.getByText('Use [MSB:LSB] or [bit] within the pin range.')).toBeTruthy();
   expect(apply.disabled).toBe(true);

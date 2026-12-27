@@ -616,9 +616,9 @@ class _FileEdits:
                     metadata = path.stat()
                     backups[path] = _stage_file(path, edit.before)
                     os.utime(backups[path], ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
-            for path, edit in changed.items():
-                if _file_bytes(path) != edit.before:
-                    raise ValueError(f"File changed while preparing bubble-up: {path}")
+            for path, original in self.originals.items():
+                if _file_bytes(path) != original:
+                    raise ValueError(f"File changed while preparing the edit: {path}")
             for path, temporary in staged.items():
                 os.replace(temporary, path)
                 published.append(path)
@@ -660,7 +660,8 @@ def _render_level(level, files):
     files.set(level.rtl, render_wrapper(project))
 
 
-def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_spec_path):
+def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_spec_path, *, persist=True,
+                    expected_root_text=None):
     result = BubbleUpResult(False, top_port_name if top_port_name is not None else port_name, "", 0, [], [], [])
     files = _FileEdits()
     root = _root_level(deepcopy(root_project), root_spec_path)
@@ -671,6 +672,10 @@ def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_
     try:
         if not instance_path:
             raise ValueError("Select an instance port to expose")
+        if not persist and len(instance_path) > 1:
+            raise ValueError("Save the draft before exposing a port across subsystems")
+        if expected_root_text is not None and files.read(root.spec) != expected_root_text.encode():
+            raise ValueError("The root manifest changed on disk")
         path = tuple(instance_path)
         hierarchy = _Hierarchy(root)
         level = hierarchy.at(path[:-1])
@@ -695,14 +700,14 @@ def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_
             name, net_name, action, changed = _expose(
                 level, owner, child_port, top_port_name if depth == 0 else None,
             )
-            if changed and level.handwritten:
+            if changed and persist and level.handwritten:
                 raw = files.read(level.rtl)
                 if raw is None:
                     raise ValueError(f"No writable RTL source for {level.module!r}")
                 edited = _patch_handwritten(level, raw.decode(), owner, child_port, name, new_port=name not in names_before)
                 files.set(level.rtl, edited)
                 action = "patch_rtl_port"
-            elif changed and level.spec is not None:
+            elif changed and level.spec is not None and persist:
                 _render_level(level, files)
             result.steps.append(BubbleUpStep(
                 list(level.path), level.module, str(level.spec) if level.spec else None,
@@ -719,20 +724,24 @@ def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_
 
 def plan_bubble_up_to_top(
     root_project: Project, *, instance_path: list[str], port_name: str,
-    top_port_name: str | None = None, root_spec_path: str | Path | None = None,
+    top_port_name: str | None = None, root_spec_path: str | Path | None = None, persist: bool = True,
 ) -> BubbleUpResult:
     """Validate and preview bottom-up edits. modified_files lists proposed changes."""
-    result, _, _ = _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_spec_path)
+    result, _, _ = _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_spec_path, persist=persist)
     return result
 
 
 def apply_bubble_up_to_top(
     root_project: Project, *, instance_path: list[str], port_name: str,
     top_port_name: str | None = None, root_spec_path: str | Path | None = None,
+    persist: bool = True, expected_root_text: str | None = None,
 ) -> BubbleUpResult:
     """Validate and publish bottom-up edits, then update the caller's root project."""
     with _APPLY_LOCK:
-        result, prepared, files = _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_spec_path)
+        result, prepared, files = _prepare_bubble(
+            root_project, instance_path, port_name, top_port_name, root_spec_path,
+            persist=persist, expected_root_text=expected_root_text,
+        )
         if result.conflicts:
             return result
         try:

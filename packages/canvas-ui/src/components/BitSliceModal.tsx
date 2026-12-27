@@ -38,7 +38,9 @@ export function BitSliceModal({ prompt, sources, destinations, wires, language, 
   const wire = prompt.wire;
   const [sourceText, setSourceText] = useState(() => wire && sourceFull ? connectionSlice(wire, 'source', sourceFull) ?? '' : '');
   const [destinationText, setDestinationText] = useState(() => wire && destinationFull ? connectionSlice(wire, 'destination', destinationFull) ?? '' : '');
-  const payload: BitSliceUpdate = { srcEndpoint: source, dstEndpoint: destination, ...(wire?.netName && { netName: wire.netName }) };
+  const originalConnId = wire?.connIds?.[0];
+  const payload: BitSliceUpdate = { srcEndpoint: source, dstEndpoint: destination, replaceExisting: Boolean(wire),
+    ...(wire?.netName && { netName: wire.netName }), ...(originalConnId && { originalConnId }) };
   const src = sourceFull && sliceInRange(sourceText, sourceFull);
   const dst = destinationFull && sliceInRange(destinationText, destinationFull);
   const sourceWidth = src && bitWidth(src);
@@ -46,7 +48,8 @@ export function BitSliceModal({ prompt, sources, destinations, wires, language, 
   const widthMismatch = sourceWidth !== undefined && destinationWidth !== undefined && sourceWidth !== destinationWidth;
   const sourceInvalid = Boolean(sourceFull && !src);
   const destinationInvalid = Boolean(destinationFull && !dst);
-  const otherWires = wires.filter((item) => !wire || !sameSliceConnection(item, payload) || item.dstSlice !== wire.dstSlice);
+  const otherWires = wires.filter((item) => originalConnId ? (item.connIds?.[0] ?? item.connId) !== originalConnId :
+    !wire || !sameSliceConnection(item, payload) || item.dstSlice !== wire.dstSlice);
   const assigned = (side: 'source' | 'destination', endpoint: string, full: BitRange | undefined) => full
     ? otherWires.flatMap((item) => {
       if ((side === 'source' ? item.sourceEndpoint : item.targetEndpoint) !== endpoint) return [];

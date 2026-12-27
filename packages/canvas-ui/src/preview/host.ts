@@ -147,7 +147,9 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
     const dst = dstFull && sliceInRange(payload.dstSlice, dstFull);
     if (!src || !dst || !dstFull || bitWidth(src) !== bitWidth(dst)) return;
     const candidates = payload.netName ? project.connections.filter((edge) => sameSliceConnection(edge, payload)) : [];
-    const existing = candidates.length === 1 ? candidates[0] : candidates.find((edge) => edge.dstSlice === payload.dstSlice);
+    const existing = payload.originalConnId ? candidates.find((edge) => edge.connIds.includes(payload.originalConnId!)) :
+      payload.replaceExisting === false ? undefined : candidates.length === 1 ? candidates[0] :
+        candidates.find((edge) => edge.dstSlice === payload.dstSlice);
     if (project.connections.some((edge) => {
       if (edge === existing || edge.targetEndpoint !== dstEndpoint) return false;
       const mapped = sliceInRange(connectionSlice(edge, 'destination', dstFull), dstFull);

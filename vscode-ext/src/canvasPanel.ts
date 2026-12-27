@@ -1794,6 +1794,115 @@ export class CanvasPanel implements vscode.Disposable {
     });
   }
 
+  private async editP0Feature(
+    message: Extract<HostMessage, { type: "insertSynchronizer" | "updateBitSlice" }>,
+    expectedPath: string | undefined, ctx?: SessionContext,
+  ): Promise<{ issues: Issue[] }> {
+    return this.enqueue(async () => {
+      this.assertContext(ctx);
+      if (this.reportReadonly(!ctx)) throw new Error("The canvas is read-only.");
+      const project = await this.syncProject(this.requireActiveProject(expectedPath));
+      this.assertContext(ctx);
+      const previous = this.snapshot(project);
+      this.checkEditable(project, this.requireState(project));
+      if (project.mode === "inspect") await this.validateFork(project);
+      const saveToDisk = project.mode === "existing";
+      if (saveToDisk && await realpath(project.uri.fsPath) !== project.backendPath) {
+        throw new Error("The spec YAML moved. Reopen the project before editing.");
+      }
+      const doc = { ...this.doc(project), saveToDisk };
+      const result = message.type === "insertSynchronizer"
+        ? await project.rpc.request("project.insertSynchronizer", { ...message.payload, ...doc })
+        : await project.rpc.request("project.updateBitSlice", { ...message.payload, ...doc });
+      if (saveToDisk) {
+        const state = this.validateState(project, result.canvasState);
+        if (result.yamlText !== previous.yamlText) {
+          this.pushHistory(project.undo, { ...previous, layoutOnly: false });
+          project.redo.length = 0;
+        }
+        await this.refreshPublishedEdit(project, state, result);
+      } else {
+        await this.commitEdit(project, previous, { ...result, state: result.canvasState });
+      }
+      return { issues: result.issues ?? [] };
+    });
+  }
+
+  private async refreshPublishedEdit(project: ActiveProject, state: CanvasState, result: ProjectResult): Promise<void> {
+    project.managed = undefined;
+    await this.captureOutput(project, state, result.inputPaths);
+    this.publish(project, state, result.yamlText, result);
+    await this.showActiveRtl(true).catch((error) => this.output.appendLine(errorMessage(error)));
+  }
+
+  private async traceCrossHierarchy(message: Extract<HostMessage, { type: "traceCrossHierarchy" }>, request?: RequestContext) {
+    await this.enqueue(async () => {
+      this.assertContext(request?.ctx);
+      const root = this.requireProject();
+      const text = await this.readSpec(root);
+      const { trace } = await root.rpc.request("project.traceCrossHierarchy", {
+        ...this.doc(root), levelPath: this.hierarchyPath, ...message.payload, text,
+      });
+      this.assertContext(request?.ctx);
+      if (await this.readSpec(root) !== text) throw new Error("The project changed while tracing the signal. Try again.");
+      this.view.post({ type: "crossHierarchyTraceResult", payload: trace, ...request });
+    });
+  }
+
+  private async bubbleUpToTop(message: Extract<HostMessage, { type: "bubbleUpToTop" }>, request?: RequestContext) {
+    await this.enqueue(async () => {
+      this.assertContext(request?.ctx);
+      const root = this.requireProject();
+      const { instancePath, dryRun } = message.payload;
+      if (instancePath.length !== this.hierarchyPath.length + 1 ||
+        this.hierarchyPath.some((step, index) => step !== instancePath[index])) {
+        throw new Error("Select a port in the current hierarchy level.");
+      }
+      const saveToDisk = root.mode === "existing";
+      this.checkEditable(root, this.requireState(root));
+      if (this.activeProject && this.activeProject !== root) this.checkEditable(this.activeProject, this.requireState(this.activeProject));
+      const previous = this.snapshot(root);
+      if (await this.readSpec(root) !== previous.yamlText) throw new Error("The root manifest changed. Refresh the canvas and retry.");
+      if (root.mode === "inspect") await this.validateFork(root);
+      const params = { ...message.payload, ...this.doc(root), saveToDisk };
+      const check = saveToDisk || dryRun ? await root.rpc.request("project.bubbleUpToTop", { ...params, dryRun: true }) : undefined;
+      if (check?.result.conflicts.length || dryRun) {
+        this.view.post({ type: "bubbleUpResult", ...request, payload: {
+          ok: !check?.result.conflicts.length, topPortName: check?.result.topPortName,
+          error: check?.result.conflicts.join(" · ") || undefined,
+        } });
+        return;
+      }
+      const affected = new Set(check?.result.modifiedFiles);
+      for (const document of vscode.workspace.textDocuments) {
+        if (document.isDirty && document.uri.scheme === "file" &&
+          affected.has(await realpath(document.uri.fsPath).catch(() => document.uri.fsPath))) {
+          throw new Error("Save or revert the affected YAML and RTL documents before exposing the port.");
+        }
+      }
+      this.assertContext(request?.ctx);
+      const response = await root.rpc.request("project.bubbleUpToTop", params);
+      const { applied, topPortName, conflicts, modifiedFiles } = response.result;
+      if (applied && saveToDisk && modifiedFiles.length) {
+        if (instancePath.length > 1) {
+          root.undo.length = root.redo.length = 0;
+          this.subProjects.clear();
+        } else {
+          this.pushHistory(root.undo, { ...previous, layoutOnly: false });
+          root.redo.length = 0;
+        }
+        this.resetHierarchy();
+        await this.refreshPublishedEdit(root, this.validateState(root, response.canvasState), response);
+      } else if (applied && !saveToDisk) {
+        await this.commitEdit(root, previous, { ...response, state: response.canvasState });
+      }
+      this.view.post({ type: "bubbleUpResult", ...request, ...(request && this.context && { ctx: this.context }),
+        payload: { ok: applied, topPortName, error: conflicts.join(" · ") || undefined } });
+      if (applied) void vscode.window.showInformationMessage(this.language === "zh"
+        ? `端口 ${topPortName} 已提升至顶层。` : `Exposed ${topPortName} at the chip top.`);
+    });
+  }
+
   private async handleMessage(message: HostMessage): Promise<{ applied?: number; issues?: Issue[] } | undefined> {
     if (!message || typeof message.type !== "string") return;
     const state = this.activeState;
@@ -1865,6 +1974,15 @@ export class CanvasPanel implements vscode.Disposable {
         }, specPath, ctx);
       case "saveRegions":
         return this.mutate("project.saveRegions", { regions: message.regions }, specPath, ctx);
+      case "insertSynchronizer":
+      case "updateBitSlice":
+        return this.editP0Feature(message, specPath, ctx);
+      case "traceCrossHierarchy":
+        await this.traceCrossHierarchy(message, request);
+        break;
+      case "bubbleUpToTop":
+        await this.bubbleUpToTop(message, request);
+        break;
       case "connect": {
         const { type: _type, ctx: _ctx, requestId: _requestId, ...params } = message;
         if (!params.isBus && (this.isInterfaceEndpoint(state, params.source) || this.isInterfaceEndpoint(state, params.target))) {

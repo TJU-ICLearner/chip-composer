@@ -1,8 +1,15 @@
-# Chip Composer v3.0.0
+# Chip Composer v3.1.0
 
 Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock and reset crossings, and runs Verilator on generated wrappers.
 
-## What's new in v3.0.0
+## What's new in v3.1.0
+
+- **CDC quick insert** splits an unplanned crossing from its Canvas badge. Select a 2-FF synchronizer, asynchronous FIFO, reset synchronizer, or handshake synchronizer to match the signal and its timing requirements. Chip Composer wires the clock and reset pins from the design's domains.
+- **Pin bit slices** connect or edit portions of vectors from pin and wire menus. The Canvas shows mapped bits, gaps, and overlaps. Slice selections are stored as `src_slice` and `dst_slice` on YAML `pin` rules.
+- **Cross-hierarchy trace** follows fanin and fanout through wrapper boundaries. Open a hop to locate its port or source line.
+- **Bubble Up to Top** exposes an instance port through each intervening wrapper. Save a draft before bubbling through subsystems.
+
+## Platform features
 
 - **Chip Composer project manifests** use `.chip.yaml`. Existing `.soc.yaml` and `.stitch.yaml` projects open and save with the same YAML schema.
 - **Clock and reset domains** use IEEE 1800 attributes such as `(* chip_clk = "clk_core", chip_rstn = "rst_core_n" *)` on a port and `(* chip_cdc = "async_fifo" *)` on a module. Planned CDC is informational. Direct unplanned CDC and RDC are warnings and support scoped waivers.
@@ -19,13 +26,13 @@ Chip Composer is an RTL-first integration workbench for digital IC and ASIC desi
 
 ## Quickstart
 
-Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.0.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
+Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.1.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
 
 From the repository root, install the backend and the downloaded extension. Use the VSIX path on your machine if it is in a different folder.
 
 ```sh
 uv sync --frozen --python 3.12
-code --install-extension ./chip-composer-3.0.0.vsix
+code --install-extension ./chip-composer-3.1.0.vsix
 code .
 ```
 

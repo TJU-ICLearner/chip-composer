@@ -40,7 +40,7 @@ export function pinCanReceive(kind: CanvasNode['kind'], pin: PinPort) {
 }
 
 export type SliceConnection = Pick<CanvasEdge, 'sourceEndpoint' | 'targetEndpoint' | 'netName' | 'srcSlice' | 'dstSlice' |
-  'widthMapping' | 'mappingMsb' | 'mappingLsb' | 'targetWidth'>;
+  'widthMapping' | 'mappingMsb' | 'mappingLsb' | 'targetWidth'> & { connIds?: string[]; connId?: string };
 
 export function sameSliceConnection(wire: SliceConnection, { srcEndpoint, dstEndpoint, netName }: BitSliceUpdate) {
   return wire.sourceEndpoint === srcEndpoint && wire.targetEndpoint === dstEndpoint && (!netName || wire.netName === netName);

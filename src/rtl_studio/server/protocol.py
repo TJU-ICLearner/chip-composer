@@ -7,6 +7,7 @@ from functools import cached_property
 from rtl_studio.checker.cdc import analyze_domains
 from rtl_studio.checker.drc import DrcReport, DrcSeverity
 from rtl_studio.checker.fsm import extract_project_fsms
+from rtl_studio.core.bit_slice import connection_slices, has_pin_slice_binding, slice_mapping_pad
 from rtl_studio.core.bus_templates import resolve_bus_templates, resolve_naming_convention
 from rtl_studio.core.models import (
     ConnectionStatus, InstanceStatus, NetStatus, NetType, PortDirection, WidthMapping, parse_endpoint_ref,
@@ -588,10 +589,14 @@ class _Canvas:
                 "sourceWidth": source_port.width if source_port else None,
                 "targetWidth": target_port.width if target_port else None,
                 "mappingMsb": first.mapping_msb, "mappingLsb": first.mapping_lsb,
-                "mappingCustom": first.mapping_custom or "",
+                "mappingCustom": slice_mapping_pad(first) or "",
                 "allowedMappings": allowed_width_mappings(source_port, target_port),
                 "invert": bool(first.invert),
             }
+            if has_pin_slice_binding(first):
+                for key, selection in zip(("srcSlice", "dstSlice"), connection_slices(first)):
+                    if selection is not None:
+                        mapping_details[key] = selection.as_sv()
         return {
             "id": edge, "netId": first.net_id, "netName": name, "sourceNode": source, "sourceHandle": source_handle,
             "targetNode": target, "targetHandle": target_handle, "sourceEndpoint": first.source,
@@ -670,7 +675,7 @@ class _Canvas:
             if (bundle_buses and "::bus:" in source and "::bus:" in target and
                     not self._stale(conn) and self.project.nets.get(conn.net_id) and
                     conn.width_mapping == WidthMapping.FULL and not conn.invert and
-                    kind not in ("inout", "clock", "reset")):
+                    not has_pin_slice_binding(conn) and kind not in ("inout", "clock", "reset")):
                 # Keep each bundle's timing metadata valid for every member.
                 signature = tuple((name, tuple(value.items()) if isinstance(value, dict) else value)
                                   for name, value in domains.items())

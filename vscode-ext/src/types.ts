@@ -242,6 +242,8 @@ export interface CanvasEdge extends EdgeDomains {
   mappingMsb?: number | null;
   mappingLsb?: number | null;
   mappingCustom?: string;
+  srcSlice?: string;
+  dstSlice?: string;
   allowedMappings?: string[];
   invert?: boolean;
   isInout: boolean;
@@ -452,12 +454,36 @@ export type Parameter = {
 export type SessionContext = { sessionId: string; revision: number; instancePath: string[] };
 export type RequestContext = { ctx: SessionContext; requestId: string };
 
+type SyncInsert = {
+  netName: string; dstEndpoint?: string; syncKind?: '2ff_sync' | 'async_fifo' | 'reset_sync' | 'handshake';
+  customModule?: string; instanceName?: string;
+};
+type BitSliceUpdate = {
+  netName?: string; srcEndpoint: string; dstEndpoint: string; srcSlice?: string; dstSlice?: string;
+  originalConnId?: string; replaceExisting?: boolean;
+};
+type TraceRequest = { endpointOrNet: string; levelPath?: string[]; direction?: 'both' | 'fanin' | 'fanout'; maxDepth?: number };
+type BubbleUp = { instancePath: string[]; portName: string; topPortName?: string; dryRun?: boolean };
+type CrossHierarchyHop = {
+  endpoint: string; levelPath: string[]; netName?: string; clockDomain?: string;
+  source?: { file: FileKind | 'rtl'; path?: string; line: number };
+};
+type CrossHierarchyTrace = {
+  endpointOrNet?: string; levelPath: string[]; origin?: CrossHierarchyHop; fanin: CrossHierarchyHop[];
+  fanout: CrossHierarchyHop[]; truncated?: boolean; error?: string;
+};
+type BubbleUpResult = { ok: boolean; topPortName?: string; error?: string };
+
 type LegacyHostMessage =
   | { type: 'ready'; api?: number }
   | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number }
   | { type: 'drillDown'; instance: string; module: string }
   | { type: 'navigateBreadcrumb'; depth: number }
   | { type: 'promoteSubProject' }
+  | { type: 'insertSynchronizer'; payload: SyncInsert }
+  | { type: 'updateBitSlice'; payload: BitSliceUpdate }
+  | { type: 'traceCrossHierarchy'; payload: TraceRequest }
+  | { type: 'bubbleUpToTop'; payload: BubbleUp }
   | ConnectMessage
   | { type: 'disconnect'; connIds?: string[]; endpoint?: string }
   | { type: 'setTieOff'; endpoint: string; value: string }
@@ -516,6 +542,8 @@ export type CanvasMessage =
       fingerprint?: string }
   | ({ type: 'openProgress' } & ScanProgress)
   | ({ type: 'syncDiffResult'; diff: IpSyncDiffPayload } & Partial<RequestContext>)
+  | ({ type: 'crossHierarchyTraceResult'; payload: CrossHierarchyTrace } & Partial<RequestContext>)
+  | ({ type: 'bubbleUpResult'; payload: BubbleUpResult } & Partial<RequestContext>)
   | ({ type: 'stitchPlan'; plan: Plan } & RequestContext)
   | ({ type: 'instancePreview'; parameters: Parameter[]; affectedConnIds: string[]; issues: Issue[] } & RequestContext)
   | ({ type: 'operationResult'; ok: boolean; issues: Issue[]; applied?: number } & RequestContext)
@@ -608,6 +636,20 @@ export interface RpcMethods {
   'workspace.scan': { params: { workspaceRoot: string }; result: WorkspaceScanResult };
   'project.load': { params: ProjectParams; result: ProjectResult };
   'project.inspectHierarchy': { params: ProjectParams & { instancePath: string[] }; result: InspectHierarchyResponse };
+  'project.insertSynchronizer': {
+    params: ProjectParams & SyncInsert & { saveToDisk?: boolean };
+    result: ProjectResult & { canvasState: CanvasState; result: { rtl_path: string; instance_name: string } };
+  };
+  'project.updateBitSlice': {
+    params: ProjectParams & BitSliceUpdate & { saveToDisk?: boolean };
+    result: ProjectResult & { canvasState: CanvasState; netName: string };
+  };
+  'project.traceCrossHierarchy': { params: ProjectParams & TraceRequest; result: { trace: CrossHierarchyTrace } };
+  'project.bubbleUpToTop': {
+    params: ProjectParams & BubbleUp & { saveToDisk?: boolean };
+    result: ProjectResult & { canvasState: CanvasState;
+      result: { applied: boolean; topPortName: string; modifiedFiles: string[]; conflicts: string[] } };
+  };
   'project.promoteSubProject': { params: ProjectParams & { instancePath: string[] }; result: InspectHierarchyResponse };
   'project.updateText': { params: ProjectParams & { text: string }; result: ProjectResult };
   'project.syncFromWrapper': {

@@ -1,4 +1,4 @@
-# Chip Composer v3.0.0 数字 IC 集成演练
+# Chip Composer 数字 IC 集成演练
 
 在 VS Code 中打开本目录，右键点击 [chip_core_top.chip.yaml](chip_core_top.chip.yaml)，选择 **用 Chip Composer 打开**。建议在工程副本中做会写入文件的同步和导入实验。
 
@@ -7,7 +7,8 @@
 1. 在画布工具栏依次点击 **语义色**、**时钟域**、**复位域**。在语义色视图找到 `apb_if` 和 `axis_if` 两条 modport 连线。切换后对照 `clk_core`、`clk_peri` 与 `rst_core_n`、`rst_peri_n`，观察 `u_cdc_fifo` 的读写端如何分别归入两个域。
 2. 沿 `u_ctrl_fsm` → `u_cdc_fifo` → `u_uart` 查看 **Planned CDC**。数据和握手经过异步 FIFO，画布以绿色实线和 `CDC ✓ · async_fifo` 标记这条路径。展开卡片端口组可查看 `FIFO_LINK` 私有模板识别的数据、有效和就绪信号。
 3. 对比 `u_ctrl_fsm.raw_status_err` → `u_uart.ext_err_in` 的裸连。在画布和 DRC 面板查看红色实线上的 **Unplanned CDC** 与 **RDC** 告警。也可点选 `u_dma.dma_active` → `u_uart.dma_active_async`，查看另一条由 UART 内部两级触发器同步的状态路径。
-4. 查看 `u_ctrl_fsm.scan_mode` 的 **Tie 值** `1'b0` 和 `u_uart.rx_ovf` 上的 **⊘ NC**，再打开 [chip_core_top.sv](chip_core_top.sv) 查看外部Tie 值、空接输出和团队文件头。
+4. 在工程副本中点击 `raw_status_err` 连线上的 **CDC** 徽章，选择 **握手同步器**。确认画布生成 `u_sync_raw_status_err`，原连线拆为两段 Planned CDC，且顶层 RTL 与 `.chip.yaml` 已更新。运行 **Chip Composer: Run Verilator Lint** 验证生成结果。
+5. 查看 `u_ctrl_fsm.scan_mode` 的 **Tie 值** `1'b0` 和 `u_uart.rx_ovf` 上的 **⊘ NC**，再打开 [chip_core_top.sv](chip_core_top.sv) 查看外部 Tie 值、空接输出和团队文件头。
 
 ## 查看 FSM 与下钻层次
 

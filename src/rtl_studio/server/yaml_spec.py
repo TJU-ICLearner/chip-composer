@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from itertools import chain, count
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 from pyslang import ast, syntax
 
 from rtl_studio.checker.drc import DrcChecker, DrcReport
+from rtl_studio.core.bit_slice import connection_slices, encode_slice_mapping, has_pin_slice_binding, parse_bit_slice, slice_mapping_pad
 from rtl_studio.core.bus_templates import (
     BusMemberTemplate, BusProtocolTemplate, NamingConvention, TeamConventions,
 )
@@ -717,7 +719,8 @@ def connect_bus(project, source, target, *, replace_existing=False):
     return [conn for key, conn in project.connections.items() if key not in previous]
 
 
-def _declare_connection(project, source, target, mapping, msb, lsb, pad, *, inout, invert):
+def _declare_connection(project, source, target, mapping, msb, lsb, pad, *, inout, invert,
+                        net_name=None, top_alias=None, slices=(None, None)):
     """Retain declarative bindings when an existing port's width or type changes."""
     engine = project.connection_engine
     source_port = project.get_endpoint(source)
@@ -725,24 +728,48 @@ def _declare_connection(project, source, target, mapping, msb, lsb, pad, *, inou
         raise ValueError("An inout rule requires two inout endpoints")
     if invert and source_port is not None and source_port.direction == PortDirection.INOUT:
         raise ValueError("Inout connections cannot be inverted")
-    verdict = engine.validate(source, target, mapping, msb, lsb, pad, invert=invert)
-    if verdict.ok:
+    sliced = any(slices)
+    if sliced and source_port is not None and source_port.direction == PortDirection.INOUT:
+        raise ValueError("Inout connections cannot use pin slices")
+    incoming = [conn for conn in project.connections.values() if conn.destination == target]
+    check_existing = not sliced and (not incoming or any(not has_pin_slice_binding(conn) for conn in incoming))
+    verdict = engine.validate(source, target, mapping, msb, lsb, pad, invert=invert, check_existing=check_existing)
+    if verdict.ok and check_existing and net_name is None:
         return engine.connect(source, target, mapping, msb, lsb, pad, invert=invert)
-    if verdict.error_code not in ("WIDTH_MISMATCH", "TYPE_MISMATCH", "UNKNOWN_WIDTH", "UNRESOLVED_TYPE", "INOUT_CONFLICT"):
+    if not verdict.ok and verdict.error_code not in (
+        "WIDTH_MISMATCH", "TYPE_MISMATCH", "UNKNOWN_WIDTH", "UNRESOLVED_TYPE", "INOUT_CONFLICT",
+    ):
         raise ConnectionValidationError(verdict)
     if source_port.direction == PortDirection.INOUT:
         net = engine._join_inout(source, target)
     else:
-        net = project.find_net_by_driver(source) or engine._create_net(
-            suggest_net_name(project, source, target), source,
-        )
-        net.sinks.append(target)
-    conn_id = _identity("conn_", source, target)
+        if net_name is None:
+            net = project.find_net_by_driver(source)
+        else:
+            net = next((net for net in project.nets.values() if net.net_name == net_name), None)
+            if net is not None and net.driver != source:
+                raise ValueError(f"Net {net_name!r} already has a different driver")
+            if net is None:
+                alias = net_name if make_top_ref(net_name) in (source, target) else top_alias
+                project._require_name(net_name, allow_top_port=alias)
+        if net is None:
+            net = engine._create_net(net_name or suggest_net_name(project, source, target), source)
+        if target not in net.sinks:
+            net.sinks.append(target)
+    if sliced:
+        pad = encode_slice_mapping(*slices, pad)
+    elif verdict.ok:
+        pad = verdict.normalized_custom_pad
     conn = Connection(
-        conn_id, source, target, net.net_id, mapping, msb, lsb, pad, engine.connection_type(source, target),
-        ConnectionStatus.STALE, verdict.message, invert=invert,
+        "", source, target, net.net_id, mapping, msb, lsb, pad, engine.connection_type(source, target),
+        invert=invert,
     )
-    project.connections[conn_id] = conn
+    if not verdict.ok and (not sliced or verdict.error_code != "WIDTH_MISMATCH"):
+        conn.status, conn.status_message = ConnectionStatus.STALE, verdict.message
+    conn.conn_id = _identity("conn_", *_connection_key(conn))
+    if conn.conn_id in project.connections:
+        raise ValueError(f"Duplicate binding from {source} to {target}")
+    project.connections[conn.conn_id] = conn
     return conn
 
 
@@ -763,17 +790,28 @@ def rename_stitch_net(project, net_id, name, *, allow_port_alias=False):
         net.net_name = name
 
 
-def _wiring(project, entry, line):
+def _wiring(project, entry, line, split_drivers, top_net_aliases):
     engine = project.connection_engine
     kinds = [key for key in ("pin", "clk", "rst", "reset", "bus", "inout", "tie") if key in entry]
     if len(kinds) != 1:
         raise ValueError("Expected one connection rule per item")
     kind = kinds[0]
+    slices = tuple(parse_bit_slice(entry[key]) if key in entry else None for key in ("src_slice", "dst_slice"))
     expression = entry[kind]
     separator = {"tie": "=", "bus": "<->", "inout": "<->"}.get(kind, "->")
     if not isinstance(expression, str) or separator not in expression:
         raise ValueError(f"Expected {separator!r} in {kind} rule")
     source, targets = (token.strip() for token in expression.split(separator, 1))
+    pad = entry.get("pad", "")
+    legacy = {"source": source, "destination": targets, "mapping_custom": pad}
+    if has_pin_slice_binding(legacy):
+        if any(slices):
+            raise ValueError("Specify pin slices once, using src_slice and dst_slice")
+        slices, pad = connection_slices(legacy), slice_mapping_pad(legacy)
+    if any(slices) and kind != "pin":
+        raise ValueError("Pin slices require a pin rule")
+    name = entry.get("net")
+    select_net = kind in ("pin", "clk", "rst", "reset") and (any(slices) or source in split_drivers)
     invert = _boolean(entry.get("invert", False))
     if kind == "tie":
         if invert:
@@ -793,11 +831,14 @@ def _wiring(project, entry, line):
         mapping = WidthMapping(entry.get("mapping", "FULL"))
         msb = int(entry["msb"]) if "msb" in entry else None
         lsb = int(entry["lsb"]) if "lsb" in entry else None
-        connections = [_declare_connection(project, source, target, mapping, msb, lsb, entry.get("pad", ""),
-                                            inout=kind == "inout", invert=invert) for target in destinations]
-    if entry.get("net"):
+        connections = [_declare_connection(project, source, target, mapping, msb, lsb, pad,
+                                            inout=kind == "inout", invert=invert, slices=slices,
+                                            net_name=name if select_net else None,
+                                            top_alias=name if (source, name) in top_net_aliases else None)
+                       for target in destinations]
+    if name and not select_net:
         for net_id in dict.fromkeys(conn.net_id for conn in connections):
-            rename_stitch_net(project, net_id, entry["net"], allow_port_alias=True)
+            rename_stitch_net(project, net_id, name, allow_port_alias=True)
     return connections
 
 
@@ -825,15 +866,29 @@ def _identity(prefix, *parts):
     return prefix + hashlib.sha256("\0".join(parts).encode()).hexdigest()[:24]
 
 
+def _connection_key(conn):
+    ends = (conn.source, conn.destination)
+    if has_pin_slice_binding(conn):
+        _, dst = connection_slices(conn)
+        return (*ends, dst.as_sv() if dst else "")
+    return ends
+
+
+def _connection_marker(key):
+    return f"conn:{key[0]}->{key[1]}" + (f"{key[2]}:slice" if len(key) == 3 else "")
+
+
 def _stabilize_ids(project):
     net_ids = {}
+    drivers = Counter(net.driver for net in project.nets.values() if net.driver)
     for net in project.nets.values():
         old = net.net_id
-        net.net_id = _identity("net_", net.driver or "", *sorted(net.inout_members))
+        split = (net.net_name,) if drivers[net.driver] > 1 else ()
+        net.net_id = _identity("net_", net.driver or "", *sorted(net.inout_members), *split)
         net_ids[old] = net.net_id
     project.nets = {net.net_id: net for net in project.nets.values()}
     for connection in project.connections.values():
-        connection.conn_id = _identity("conn_", connection.source, connection.destination)
+        connection.conn_id = _identity("conn_", *_connection_key(connection))
         connection.net_id = net_ids[connection.net_id]
     project.connections = {conn.conn_id: conn for conn in project.connections.values()}
     for binding in project.interface_bindings.values():
@@ -975,11 +1030,23 @@ def _load_yaml(text, path):
                 lines[f"top_port:{port.port_name}"] = node.line
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"Line {node.line}: {error}") from error
-        for node in doc.sequence("connect"):
-            entry = _mapping(node)
+        wiring = [(node, _mapping(node)) for node in doc.sequence("connect")]
+        named_wires = defaultdict(set)
+        top_net_aliases = set()
+        for _, entry in wiring:
+            if isinstance(name := entry.get("net"), str):
+                for key in ("pin", "clk", "rst", "reset"):
+                    if isinstance(rule := entry.get(key), str) and "->" in rule:
+                        source, targets = (token.strip() for token in rule.split("->", 1))
+                        named_wires[source].add(name)
+                        if make_top_ref(name) in (source, *(pin.strip() for pin in targets.strip("[]").split(","))):
+                            top_net_aliases.add((source, name))
+        split_drivers = {source for source, names in named_wires.items() if len(names) > 1}
+        for node, entry in wiring:
             try:
-                for conn in _wiring(project, entry, node.line):
-                    lines[f"conn:{conn.source}->{conn.destination}"] = node.line
+                for conn in _wiring(project, entry, node.line, split_drivers, top_net_aliases):
+                    lines[_connection_marker(_connection_key(conn))] = node.line
+                    lines.setdefault(_connection_marker((conn.source, conn.destination)), node.line)
                 if "tie" in entry:
                     lines["tie:" + entry["tie"].split("=", 1)[0].strip()] = node.line
             except (KeyError, TypeError, ValueError) as error:
@@ -1034,7 +1101,7 @@ def _load_yaml(text, path):
                 raise ValueError(f"Line {node.line}: {error}") from error
     _stabilize_ids(project)
     for conn in project.connections.values():
-        line = lines[f"conn:{conn.source}->{conn.destination}"]
+        line = lines[_connection_marker(_connection_key(conn))]
         lines[f"conn:{conn.conn_id}"] = line
         lines.setdefault(f"net:{project.nets[conn.net_id].net_name}", line)
     for binding in project.interface_bindings.values():
@@ -1409,16 +1476,18 @@ def _connect_rows(project):
     shadow.instances = project.instances
     shadow.top_ports = project.top_ports
     explicit = {}
+    drivers = Counter(net.driver for net in project.nets.values() if net.driver)
     for net_id, conn in first.items():
         net = project.nets[net_id]
         suggest = suggest_inout_net_name if net.net_type == NetType.INOUT else suggest_net_name
-        if net.net_name != suggest(shadow, conn.source, conn.destination):
+        if drivers[net.driver] > 1 or net.net_name != suggest(shadow, conn.source, conn.destination):
             explicit[net_id] = net.net_name
         shadow.nets[net_id] = net
     for conn in project.connections.values():
         inout = project.nets[conn.net_id].net_type == NetType.INOUT
         kind = "inout" if inout else "pin"
-        if not inout and counts[conn.net_id] > 1 and conn.width_mapping == WidthMapping.FULL:
+        sliced = has_pin_slice_binding(conn)
+        if not inout and not sliced and counts[conn.net_id] > 1 and conn.width_mapping == WidthMapping.FULL:
             kind = _clock_kind(conn.source) or _clock_kind(conn.destination) or "pin"
         separator = "<->" if inout else "->"
         row = {kind: f"{conn.source} {separator} {conn.destination}"}
@@ -1428,15 +1497,20 @@ def _connect_rows(project):
             row["msb"] = conn.mapping_msb
         if conn.mapping_lsb is not None:
             row["lsb"] = conn.mapping_lsb
-        if conn.mapping_custom:
-            row["pad"] = conn.mapping_custom
+        if sliced:
+            for key, selection in zip(("src_slice", "dst_slice"), connection_slices(conn)):
+                if selection is not None:
+                    row[key] = selection.as_sv()
+        if pad := slice_mapping_pad(conn):
+            row["pad"] = pad
         if conn.invert:
             row["invert"] = True
         name = explicit.get(conn.net_id)
-        if name is not None and (name not in project.top_ports or make_top_ref(name) in (conn.source, conn.destination)):
+        if name is not None and (drivers[conn.source] > 1 or name not in project.top_ports
+                                 or make_top_ref(name) in (conn.source, conn.destination)):
             # A wrapper port becomes a legal net alias when its own connection is added.
             row["net"] = name
-        rows[(conn.source, conn.destination)] = row
+        rows[_connection_key(conn)] = row
     rows.update({(ref,): {"tie": f"{ref} = {value}"} for ref, value in project.tie_offs.items()})
     return rows
 
@@ -1699,7 +1773,7 @@ def _original_entries(doc, section, loaded, original):
     elif section == "connect":
         by_line = {}
         for key in original:
-            mark = f"conn:{key[0]}->{key[1]}" if len(key) == 2 else f"tie:{key[0]}"
+            mark = _connection_marker(key) if len(key) > 1 else f"tie:{key[0]}"
             by_line.setdefault(loaded.line_map[mark], []).append(key)
         for node in doc.sequence(section):
             yield node, by_line.get(node.line, [])

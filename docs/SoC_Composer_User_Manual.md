@@ -68,6 +68,18 @@ The full [peripheral subsystem spec](../examples/subsys_demo/peri_subsys_top.sti
 
 For a mapped pin, set `mapping` on the same item as the rule. Use `msb` and `lsb` for a part select, `lsb` for a bit index, or `pad` for custom extension. Use `net` to name the internal wire. Set `invert: true` on a directed connection to apply bitwise `~` to its mapped source expression. Omit `invert` to use the source as mapped.
 
+Use `src_slice` and `dst_slice` on a `pin` rule to connect specific bits on either endpoint. Write a range as `"[MSB:LSB]"` or a single bit as `"[bit]"`. Omitting a selection uses the full pin. The following rules map two slices of a sample bus into one destination vector.
+
+```yaml
+connect:
+  - pin: u_source.sample -> u_sink.sample
+    src_slice: "[7:0]"
+    dst_slice: "[7:0]"
+  - pin: u_source.sample -> u_sink.sample
+    src_slice: "[15:8]"
+    dst_slice: "[15:8]"
+```
+
 | Key | Shape and meaning |
 | --- | --- |
 | `float` | Sequence of instance output refs that are intentionally open. An entry creates an endpoint-scoped `FLOATING_OUTPUT` waiver with reason `Intentional NC`. The canvas shows **⊘ NC**. |
@@ -214,6 +226,13 @@ Equal-width pins use `FULL` by default. For unequal widths, click an existing wi
 | `BIT_SELECT` | Vector source and a one-bit destination. Choose a valid index. | 8 → 1, `src[5]` |
 
 Use **~ Invert** on a directed wire when an active-low control needs to drive an active-high input. This emits a bitwise `~` on the mapped source expression. In **Concatenate Signals**, add driver endpoints in MSB-to-LSB order, check the total against the sink width, and review the expression before applying. The generator emits `{a, b}` at the sink, with `a` on the high bits and `b` on the low bits. Keep one driver per sink, including ties and concat bindings, and check the generated expression whenever you change the RTL widths.
+
+### Synchronizers, bit slices, and hierarchy
+
+- Click an unplanned CDC or RDC badge to open **Quick-Insert Synchronizer**. Choose 2-FF for a stable single-bit control, Async FIFO for multi-bit data, Reset Sync for active-low reset release, or Handshake Sync for request and acknowledge sampling. The inserted module uses the crossing's clock and reset domains.
+- Right-click a vector pin to **Connect Bit-Slice**, or use the wire menu or slice badge to **Edit Bit-Slice**. Check the source and destination widths and the destination coverage before applying. Chip Composer saves the YAML and regenerates the wrapper for a disk-backed project when DRC permits generation.
+- Choose **Cross-Hierarchy Trace** from a pin or signal menu to inspect fanin and fanout. Select a hop to open its hierarchy level and reveal the source when available.
+- Choose **Bubble-Up to Top** from an instance pin menu to expose it across intervening wrappers. The operation validates each level before writing the affected YAML and RTL. Save an unsaved draft before bubbling through a subsystem.
 
 ## Design rules and Quick Fixes
 

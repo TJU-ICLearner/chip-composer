@@ -1020,6 +1020,62 @@ test("v2.1 Webview IPC handles planStitch, applyStitch, previewInstance, cancelO
   assert.equal(posts.findLast((m) => m.type === "state").state.wrapperCode, updatedCode);
 });
 
+test("v3.1 Webview routes synchronizer, bit-slice, cross-hierarchy trace, and bubble-up requests", async (t) => {
+  const original = "top: top\n";
+  const wrapper = "module top; endmodule\n";
+  const trace = { endpointOrNet: "TOP:done", levelPath: [], fanin: [], fanout: [] };
+  const env = await mutationWorkbench(t, "chip", original, async (method, params, snapshot) => {
+    const { filePath, text } = params;
+    if (method === "project.traceCrossHierarchy") return { trace };
+    if (["project.insertSynchronizer", "project.updateBitSlice", "project.bubbleUpToTop"].includes(method)) {
+      assert.equal(params.saveToDisk, true);
+      const modifiedFiles = [filePath, join(dirname(filePath), "top.sv")];
+      const result = { applied: !params.dryRun, topPortName: "done", modifiedFiles, conflicts: [] };
+      const next = params.dryRun ? text : `${text}# ${method}\n`;
+      const code = params.dryRun ? wrapper : `${wrapper}// ${method}\n`;
+      if (!params.dryRun) {
+        await writeFile(filePath, next);
+        await writeFile(modifiedFiles[1], code);
+      }
+      const data = snapshot(next, code);
+      return { ...data, canvasState: data.state, result };
+    }
+    return snapshot(text, wrapper);
+  });
+  const { ready, send, posts, calls, yamlPath, wrapperPath, log, panel } = env;
+  ready(1);
+  async function request(type, payload) {
+    send({ type, payload, ctx: panel.context, requestId: type });
+    await panel.pendingOperation;
+    await wait(0);
+    const reply = posts.findLast((message) => message.type === "operationResult" && message.requestId === type);
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+  }
+
+  const sync = { netName: "raw_status_err", dstEndpoint: "u_uart.ext_err_in", syncKind: "handshake" };
+  await request("insertSynchronizer", sync);
+  assert.deepEqual(calls.at(-1), ["project.insertSynchronizer", {
+    ...sync, filePath: yamlPath, text: original, bundleBuses: true, saveToDisk: true,
+  }]);
+  assert.match(await readFile(wrapperPath, "utf8"), /project.insertSynchronizer/);
+
+  const slice = { srcEndpoint: "u_ip.data", dstEndpoint: "u_sink.word", dstSlice: "[7:0]", originalConnId: "c1" };
+  await request("updateBitSlice", slice);
+  assert.equal(calls.at(-1)[1].originalConnId, "c1");
+  assert.match(await readFile(yamlPath, "utf8"), /project.updateBitSlice/);
+
+  await request("traceCrossHierarchy", { endpointOrNet: "TOP:done" });
+  assert.deepEqual(posts.findLast((message) => message.type === "crossHierarchyTraceResult").payload, trace);
+
+  await request("bubbleUpToTop", { instancePath: ["u_ip"], portName: "done" });
+  assert.deepEqual(calls.slice(-2).map(([method, params]) => [method, params.dryRun]), [
+    ["project.bubbleUpToTop", true], ["project.bubbleUpToTop", undefined],
+  ]);
+  assert.equal(posts.findLast((message) => message.type === "bubbleUpResult").payload.topPortName, "done");
+  assert.match(posts.findLast((message) => message.type === "state").state.wrapperCode, /project.bubbleUpToTop/);
+  assert.ok(log.includes("Exposed done at the chip top."));
+});
+
 test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV interface connect cleanly", async (t) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-v23-panel-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -1120,7 +1176,7 @@ test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV 
 
   // 1. saveRegions is layout-only: YAML updated, RTL wrapper untouched on disk!
   panel.receive({ type: "saveRegions", ctx: ctx0, requestId: "req-reg", regions: [{ id: "r1", label: "Core", nodeIds: ["u_m", "u_s"] }] });
-  await wait(30);
+  await panel.pendingOperation;
   assert.equal(calls.at(-1)[0], "project.saveRegions");
   assert.equal(await readFile(wrapperPath, "utf8"), baseWrapper);
   assert.equal(await readFile(yamlPath, "utf8"), withRegions);
@@ -1128,7 +1184,7 @@ test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV 
   // 2. connect between sv_interface pins routes to project.connectInterface!
   const ctx1 = posts.findLast((m) => m.type === "state").ctx;
   panel.receive({ type: "connect", ctx: ctx1, requestId: "req-if", source: "u_m.m_apb", target: "u_s.s_apb" });
-  await wait(30);
+  await panel.pendingOperation;
   assert.equal(calls.at(-1)[0], "project.connectInterface");
   assert.equal(calls.at(-1)[1].destination, "u_s.s_apb");
   assert.equal(await readFile(wrapperPath, "utf8"), ifaceWrapper);
@@ -1136,7 +1192,7 @@ test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV 
   // 3. requestSyncDiff posts syncDiffResult with ctx + requestId + diff
   const ctx2 = posts.findLast((m) => m.type === "state").ctx;
   panel.receive({ type: "requestSyncDiff", ctx: ctx2, requestId: "req-diff" });
-  await wait(30);
+  await panel.pendingOperation;
   const diffMsg = posts.find((m) => m.type === "syncDiffResult");
   assert.equal(diffMsg.requestId, "req-diff");
   assert.deepEqual(diffMsg.ctx, ctx2);
@@ -1144,7 +1200,7 @@ test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV 
 
   // 4. applySyncDiff refreshes RTL wrapper and Canvas state
   panel.receive({ type: "applySyncDiff", ctx: ctx2, requestId: "req-apply-diff", acceptRenames: [["u_m.old_p", "u_m.new_p"]] });
-  await wait(30);
+  await panel.pendingOperation;
   assert.equal(calls.at(-1)[0], "project.applySyncDiff");
   assert.deepEqual(calls.at(-1)[1].acceptRenames, [["u_m.old_p", "u_m.new_p"]]);
   assert.equal(await readFile(wrapperPath, "utf8"), migratedWrapper);

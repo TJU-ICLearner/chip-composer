@@ -2,7 +2,7 @@
   "name": "chip-composer",
   "displayName": "Chip Composer",
   "description": "Digital IC and ASIC RTL integration workbench for VS Code",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "publisher": "tju-iclearner",
   "license": "MIT",
   "engines": {

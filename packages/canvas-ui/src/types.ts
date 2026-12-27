@@ -426,7 +426,10 @@ type LegacyHostMessage =
 
 export type SyncKind = '2ff_sync' | 'async_fifo' | 'reset_sync' | 'handshake';
 export type TraceDirection = 'both' | 'fanin' | 'fanout';
-export type BitSliceUpdate = { netName?: string; srcEndpoint: string; dstEndpoint: string; srcSlice?: string; dstSlice?: string };
+export type BitSliceUpdate = {
+  netName?: string; srcEndpoint: string; dstEndpoint: string; srcSlice?: string; dstSlice?: string;
+  originalConnId?: string; replaceExisting?: boolean;
+};
 export type CrossHierarchyHop = {
   endpoint: string;
   levelPath: string[];

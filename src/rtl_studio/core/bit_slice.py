@@ -134,6 +134,13 @@ def slice_mapping_pad(binding) -> str:
     return _get(binding, "mapping_custom", "")
 
 
+def encode_slice_mapping(src, dst, pad="") -> str:
+    fields = [selection.as_sv() if selection else "" for selection in (src, dst)]
+    if pad:
+        fields.append(pad)
+    return _SLICE_PREFIX + ";".join(fields)
+
+
 def has_pin_slice_binding(binding) -> bool:
     """Whether the connection stores explicit pin slices in its mapping."""
     return len(_slice_payload(binding)) >= 2
@@ -383,9 +390,23 @@ def apply_bit_slice_connection(
     if src is None and dst is None:
         with project.transaction("Connect endpoints"):
             conn = engine.connect(src_endpoint, dst_endpoint)
-            return engine.rename_net(conn.net_id, net_name) if net_name else project.nets[conn.net_id]
+            net = project.nets[conn.net_id]
+            if net_name is None or net.net_name == net_name:
+                return net
+            selected = next((item for item in project.nets.values() if item.net_name == net_name), None)
+            if selected is not None and (selected.driver != src_endpoint or selected.net_type != NetType.NORMAL):
+                raise ValueError(f"Net {net_name!r} already has a different driver")
+            if selected is None:
+                top_alias = net_name if f"TOP:{net_name}" in (src_endpoint, dst_endpoint) else None
+                project._require_name(net_name, allow_top_port=top_alias)
+                selected = engine._create_net(net_name, src_endpoint)
+            engine.disconnect(conn.conn_id)
+            conn.net_id = selected.net_id
+            selected.sinks.append(dst_endpoint)
+            project.connections[conn.conn_id] = conn
+            return selected
 
-    custom = _SLICE_PREFIX + ";".join(selection.as_sv() if selection else "" for selection in (src, dst))
+    custom = encode_slice_mapping(src, dst)
     with project.transaction("Connect bit slices"):
         existing = next((
             conn for conn in project.connections.values()

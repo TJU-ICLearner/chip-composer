@@ -354,13 +354,13 @@ class _DomainAnalysis:
                 source = "async"
         source_marker, target_marker = self.markers.get(source_owner), self.markers.get(target_owner)
         if source is not None and source == target:
-            # The local side of a dual-clock FIFO matches its neighbor. Use an
-            # explicit, resolved clock/reset pair to identify each FIFO boundary.
+            # A dual-clock synchronizer's local side matches its neighbor.
+            # Use the annotated clock/reset pair to identify its boundary.
             far_source = _single(set(self.report.instance_domains.get(source_owner, ())) - {source})
             far_target = _single(set(self.report.instance_domains.get(target_owner, ())) - {target})
-            if source_marker == "async_fifo" and far_source is not None and self._fifo_side(link.source):
+            if source_marker in ("async_fifo", "handshake") and far_source is not None and self._sync_side(link.source):
                 source = far_source
-            elif target_marker == "async_fifo" and far_target is not None and self._fifo_side(link.target):
+            elif target_marker in ("async_fifo", "handshake") and far_target is not None and self._sync_side(link.target):
                 target = far_target
         if (source is None or target is None or source == target
                 or source in {"static", "combinational"} or target == "combinational"):
@@ -395,7 +395,7 @@ class _DomainAnalysis:
             classification="planned" if kind else "unplanned", cdc_kind=kind, reason=reason,
         ))
 
-    def _fifo_side(self, endpoint):
+    def _sync_side(self, endpoint):
         attr = self.attrs.get(endpoint)
         return bool(attr and attr.clock and attr.reset and
                     isinstance(self.report.port_reset_domains.get(endpoint), ResetDomainInfo))

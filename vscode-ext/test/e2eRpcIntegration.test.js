@@ -14,6 +14,40 @@ const defaultVenvPython = process.platform === "win32"
 const python = process.env.SOC_COMPOSER_TEST_PYTHON || process.env.RTL_STITCH_TEST_PYTHON
   || (existsSync(defaultVenvPython) ? defaultVenvPython : undefined);
 
+test("v3.1 RPC round-trips all four P0 actions through the Python backend", { timeout: 60_000 }, async (t) => {
+  const { subsys, request } = await subsystemProject(t);
+  const trace = await request("traceCrossHierarchy", { endpointOrNet: "u_ctrl.mem_req", levelPath: ["u_dma"] });
+  assert.ok(trace.trace.fanout.some((hop) => hop.endpoint === "u_ctrl.req" && hop.levelPath[0] === "u_sram"));
+
+  const workspace = dirname(subsys);
+  const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
+  t.after(() => rpc.dispose());
+  const capabilities = await rpc.request("backend.capabilities", {});
+  for (const action of ["insertSynchronizer", "updateBitSlice", "traceCrossHierarchy", "bubbleUpToTop"]) {
+    assert.ok(capabilities.methods.includes(`project.${action}`));
+  }
+  const demo = join(workspace, "v30_chip_composer_demo");
+  await cp(join(repo, "examples", "v30_chip_composer_demo"), demo, { recursive: true });
+  const spec = join(demo, "chip_core_top.chip.yaml");
+  const sync = await rpc.request("project.insertSynchronizer", { filePath: spec, netName: "raw_status_err", syncKind: "handshake" });
+  assert.equal(sync.result.remaining_unplanned_cdc, 0);
+  assert.equal((await rpc.request("project.runVerilator", { filePath: spec })).passed, true);
+
+  const chip = join(workspace, "chip.chip.yaml");
+  await writeFile(join(workspace, "sink.sv"), "module sink(input logic [7:0] data, output logic done); assign done = &data; endmodule\n");
+  await writeFile(chip, "top: chip\nlanguage: sv\nips:\n  u_sink: {from: sink.sv, top: sink}\ntop_ports:\n  - {name: word, dir: INPUT, width: 8}\n");
+  const params = { filePath: chip, srcEndpoint: "TOP:word", dstEndpoint: "u_sink.data" };
+  await rpc.request("project.updateBitSlice", { ...params, srcSlice: "[3:0]", dstSlice: "[3:0]" });
+  await rpc.request("project.updateBitSlice", { ...params, srcSlice: "[7:4]", dstSlice: "[7:4]", replaceExisting: false });
+  const bubble = await rpc.request("project.bubbleUpToTop", { filePath: chip, instancePath: ["u_sink"], portName: "done" });
+  assert.equal(bubble.result.topPortName, "done");
+  const { state, yamlText } = await rpc.request("project.load", { filePath: chip });
+  assert.deepEqual(state.edges.filter((edge) => edge.dstSlice).map((edge) => edge.dstSlice), ["[3:0]", "[7:4]"]);
+  assert.ok(state.edges.some((edge) => edge.targetEndpoint === "TOP:done"));
+  assert.match(yamlText, /src_slice: "\[3:0\]"/);
+  assert.equal((await rpc.request("project.runVerilator", { filePath: chip })).passed, true);
+});
+
 async function subsystemProject(t) {
   const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v2-rpc-"));
   const subsys = join(workspace, "subsys_demo");

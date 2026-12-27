@@ -137,7 +137,10 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   const pkg = require("../package.json");
   const nlsEn = require("../package.nls.json");
   const nlsZh = require("../package.nls.zh-cn.json");
-  assert.equal(pkg.version, "3.0.1");
+  const lock = require("../package-lock.json");
+  assert.equal(pkg.version, "3.1.0");
+  assert.equal(lock.version, pkg.version);
+  assert.equal(lock.packages[""].version, pkg.version);
   assert.equal(pkg.name, "chip-composer");
   assert.ok(pkg.activationEvents.includes("workspaceContains:**/*.chip.yaml"));
   assert.equal(pkg.contributes.commands.find(({ command }) => command === "socComposer.setupBackend").title, "%command.setupBackend%");
