@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from enum import IntEnum
 
-from rtl_studio.checker.cdc import analyze_clock_domains
+from rtl_studio.checker.cdc import analyze_domains
 from rtl_studio.core.connection_engine import type_compatibility
 from rtl_studio.core.models import (
     ConnectionStatus, ConnectionType, InstanceStatus, NetType, PortDirection, PortTypeStatus,
@@ -32,13 +32,17 @@ class DrcFinding:
     net: str = ""
     original_severity: DrcSeverity | None = None
     waiver_reason: str = ""
+    detail: str = ""
 
     def to_dict(self) -> dict:
-        return {
+        result = {
             **asdict(self),
             "severity": self.severity.name,
             "original_severity": self.original_severity.name if self.original_severity is not None else None,
         }
+        if not self.detail:
+            del result["detail"]
+        return result
 
 
 @dataclass
@@ -83,8 +87,10 @@ class DrcReport:
             (
                 finding.severity.name, finding.rule_id,
                 finding.endpoint or finding.instance or finding.net or "-",
-                f"{finding.description} (waived: {finding.waiver_reason})"
-                if finding.waiver_reason else finding.description,
+                " ".join(part for part in (
+                    finding.description, f"({finding.detail})" if finding.detail else "",
+                    f"(waived: {finding.waiver_reason})" if finding.waiver_reason else "",
+                ) if part),
             )
             for finding in self.findings
         )
@@ -123,9 +129,9 @@ class DrcChecker:
         findings = list(dict.fromkeys(
             audit.endpoints() + audit.nets() + audit.connections() + audit.concats() + audit.tie_offs()
         ))
-        findings.extend(audit.cdc())
+        findings.extend(audit.domain_crossings())
         for index, finding in enumerate(findings):
-            if finding.rule_id in {"INVALID_TIE_OFF", "UNKNOWN_PARAMETER", "INTENTIONAL_NC_CONFLICT"}:
+            if finding.rule_id in {"INVALID_TIE_OFF", "UNKNOWN_PARAMETER", "INTENTIONAL_NC_CONFLICT", "CDC_PLANNED"}:
                 continue
             waiver = project.find_waiver(finding.rule_id, finding.instance or "*", finding.port or "*")
             if waiver:
@@ -288,15 +294,34 @@ class _Audit:
             findings.extend(self._connection(conn))
         return findings
 
-    def cdc(self):
+    def domain_crossings(self):
         findings = []
-        for crossing in analyze_clock_domains(self.project).crossings:
+        domains = analyze_domains(self.project)
+        for crossing in domains.cdc_crossings:
             _, instance, port = parse_endpoint_ref(crossing.target_endpoint)
+            planned = crossing.classification == "planned"
+            description = f"Clock domain crossing ({crossing.source_domain} -> {crossing.target_domain})"
+            if planned:
+                description = f"{description} is planned ({crossing.cdc_kind}). {crossing.reason}"
+            else:
+                description = f"{description}: {crossing.suggestion}"
             findings.append(DrcFinding(
-                crossing.rule_id, _WARNING,
-                f"Clock domain crossing ({crossing.source_domain} -> {crossing.target_domain}): {crossing.suggestion}",
+                crossing.rule_id, DrcSeverity.INFO if planned else _WARNING, description,
                 crossing.target_endpoint, instance, port, crossing.net_id, crossing.net_name,
+                detail="" if planned else "Unplanned CDC",
             ))
+        for crossing in domains.rdc_crossings:
+            if crossing.classification == "unplanned" or crossing.waived:
+                _, instance, port = parse_endpoint_ref(crossing.dst_endpoint)
+                resets = " -> ".join(
+                    domain if domain == "none" else f"{domain.name} [{domain.polarity}]"
+                    for domain in (crossing.src_reset_domain, crossing.dst_reset_domain)
+                )
+                findings.append(DrcFinding(
+                    "RDC_CROSSING", _WARNING,
+                    f"Reset domain crossing ({resets}) on {crossing.clock_domain}. {crossing.reason}",
+                    crossing.dst_endpoint, instance, port, crossing.net_id, crossing.net_name,
+                ))
         return findings
 
     def concats(self):
