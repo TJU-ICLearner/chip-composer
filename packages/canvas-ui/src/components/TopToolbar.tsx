@@ -3,8 +3,8 @@ import { busToggleLabel, strings } from '../i18n';
 import type { ColorMode, DiagramFormat, FileKind, Language, Theme, VerilatorResult } from '../types';
 
 const colorModes = ['semantic', 'clock', 'reset', 'power'] as const;
-export type SignoffView = 'clockResetTrees' | 'addressMapMatrix' | 'dftBroadcast';
-const signoffViews = ['clockResetTrees', 'addressMapMatrix', 'dftBroadcast'] as const;
+export type SignoffView = 'clockResetTrees' | 'addressMapMatrix' | 'dftBroadcast' | 'archDiff';
+const signoffViews = ['clockResetTrees', 'addressMapMatrix', 'dftBroadcast', 'archDiff'] as const;
 
 interface Props {
   language: Language;

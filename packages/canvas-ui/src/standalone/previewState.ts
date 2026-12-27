@@ -1,5 +1,5 @@
 import { acceptanceEdges, acceptanceNodes, endpoints, fixtureEdge, input, leafPort, node, output, previewSubCanvas } from '../preview/fixture';
-import type { AddressMapReport, CanvasEdge, CanvasFsmInfo, CanvasState, ClockResetTreeReport, DftPinMatch } from '../types';
+import type { AddressMapReport, ArchitectureDiffReport, CanvasEdge, CanvasFsmInfo, CanvasState, ClockResetTreeReport, DftPinMatch, GitRefOption } from '../types';
 
 const machines: CanvasFsmInfo[] = [
   {
@@ -221,4 +221,92 @@ export function createPreviewLevel(module: string) {
   const leaf = nodes.find(({ id }) => id === 'u_event_latch');
   if (leaf) leaf.busGroups.push(...node(leaf.id, leaf.subtitle, [leafPort(output('event_debug'), 'right')]).busGroups);
   return { nodes, edges };
+}
+
+export const previewGitRefs: GitRefOption[] = [
+  { ref: 'HEAD~1', label: 'HEAD~1 · Add CDC FIFO & GPIO bit-slices' },
+  { ref: 'HEAD', label: 'HEAD · Current commit' },
+  { ref: 'main', label: 'main · Baseline SoC architecture' },
+];
+
+export function createPreviewArchDiff(gitRef = 'HEAD~1'): { diff: ArchitectureDiffReport; gitRefs: GitRefOption[] } {
+  const baseLabel = gitRef || 'HEAD~1';
+  if (baseLabel === 'HEAD') {
+    return {
+      gitRefs: previewGitRefs,
+      diff: {
+        baseLabel,
+        headLabel: 'Working Tree',
+        instanceDiffs: [
+          { name: 'u_apb', status: 'modified', module: 'apb_slave', paramChanges: { ADDR_WIDTH: { old: '6', new: '8' } }, detail: 'ADDR_WIDTH: 6 → 8' },
+        ],
+        netDiffs: [
+          { netName: 'sample_data', edgeId: 'demo_slice_low', status: 'modified', source: 'u_sram_ctrl.sample_data', target: 'u_gpio.sample_low', detail: 'Bit-slice [7:0]' },
+        ],
+        topPortDiffs: [],
+        tieOffDiffs: [
+          { endpoint: 'u_fifo64.scan_en', status: 'modified', oldValue: null, newValue: "1'b0" },
+        ],
+        crossingDiffs: [],
+        nodeStatuses: { u_apb: 'modified' },
+        edgeStatuses: { demo_slice_low: 'modified' },
+        summary: {
+          addedInstances: 0, removedInstances: 0, modifiedInstances: 1,
+          addedNets: 0, removedNets: 0, modifiedNets: 1,
+          tieOffChanges: 1, resolvedCrossings: 0, newCrossings: 0,
+        },
+      },
+    };
+  }
+  return {
+    gitRefs: previewGitRefs,
+    diff: {
+      baseLabel,
+      headLabel: 'Working Tree',
+      instanceDiffs: [
+        { name: 'u_cdc_fifo', status: 'added', module: 'async_fifo', detail: 'Added dual-clock async_fifo (clk_core → clk_peri)' },
+        { name: 'u_apb', status: 'modified', module: 'apb_slave', paramChanges: { ADDR_WIDTH: { old: '6', new: '8' } }, detail: 'ADDR_WIDTH: 6 → 8' },
+        { name: 'u_legacy_uart', status: 'removed', module: 'uart_lite', detail: 'Removed legacy UART controller' },
+      ],
+      netDiffs: [
+        { netName: 'rd_data', edgeId: 'demo_planned', status: 'added', source: 'u_cdc_fifo.rd_data', target: 'u_gpio.fifo_data', detail: 'Added CDC FIFO data bus' },
+        { netName: 'sample_data', edgeId: 'demo_slice_low', status: 'modified', source: 'u_sram_ctrl.sample_data', target: 'u_gpio.sample_low', detail: 'Updated slice [7:0]' },
+        { netName: 'full', edgeId: 'demo_rdc', status: 'removed', source: 'u_fifo64.full', target: 'u_gpio.mem_full', detail: 'Deprecated cross-reset direct link' },
+      ],
+      topPortDiffs: [
+        { name: 'gpio_irq', status: 'added', direction: 'OUTPUT', newWidth: 1 },
+      ],
+      tieOffDiffs: [
+        { endpoint: 'u_fifo64.scan_en', status: 'modified', oldValue: null, newValue: "1'b0" },
+      ],
+      crossingDiffs: [
+        { kind: 'cdc', netName: 'rd_data', edgeId: 'demo_planned', status: 'resolved', sourceDomain: 'clk_core', targetDomain: 'clk_peri', detail: 'Synchronized via async_fifo' },
+        { kind: 'cdc', netName: 'pslverr', edgeId: 'demo_unplanned', status: 'new', sourceDomain: 'clk_core', targetDomain: 'clk_peri', detail: 'Unplanned CDC crossing' },
+      ],
+      nodeStatuses: {
+        u_cdc_fifo: 'added',
+        u_apb: 'modified',
+        u_legacy_uart: 'removed',
+      },
+      edgeStatuses: {
+        demo_planned: 'added',
+        demo_slice_low: 'modified',
+        demo_rdc: 'removed',
+      },
+      summary: {
+        addedInstances: 1,
+        removedInstances: 1,
+        modifiedInstances: 1,
+        addedNets: 1,
+        removedNets: 1,
+        modifiedNets: 1,
+        addedTopPorts: 1,
+        removedTopPorts: 0,
+        modifiedTopPorts: 0,
+        tieOffChanges: 1,
+        resolvedCrossings: 1,
+        newCrossings: 1,
+      },
+    },
+  };
 }

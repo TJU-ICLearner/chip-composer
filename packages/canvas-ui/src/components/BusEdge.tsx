@@ -1,17 +1,32 @@
-import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
-import type { CSSProperties, MouseEvent } from 'react';
+import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Position, type Edge, type EdgeProps } from '@xyflow/react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { cdcStatus, crossingColors, type DomainMode } from '../domains';
 import { inferSignalKind, structuredMembers } from '../graph';
 import { strings } from '../i18n';
 import type { Point } from '../layout/geometry';
-import type { CanvasEdge, Language, PowerCrossing, SignalKind, Theme } from '../types';
+import type { CanvasEdge, DiffStatus, Language, PowerCrossing, SignalKind, Theme } from '../types';
 import type { Crossing } from './SyncInsertPopover';
+
+export const diffColors: Record<'added' | 'removed' | 'modified', Record<Theme, string>> = {
+  added: { light: '#059669', dark: '#10b981' },
+  removed: { light: '#e11d48', dark: '#f43f5e' },
+  modified: { light: '#d97706', dark: '#f59e0b' },
+};
+
+const diffLabels: Record<'added' | 'removed' | 'modified', string> = {
+  added: 'NEW',
+  removed: 'DEL',
+  modified: 'MOD',
+};
 
 export type BusFlowEdge = Edge<{
   wire: CanvasEdge;
   protocol: string;
   active: boolean;
   route?: Point[];
+  waypoints?: Point[];
+  diffStatus?: DiffStatus;
+  diffActive?: boolean;
   activeSignalFilter?: SignalKind | null;
   domain?: { mode: DomainMode; color: string; matches?: boolean };
   clockEndpoints?: [string, string];
@@ -21,6 +36,8 @@ export type BusFlowEdge = Edge<{
   markerPrefix: string;
   language?: Language;
   readOnly?: boolean;
+  screenToFlow?: (point: Point) => Point;
+  onUpdateWaypoints?: (wire: CanvasEdge, waypoints: Point[]) => void;
   onEditMapping?: (wire: CanvasEdge, screenX: number, screenY: number) => void;
   onInsertSync?: (wire: CanvasEdge, crossing: Crossing, anchor: Point) => void;
   onEditSlice?: (wire: CanvasEdge) => void;
@@ -40,6 +57,7 @@ export function signalMarkerProps(kind: SignalKind, prefix: string, color?: stri
 export function SignalMarkers({ prefix, theme = 'dark', domainColors = [] }: { prefix: string; theme?: Theme; domainColors?: string[] }) {
   const colors = [undefined, ...new Set([
     ...domainColors, crossingColors.planned[theme], crossingColors.unplanned[theme], crossingColors.rdc[theme],
+    diffColors.added[theme], diffColors.removed[theme], diffColors.modified[theme],
   ])];
   return (
     <svg className="signal-markers" width="0" height="0" aria-hidden="true">
@@ -100,14 +118,80 @@ function routedPath(points: Point[], sliceLabelFraction?: number) {
   return longest >= 0 ? [path, labelX, labelY] as const : [path, center.x, center.y] as const;
 }
 
+function stubPoint(origin: Point, position: Position, offset = 22): Point {
+  switch (position) {
+    case Position.Left: return { x: origin.x - offset, y: origin.y };
+    case Position.Right: return { x: origin.x + offset, y: origin.y };
+    case Position.Top: return { x: origin.x, y: origin.y - offset };
+    case Position.Bottom: return { x: origin.x, y: origin.y + offset };
+  }
+}
+
+export function buildOrthogonalWaypointRoute(
+  source: Point,
+  target: Point,
+  sourcePosition: Position,
+  targetPosition: Position,
+  waypoints: Point[],
+): Point[] {
+  const sOut = stubPoint(source, sourcePosition);
+  const tOut = stubPoint(target, targetPosition);
+  const raw: Point[] = [source, sOut];
+  const pushOrthogonal = (next: Point, preferVerticalFirst = false) => {
+    const prev = raw[raw.length - 1];
+    if (prev.x !== next.x && prev.y !== next.y) {
+      raw.push(preferVerticalFirst ? { x: prev.x, y: next.y } : { x: next.x, y: prev.y });
+    }
+    raw.push(next);
+  };
+  waypoints.forEach((wp, index) => {
+    const backwardFromSource = index === 0 && (
+      (sourcePosition === Position.Right && wp.x < sOut.x) ||
+      (sourcePosition === Position.Left && wp.x > sOut.x)
+    );
+    pushOrthogonal(wp, backwardFromSource);
+  });
+  pushOrthogonal(tOut, false);
+  raw.push(target);
+  const deduped: Point[] = [];
+  for (const pt of raw) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.x === pt.x && prev.y === pt.y) continue;
+    if (deduped.length >= 2) {
+      const a = deduped[deduped.length - 2];
+      const b = deduped[deduped.length - 1];
+      if ((a.x === b.x && b.x === pt.x) || (a.y === b.y && b.y === pt.y)) {
+        deduped[deduped.length - 1] = pt;
+        continue;
+      }
+    }
+    deduped.push(pt);
+  }
+  return deduped;
+}
+
 export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const { data, selected } = props;
+  const [dragWaypoints, setDragWaypoints] = useState<Point[] | undefined>();
+  const cleanupDrag = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cleanupDrag.current?.(), []);
   if (!data) return null;
   const { wire, active, route, protocol, activeSignalFilter, traced, markerPrefix, onEditMapping, domain, theme = 'dark' } = data;
-  const [path, centerX, centerY] = route && route.length > 1
-    ? routedPath(route, data.sliceLabelFraction)
+  const activeWaypoints = dragWaypoints ?? (data.waypoints?.length ? data.waypoints : undefined);
+  const waypointRoute = activeWaypoints
+    ? buildOrthogonalWaypointRoute(
+      { x: props.sourceX, y: props.sourceY },
+      { x: props.targetX, y: props.targetY },
+      props.sourcePosition,
+      props.targetPosition,
+      activeWaypoints,
+    )
+    : undefined;
+  const effectiveRoute = waypointRoute ?? (route && route.length > 1 ? route : undefined);
+  const [path, centerX, centerY] = effectiveRoute
+    ? routedPath(effectiveRoute, data.sliceLabelFraction)
     : getSmoothStepPath({ ...props, borderRadius: 8, offset: 22 });
-  const useTargetLeg = (!route || route.length < 2) && data.sliceLabelFraction !== undefined &&
+  const useTargetLeg = !effectiveRoute && data.sliceLabelFraction !== undefined &&
     Math.abs(props.targetX - centerX) >= 72;
   const labelX = useTargetLeg ? centerX + (props.targetX - centerX) * data.sliceLabelFraction! : centerX;
   const labelY = useTargetLeg ? props.targetY : centerY;
@@ -120,10 +204,12 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const crossing = rdc && (domain?.mode === 'reset' || !status) ? 'rdc' : status;
   const powerMode = domain?.mode === 'power';
   const powerBadges = powerMode ? powerCrossingBadges(wire) : [];
-  const stroke = crossing && !powerMode ? crossingColors[crossing][theme] : domain?.color;
+  const diffKind = data.diffStatus === 'added' || data.diffStatus === 'removed' || data.diffStatus === 'modified'
+    ? data.diffStatus : undefined;
+  const stroke = diffKind ? diffColors[diffKind][theme] : crossing && !powerMode ? crossingColors[crossing][theme] : domain?.color;
   const health = wire.hasError ? 'error' : wire.hasWarning || wire.isStale ? 'warning' : '';
   const matches = domain?.matches ?? (activeSignalFilter ? activeSignalFilter === kind : undefined);
-  const visible = traced ?? matches;
+  const visible = traced ?? matches ?? (data.diffActive ? Boolean(diffKind || selected) : undefined);
   const filterClass = visible === undefined ? '' : visible ? 'filtered-match' : 'dimmed';
   const mappingLabel = wire.invert ? wire.mappingLabel.replace(/^~\s*/, '') : wire.mappingLabel;
   const label = mappingLabel || (!isInterface && wire.isBus ? wire.label : '');
@@ -140,6 +226,77 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const cdcLabel = <><span aria-hidden="true">⚠ </span>
     <span title={syncEditable ? undefined : cdc?.suggestion}>{`CDC · ${fromClock} → ${toClock}`}</span></>;
   const rdcLabel = rdc && `${rdc.classification === 'planned' ? 'RDC ✓' : '⚠ RDC'} · ${rdc.srcResetDomain} → ${rdc.dstResetDomain}`;
+  const showWaypointHandles = Boolean(selected && !data.readOnly && !wire.concatTarget && data.onUpdateWaypoints);
+  const handlePoints = activeWaypoints ?? [{ x: Math.round(centerX), y: Math.round(centerY) }];
+
+  function startWaypointDrag(event: ReactPointerEvent<HTMLButtonElement>, index: number, initial: Point) {
+    event.stopPropagation();
+    event.preventDefault();
+    cleanupDrag.current?.();
+    const startClient = { x: event.clientX, y: event.clientY };
+    const basePoints = activeWaypoints ? [...activeWaypoints] : [initial];
+    let latest = basePoints;
+    const ownerWindow = event.currentTarget.ownerDocument.defaultView ?? window;
+    const projectDelta = (clientX: number, clientY: number): Point => {
+      if (data?.screenToFlow) {
+        const startFlow = data.screenToFlow(startClient);
+        const currentFlow = data.screenToFlow({ x: clientX, y: clientY });
+        return {
+          x: Math.round(initial.x + (currentFlow.x - startFlow.x)),
+          y: Math.round(initial.y + (currentFlow.y - startFlow.y)),
+        };
+      }
+      return {
+        x: Math.round(initial.x + (clientX - startClient.x)),
+        y: Math.round(initial.y + (clientY - startClient.y)),
+      };
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      const nextPoint = projectDelta(moveEvent.clientX, moveEvent.clientY);
+      latest = basePoints.map((pt, idx) => (idx === index ? nextPoint : pt));
+      setDragWaypoints(latest);
+    };
+    const finish = (commit: boolean) => {
+      ownerWindow.removeEventListener('pointermove', onMove);
+      ownerWindow.removeEventListener('pointerup', onUp);
+      ownerWindow.removeEventListener('pointercancel', onCancel);
+      cleanupDrag.current = undefined;
+      setDragWaypoints(undefined);
+      if (commit) data?.onUpdateWaypoints?.(wire, latest);
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      const nextPoint = projectDelta(upEvent.clientX, upEvent.clientY);
+      latest = basePoints.map((pt, idx) => (idx === index ? nextPoint : pt));
+      finish(true);
+    };
+    const onCancel = () => finish(false);
+    ownerWindow.addEventListener('pointermove', onMove);
+    ownerWindow.addEventListener('pointerup', onUp);
+    ownerWindow.addEventListener('pointercancel', onCancel);
+    cleanupDrag.current = () => {
+      ownerWindow.removeEventListener('pointermove', onMove);
+      ownerWindow.removeEventListener('pointerup', onUp);
+      ownerWindow.removeEventListener('pointercancel', onCancel);
+    };
+  }
+
+  function nudgeWaypoint(event: KeyboardEvent<HTMLButtonElement>, index: number, initial: Point) {
+    const step = event.shiftKey ? 32 : 16;
+    const deltas: Record<string, Point> = {
+      ArrowLeft: { x: -step, y: 0 },
+      ArrowRight: { x: step, y: 0 },
+      ArrowUp: { x: 0, y: -step },
+      ArrowDown: { x: 0, y: step },
+    };
+    const delta = deltas[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const basePoints = activeWaypoints ? [...activeWaypoints] : [initial];
+    const next = basePoints.map((pt, idx) => (idx === index ? { x: pt.x + delta.x, y: pt.y + delta.y } : pt));
+    data?.onUpdateWaypoints?.(wire, next);
+  }
+
   function quickInsert(event: MouseEvent<HTMLButtonElement>, crossing: Crossing) {
     event.stopPropagation();
     const rect = event.currentTarget.getBoundingClientRect();
@@ -147,30 +304,32 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   }
   const content = <>{wire.invert && <span className="edge-invert" role="img" aria-label={copy.inverted} title={copy.inverted}>~</span>}
     {label && wire.invert ? ` ${label}` : label}</>;
+  const hasBadges = Boolean(label || wire.invert || isInterface || (!powerMode && (status || rdc)) || slice || powerBadges.length > 0 || diffKind);
   return (
     <>
-      {!powerMode && status === 'unplanned' && <>
+      {!powerMode && !diffKind && status === 'unplanned' && <>
         <path d={path} className={`cdc-halo cdc-outer-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
           stroke={crossingColors.cdcHalo[theme]} />
         <path d={path} className={`cdc-halo cdc-inner-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
           stroke={crossingColors.unplanned[theme]} />
       </>}
-      {!powerMode && rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+      {!powerMode && !diffKind && rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
         stroke={crossingColors.rdc[theme]} />}
       <BaseEdge id={props.id} path={path} interactionWidth={18}
         style={{ strokeDasharray: 'none', stroke, '--signal-color': stroke } as CSSProperties}
         {...signalMarkerProps(kind, markerPrefix, stroke)}
         className={['bus-edge', `signal-${kind}`, wire.concatTarget && 'concat-wire', health, filterClass,
-          domain && 'domain-wire', !powerMode && status && `cdc-crossing cdc-${status}`, !powerMode && rdc && 'rdc-crossing',
-          (active || selected) && 'active'].filter(Boolean).join(' ')} />
-      {(label || wire.invert || isInterface || (!powerMode && (status || rdc)) || slice || powerBadges.length > 0) && <EdgeLabelRenderer>
-        <div className="edge-label-stack" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+          domain && 'domain-wire', diffKind && `diff-wire diff-${diffKind}`, !powerMode && status && `cdc-crossing cdc-${status}`,
+          !powerMode && rdc && 'rdc-crossing', (active || selected) && 'active'].filter(Boolean).join(' ')} />
+      {(hasBadges || showWaypointHandles) && <EdgeLabelRenderer>
+        {hasBadges && <div className="edge-label-stack" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           onContextMenu={(event) => {
             if (!data.onWireContext) return;
             event.preventDefault();
             event.stopPropagation();
             data.onWireContext(wire, { x: event.clientX, y: event.clientY });
           }}>
+          {diffKind && <span className="edge-badge diff-badge" data-diff={diffKind}>{diffLabels[diffKind]}</span>}
           {isInterface && <span className={`edge-badge interface-badge ${colorClass}`}>IF{wire.interfaceType && ` · ${wire.interfaceType}`}</span>}
           {powerBadges.map(([key, power]) => {
             const route = `${power.srcDomain} → ${power.dstDomain}`;
@@ -201,7 +360,20 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
             title={copy.editMapping}
             onClick={(event) => { event.stopPropagation(); onEditMapping(wire, event.clientX, event.clientY); }}>{content}</button> :
             <span className={`edge-badge ${colorClass}`} {...badge}>{content}</span>)}
-        </div>
+        </div>}
+        {showWaypointHandles && handlePoints.map((pt, index) => (
+          <button key={`${wire.id}-wp-${index}`} type="button"
+            className="edge-waypoint-handle nodrag nopan"
+            data-edge-id={wire.id}
+            data-waypoint-index={index}
+            aria-label={copy.dragWaypoint}
+            title={copy.dragWaypoint}
+            style={{ transform: `translate(-50%, -50%) translate(${pt.x}px, ${pt.y}px)` }}
+            onPointerDown={(event) => startWaypointDrag(event, index, pt)}
+            onKeyDown={(event) => nudgeWaypoint(event, index, pt)}
+            onClick={(event) => event.stopPropagation()}
+          >●</button>
+        ))}
       </EdgeLabelRenderer>}
     </>
   );

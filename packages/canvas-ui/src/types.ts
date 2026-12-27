@@ -281,6 +281,94 @@ export interface DftPinMatch {
 }
 export type DftBroadcast = { signalKind: string; topPortName?: string; targets?: string[] };
 
+export type DiffStatus = 'added' | 'removed' | 'modified' | 'unchanged';
+
+export interface GitRefOption {
+  ref: string;
+  label: string;
+}
+
+export interface ArchInstanceDiff {
+  name: string;
+  status: DiffStatus;
+  module?: string;
+  oldModule?: string;
+  newModule?: string;
+  paramChanges?: Record<string, { old?: string | null; new?: string | null } | [string | null, string | null]>;
+  detail?: string;
+}
+
+export interface ArchNetDiff {
+  netName: string;
+  edgeId?: string;
+  status: DiffStatus;
+  source?: string;
+  target?: string;
+  oldTarget?: string;
+  newTarget?: string;
+  oldWidth?: number | null;
+  newWidth?: number | null;
+  detail?: string;
+}
+
+export interface ArchTopPortDiff {
+  name: string;
+  status: DiffStatus;
+  direction?: string;
+  oldDirection?: string;
+  newDirection?: string;
+  oldWidth?: number | null;
+  newWidth?: number | null;
+  detail?: string;
+}
+
+export interface ArchTieOffDiff {
+  endpoint: string;
+  status: DiffStatus;
+  oldValue?: string | null;
+  newValue?: string | null;
+  detail?: string;
+}
+
+export interface ArchCrossingDiff {
+  kind: 'cdc' | 'rdc' | 'power' | string;
+  netName: string;
+  edgeId?: string;
+  status: 'added' | 'removed' | 'resolved' | 'new' | 'modified' | string;
+  sourceDomain?: string;
+  targetDomain?: string;
+  detail?: string;
+}
+
+export interface ArchDiffSummary {
+  addedInstances: number;
+  removedInstances: number;
+  modifiedInstances: number;
+  addedNets: number;
+  removedNets: number;
+  modifiedNets: number;
+  addedTopPorts?: number;
+  removedTopPorts?: number;
+  modifiedTopPorts?: number;
+  tieOffChanges?: number;
+  resolvedCrossings?: number;
+  newCrossings?: number;
+}
+
+export interface ArchitectureDiffReport {
+  baseLabel: string;
+  headLabel: string;
+  instanceDiffs: ArchInstanceDiff[];
+  netDiffs: ArchNetDiff[];
+  topPortDiffs: ArchTopPortDiff[];
+  tieOffDiffs: ArchTieOffDiff[];
+  crossingDiffs: ArchCrossingDiff[];
+  nodeStatuses: Record<string, DiffStatus>;
+  edgeStatuses: Record<string, DiffStatus>;
+  summary: ArchDiffSummary;
+  error?: string;
+}
+
 export interface BreadcrumbEntry {
   instance: string;
   module: string;
@@ -325,6 +413,9 @@ export interface CanvasState {
   concats?: ConcatEdge[];
   fingerprint?: string;
   savedPositions?: Record<string, { x: number; y: number }>;
+  portOrder?: Record<string, string[]>;
+  edgeWaypoints?: Record<string, Array<{ x: number; y: number }>>;
+  gitRefs?: GitRefOption[];
   regions?: CanvasRegion[];
   teamConventions?: TeamConventions;
   syncDiff?: IpSyncDiffPayload;
@@ -461,7 +552,12 @@ type LegacyHostMessage =
   | { type: 'removeInstance'; instanceName: string }
   | { type: 'duplicateInstance'; instanceName: string; newName?: string }
   | { type: 'renameNet'; netId: string; newName: string }
-  | { type: 'saveLayout'; positions: NonNullable<CanvasState['savedPositions']> }
+  | {
+      type: 'saveLayout';
+      positions: NonNullable<CanvasState['savedPositions']>;
+      portOrder?: Record<string, string[]>;
+      edgeWaypoints?: Record<string, Array<{ x: number; y: number }>>;
+    }
   | { type: 'clearLayout' }
   | { type: 'connectBus'; sourceGroup: string; targetGroup: string; replaceExisting?: boolean }
   | { type: 'toggleInvert'; connId: string; invert: boolean }
@@ -508,6 +604,7 @@ export type HostMessage =
   | (EditMessage & Partial<RequestContext>)
   | ({ type: 'traceCrossHierarchy'; payload: { endpointOrNet: string; levelPath: string[]; direction?: TraceDirection } } & Partial<RequestContext>)
   | ({ type: 'bubbleUpToTop'; payload: { instancePath: string[]; portName: string; topPortName?: string } } & Partial<RequestContext>)
+  | ({ type: 'computeArchDiff'; payload: { gitRef: string } } & Partial<RequestContext>)
   | { type: 'cancelOpen'; scanId: string }
   | ({ type: 'requestSyncDiff' } & Partial<RequestContext>)
   | ({ type: 'applySyncDiff'; acceptRenames?: [string, string][] } & Partial<RequestContext>)
@@ -534,6 +631,7 @@ export type CanvasMessage =
   | OperationResult
   | ({ type: 'crossHierarchyTraceResult'; payload: CrossHierarchyTrace } & Partial<RequestContext>)
   | ({ type: 'bubbleUpResult'; payload: BubbleUpResult } & Partial<RequestContext>)
+  | ({ type: 'archDiffResult'; payload: { diff: ArchitectureDiffReport; gitRefs?: GitRefOption[] } } & Partial<RequestContext>)
   | { type: 'cursorChanged'; fileKind: FileKind; line: number }
   | { type: 'widthMismatch'; prompt: WidthMismatchPrompt }
   | { type: 'smartConnectResult'; applied: number; skipped: number; widthMismatches: SmartConnectMismatch[] }

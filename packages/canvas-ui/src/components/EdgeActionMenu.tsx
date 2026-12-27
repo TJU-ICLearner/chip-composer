@@ -22,6 +22,8 @@ interface Props {
   onEditConcat?: () => void;
   onCrossTrace?: () => void;
   onToggleInvert?: (connId: string, invert: boolean) => void;
+  onResetRoute?: () => void;
+  hasWaypoints?: boolean;
   onToggleTrace: () => void;
   onClose: () => void;
 }
@@ -40,7 +42,7 @@ export function EdgeActionMenu(props: Props) {
 }
 
 function EdgeActions({ wire, language, readOnly, x, y, tracing, pending, error, awaitResult, onExpandMember, onRenameNet, onDelete,
-  onEditMapping, onEditSlice, onEditConcat, onCrossTrace, onToggleInvert, onToggleTrace, onClose }: Props) {
+  onEditMapping, onEditSlice, onEditConcat, onCrossTrace, onToggleInvert, onResetRoute, hasWaypoints, onToggleTrace, onClose }: Props) {
   const [draft, setDraft] = useState<string>();
   const [confirm, setConfirm] = useState(false);
   const form = useRef<HTMLFormElement>(null);
@@ -101,6 +103,8 @@ function EdgeActions({ wire, language, readOnly, x, y, tracing, pending, error, 
           <button type="button" disabled={pending} aria-pressed={Boolean(wire.invert)}
             onClick={() => onToggleInvert(connId, !wire.invert)}>{copy.invert}</button>}
         {!readOnly && onEditMapping && <button type="button" onClick={onEditMapping}>{copy.map}</button>}
+        {!readOnly && hasWaypoints && onResetRoute &&
+          <button type="button" disabled={pending} onClick={onResetRoute}>{strings(language).resetRoute}</button>}
         {!readOnly && !confirm && <button type="button" disabled={pending} className="menu-delete"
           onClick={() => wire.isBus && wire.connIds.length > 1 ? setConfirm(true) : onDelete(wire.connIds)}>
           <span aria-hidden="true">⌫ </span>{copy.delete}</button>}

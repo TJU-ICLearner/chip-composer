@@ -213,7 +213,7 @@ it('keeps TopToolbar on one horizontal row in EN and ZH and keeps Tie 值 termin
     expect(container.querySelectorAll('.toolbar-views-trigger')).toHaveLength(1);
     const trigger = screen.getByRole('button', { name: lang === 'zh' ? /IC 视图/ : /Views/ });
     fireEvent.click(trigger);
-    expect(container.querySelectorAll('.toolbar-views .toolbar-more-items button')).toHaveLength(3);
+    expect(container.querySelectorAll('.toolbar-views .toolbar-more-items button')).toHaveLength(4);
   }
   expect(stylesheet).toMatch(/\.canvas-toolbar\s*\{[^}]*flex-wrap:\s*nowrap/);
   expect([...stylesheet.matchAll(/stroke-dasharray:\s*([^;]+);/g)].map((m) => m[1])).toEqual(['none', 'none']);

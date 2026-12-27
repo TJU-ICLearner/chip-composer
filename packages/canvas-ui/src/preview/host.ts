@@ -2,7 +2,7 @@ import { bitWidth, connectionSlice, formatBitRange, intersects, pinBitRange, pin
 import type { AddressMapReport, BitSliceUpdate, BreadcrumbEntry, BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasState,
   ClockResetTreeReport, ConnectMessage, DftBroadcast, DftPinMatch, HostMessage, Issue, Language, PinPort, SmartConnectMismatch, StitchPlan,
   StitchRow, StitchScope, SyncKind, Theme } from '../types';
-import { createPreviewLevel, createPreviewState } from '../standalone/previewState';
+import { createPreviewArchDiff, createPreviewLevel, createPreviewState, previewGitRefs } from '../standalone/previewState';
 import { tracePreviewLevels } from '../standalone/previewTrace';
 import { acceptanceSmartConnectEdges, acceptanceState, emptyRail, endpoints, fixtureEdge, input, leafPort, node, output } from './fixture';
 
@@ -21,6 +21,8 @@ interface PreviewProject {
   connections: CanvasEdge[];
   baseline: CanvasEdge[];
   savedPositions?: CanvasState['savedPositions'];
+  portOrder?: CanvasState['portOrder'];
+  edgeWaypoints?: CanvasState['edgeWaypoints'];
   regions?: CanvasState['regions'];
   concats?: Record<string, string[]>;
   clockResetTrees?: ClockResetTreeReport;
@@ -74,6 +76,9 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
       rtlFile: entry.sourceFile, specPath: entry.specPath, breadcrumb: trail.map((item) => ({ ...item.entry })),
     }, project.concats);
     snapshot.state.savedPositions = structuredClone(project.savedPositions);
+    snapshot.state.portOrder = structuredClone(project.portOrder);
+    snapshot.state.edgeWaypoints = structuredClone(project.edgeWaypoints);
+    snapshot.state.gitRefs = structuredClone(previewGitRefs);
     snapshot.state.regions = structuredClone(project.regions);
     snapshot.state.clockResetTrees = structuredClone(project.clockResetTrees);
     snapshot.state.addressMap = structuredClone(project.addressMap);
@@ -701,11 +706,36 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
           break;
         case 'setConcat': if (editable) setConcat(message.target, message.sources); break;
         case 'saveLayout':
-          if (editable) { project.savedPositions = { ...project.savedPositions, ...message.positions }; publish(); }
+          if (editable) {
+            if (message.positions && Object.keys(message.positions).length) {
+              project.savedPositions = { ...project.savedPositions, ...message.positions };
+            }
+            if (message.portOrder !== undefined) {
+              project.portOrder = { ...project.portOrder, ...message.portOrder };
+            }
+            if (message.edgeWaypoints !== undefined) {
+              project.edgeWaypoints = Object.fromEntries(
+                Object.entries(message.edgeWaypoints).filter(([, pts]) => pts.length > 0),
+              );
+            }
+            publish();
+          }
           break;
         case 'clearLayout':
-          if (editable) { project.savedPositions = undefined; publish(); }
+          if (editable) {
+            project.savedPositions = undefined;
+            project.portOrder = undefined;
+            project.edgeWaypoints = undefined;
+            publish();
+          }
           break;
+        case 'computeArchDiff':
+          send({
+            type: 'archDiffResult',
+            payload: createPreviewArchDiff(message.payload.gitRef),
+            ...(versioned && { ctx: context(), requestId: message.requestId }),
+          });
+          return;
         case 'saveRegions':
           if (editable) { project.regions = structuredClone(message.regions); publish(); }
           break;
@@ -723,7 +753,8 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
           if (history && snapshot) {
             history[message.type === 'undo' ? 'redo' : 'undo'].push(structuredClone(project));
             // Assign optional fields as well when an older snapshot predates their creation.
-            Object.assign(project, { savedPositions: undefined, concats: undefined, regions: undefined, dftPins: undefined }, snapshot);
+            Object.assign(project, { savedPositions: undefined, portOrder: undefined, edgeWaypoints: undefined,
+              concats: undefined, regions: undefined, dftPins: undefined }, snapshot);
             publish();
           }
           break;

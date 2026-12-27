@@ -4,6 +4,8 @@ import { Background, ConnectionMode, getViewportForBounds, MiniMap, ReactFlow, R
 import type { HostBridge } from './bridge';
 import { pinBitRange, pinCanDrive, pinCanReceive, type SliceConnection } from './bitSlices';
 import { AddressMapDrawer } from './components/AddressMapDrawer';
+import { AlignBar, computeAlignedPositions, type AlignAction, type AlignBox } from './components/AlignBar';
+import { ArchDiffDrawer } from './components/ArchDiffDrawer';
 import { BitSliceModal, type BitSlicePrompt } from './components/BitSliceModal';
 import { BreadcrumbBar } from './components/BreadcrumbBar';
 import { BoundaryPortNode, type BoundaryFlowNode } from './components/BoundaryPortNode';
@@ -31,8 +33,8 @@ import { TopToolbar, type SignoffView } from './components/TopToolbar';
 import { WidthMappingPopover } from './components/WidthMappingPopover';
 import { buildDomainView, cdcStatus, unassignedPower } from './domains';
 import { exportCanvasToSvg, svgToPngDataUrl } from './export/exportDiagram';
-import { allGroups, classifyEdges, concatGraph, connectionEndpoints, expandBundles, presentationState,
-  structuredMembers, syncIds, type DisplayEdge } from './graph';
+import { allGroups, applyPortOrder, classifyEdges, concatGraph, connectionEndpoints, expandBundles, presentationState,
+  reorderNodePorts, structuredMembers, syncIds, type DisplayEdge } from './graph';
 import { strings } from './i18n';
 import { layoutCanvas, rerouteMovedNodes, type CanvasLayout } from './layout/elkLayout';
 import { defaultPinFilter, groupKey, hasPinFilter, ipSummaryGeometry, isIndividualGroup, layoutGroups, LOD_ZOOM, nodeGeometry, PIN_PAGE_SIZE,
@@ -40,9 +42,9 @@ import { defaultPinFilter, groupKey, hasPinFilter, ipSummaryGeometry, isIndividu
 import { canvasRegions, projectRegions, regionBounds, regionNodeId } from './layout/regions';
 import { CodePreview } from './preview/CodePreview';
 import { traceFromEdge, traceFromEndpoint } from './trace/traceNet';
-import type { BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasNodeData, CanvasRegion, CanvasState,
+import type { ArchitectureDiffReport, BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasNodeData, CanvasRegion, CanvasState,
   ColorMode, ConnectMessage, CrossHierarchyHop, CrossHierarchyTrace, DiagramFormat,
-  EditMessage, FileKind, HostMessage, InstancePreview, IpSyncDiffPayload, Language, OpenProgress, OperationResult, PinFilterState, PinPort,
+  EditMessage, FileKind, GitRefOption, HostMessage, InstancePreview, IpSyncDiffPayload, Language, OpenProgress, OperationResult, PinFilterState, PinPort,
   RequestContext, SessionMode, SignalKind, SourceLines, StitchPlan, StitchScope, Theme, VerilatorResult, WidthMismatchPrompt } from './types';
 
 const nodeTypes = { ipNode: IpNode, boundaryPort: BoundaryPortNode, concat: ConcatNode, region: RegionNode };
@@ -58,9 +60,9 @@ type SmartConnectResult = Extract<CanvasMessage, { type: 'smartConnectResult' }>
 type PinHit = { nodeId: string; endpoint?: string };
 type SearchHit = PinHit | { edgeId: string } | { pins: PinHit[] };
 type Surface = 'open' | 'edge' | 'instance' | 'concat' | 'mapping' | 'tie' | 'review' | 'context' | 'layout' | 'canvas' | 'regions' |
-  'syncDiff' | 'syncInsert' | 'bitSlice' | 'crossTrace' | 'bubbleUp' | 'dft';
+  'syncDiff' | 'syncInsert' | 'bitSlice' | 'crossTrace' | 'bubbleUp' | 'dft' | 'archDiff';
 type Command = EditMessage | Extract<HostMessage, { type: 'requestSyncDiff' | 'applySyncDiff' | 'saveRegions' |
-  'traceCrossHierarchy' | 'bubbleUpToTop' }> |
+  'traceCrossHierarchy' | 'bubbleUpToTop' | 'computeArchDiff' }> |
   { [K in Extract<HostMessage, RequestContext>['type']]:
   Omit<Extract<HostMessage, { type: K }>, keyof RequestContext> }[Extract<HostMessage, RequestContext>['type']];
 type RequestFeedback = Partial<Record<Surface, { pending?: boolean; error?: string }>>;
@@ -166,6 +168,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const [domainFilter, setDomainFilter] = useState<string | null>(null);
   const [fsmNodeId, setFsmNodeId] = useState<string>();
   const [signoffView, setSignoffView] = useState<SignoffView>();
+  const [portOrder, setPortOrder] = useState<Record<string, string[]>>({});
+  const [edgeWaypoints, setEdgeWaypoints] = useState<Record<string, Point[]>>({});
+  const [archDiff, setArchDiff] = useState<ArchitectureDiffReport>();
+  const [gitRefs, setGitRefs] = useState<GitRefOption[]>([]);
+  const [selectedGitRef, setSelectedGitRef] = useState('HEAD~1');
   const root = useRef<HTMLElement>(null);
   const overlays = useRef<HTMLDivElement>(null);
   const project = useRef('');
@@ -317,6 +324,13 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             setSelectedIps(new Set());
             setCollapsedRegions(new Set());
             savedSnapshot.current = snapshot.savedPositions;
+            setPortOrder(snapshot.portOrder ?? {});
+            setEdgeWaypoints(snapshot.edgeWaypoints ?? {});
+            setArchDiff(undefined);
+            if (snapshot.gitRefs?.length) {
+              setGitRefs(snapshot.gitRefs);
+              setSelectedGitRef(snapshot.gitRefs[0].ref);
+            }
             setLayout(emptyLayout);
             setMoved({});
             setMeasured({});
@@ -327,6 +341,10 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             focusRequest.current = undefined;
             requestedAnchor.current = undefined;
             requestedFit.current = true;
+          } else {
+            if (snapshot.portOrder !== undefined) setPortOrder(snapshot.portOrder);
+            if (snapshot.edgeWaypoints !== undefined) setEdgeWaypoints(snapshot.edgeWaypoints);
+            if (snapshot.gitRefs?.length) setGitRefs(snapshot.gitRefs);
           }
           if (changedProject || readOnlySnapshot.current && revisionChanged) {
             closePopovers();
@@ -357,6 +375,15 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           if (requestId && pendingRequests.current.get(requestId)?.type === 'bubbleUpToTop') pendingRequests.current.delete(requestId);
           setFeedback((previous) => ({ ...previous, bubbleUp: {} }));
           setBubbleResult(message.payload);
+          break;
+        }
+        case 'archDiffResult': {
+          if (message.ctx && !sameScope(currentContext.current, message.ctx)) break;
+          const requestId = message.requestId ?? [...pendingRequests.current].find(([, request]) => request.type === 'computeArchDiff')?.[0];
+          if (requestId && pendingRequests.current.get(requestId)?.type === 'computeArchDiff') pendingRequests.current.delete(requestId);
+          setFeedback((previous) => ({ ...previous, archDiff: {} }));
+          setArchDiff(message.payload.diff);
+          if (message.payload.gitRefs?.length) setGitRefs(message.payload.gitRefs);
           break;
         }
         case 'languageChanged': setLanguage(message.language); break;
@@ -435,8 +462,23 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   useEffect(() => { document.documentElement.lang = language === 'zh' ? 'zh-Hans' : 'en'; }, [language]);
 
   const concats = useMemo(() => state ? concatGraph(state) : { nodes: [], edges: [] }, [state]);
-  const graphNodes = useMemo(() => [...(state?.nodes ?? []).map((node) => pinFilters[node.id]
-    ? { ...node, pinFilter: pinFilters[node.id] } : node), ...concats.nodes], [state, pinFilters, concats.nodes]);
+  const graphNodes = useMemo(() => {
+    const baseNodes = (state?.nodes ?? []).map((node) => {
+      const ordered = node.kind === 'ip' && portOrder[node.id]?.length ? applyPortOrder(node, portOrder[node.id]) : node;
+      return pinFilters[ordered.id] ? { ...ordered, pinFilter: pinFilters[ordered.id] } : ordered;
+    });
+    const existingIds = new Set(baseNodes.map((node) => node.id));
+    const removedNodes: CanvasNode[] = archDiff
+      ? archDiff.instanceDiffs
+          .filter((item) => item.status === 'removed' && !existingIds.has(item.name))
+          .map((item) => ({
+            id: item.name, kind: 'ip', title: item.name, subtitle: item.module ?? item.oldModule ?? 'removed',
+            params: {}, yamlLine: null, verilogLine: null, sourceFile: '', sourceLine: null,
+            hasError: false, hasWarning: false, busGroups: [],
+          }))
+      : [];
+    return [...baseNodes, ...removedNodes, ...concats.nodes];
+  }, [state, pinFilters, portOrder, archDiff, concats.nodes]);
   const displayedEdges = useMemo(() => {
     if (!state) return [];
     return classifyEdges(graphNodes, visibleEdges<DisplayEdge>(graphNodes,
@@ -758,6 +800,75 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     setTraceStart({ endpoint });
   }
 
+  const lookupWaypoints = useCallback((wire: Pick<CanvasEdge, 'id' | 'netName'>) => {
+    const byId = edgeWaypoints[wire.id];
+    if (byId && byId.length > 0) return { key: wire.id, points: byId };
+    if (wire.netName) {
+      const byNet = edgeWaypoints[wire.netName];
+      if (byNet && byNet.length > 0) return { key: wire.netName, points: byNet };
+    }
+    return undefined;
+  }, [edgeWaypoints]);
+
+  const updateEdgeWaypoints = useCallback((wire: CanvasEdge, points: Point[]) => {
+    if (readOnly) return;
+    const existing = lookupWaypoints(wire);
+    const key = existing?.key ?? wire.id;
+    const nextWaypoints: Record<string, Point[]> = { ...edgeWaypoints };
+    if (points.length > 0) {
+      nextWaypoints[key] = points;
+    } else {
+      delete nextWaypoints[wire.id];
+      if (wire.netName) delete nextWaypoints[wire.netName];
+    }
+    setEdgeWaypoints(nextWaypoints);
+    const positions = state?.savedPositions ?? {};
+    sendRequest('layout', { type: 'saveLayout', positions, edgeWaypoints: nextWaypoints }, () => {
+      if (!context) setState((current) => current && { ...current, edgeWaypoints: nextWaypoints });
+    });
+  }, [context, edgeWaypoints, lookupWaypoints, readOnly, sendRequest, state?.savedPositions]);
+
+  const reorderPort = useCallback((nodeId: string, key: string, direction: 'up' | 'down', parentGroupId?: string) => {
+    if (readOnly) return;
+    const card = state?.nodes.find((node) => node.id === nodeId && node.kind === 'ip');
+    if (!card) return;
+    const nextOrder = reorderNodePorts(card, portOrder[nodeId], key, direction, parentGroupId);
+    const nextPortOrder = { ...portOrder, [nodeId]: nextOrder };
+    setPortOrder(nextPortOrder);
+    const pos = nodePosition(nodeId, layout, moved);
+    if (pos) requestedAnchor.current = { id: nodeId, point: pos };
+    const positions = state?.savedPositions ?? {};
+    sendRequest('layout', { type: 'saveLayout', positions, portOrder: nextPortOrder }, () => {
+      if (!context) setState((current) => current && { ...current, portOrder: nextPortOrder });
+    });
+  }, [context, layout, moved, portOrder, readOnly, sendRequest, state?.nodes, state?.savedPositions]);
+
+  const screenToFlow = useCallback((point: Point) => flow.screenToFlowPosition(point, { snapToGrid: false }), [flow]);
+
+  const selectedIpList = useMemo(
+    () => graphNodes.filter((node) => node.kind === 'ip' && selectedIps.has(node.id) && !regionView.hidden.has(node.id)),
+    [graphNodes, regionView.hidden, selectedIps],
+  );
+
+  function alignSelectedIps(action: AlignAction) {
+    if (readOnly || selectedIpList.length < 2) return;
+    const boxes: AlignBox[] = selectedIpList.flatMap((card) => {
+      const pos = nodePosition(card.id, layout, moved);
+      if (!pos) return [];
+      const dim = measured[card.id] ?? (lod ? ipSummaryGeometry(card, open) : nodeGeometry(card, open));
+      return [{ id: card.id, x: pos.x, y: pos.y, width: dim.width, height: dim.height }];
+    });
+    const updated = computeAlignedPositions(boxes, action);
+    if (!Object.keys(updated).length) return;
+    autoFrame.current = false;
+    const { graphNodes: currentNodes, displayedEdges: currentEdges, open: currentOpen } = layoutSources.current;
+    setLayout((current) => rerouteMovedNodes(current, currentNodes, currentEdges, currentOpen, updated));
+    setMoved((previous) => Object.fromEntries(Object.entries(previous).filter(([id]) => !Object.hasOwn(updated, id))));
+    sendRequest('layout', { type: 'saveLayout', positions: updated }, () => {
+      if (!context) setState((current) => current && { ...current, savedPositions: { ...current.savedPositions, ...updated } });
+    });
+  }
+
   const activeIds = useMemo(() => syncIds(state, cursor), [state, cursor]);
   const nodes = graphNodes.flatMap<FlowNode>((card) => {
     const position = nodePosition(card.id, layout, moved);
@@ -785,9 +896,15 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     }];
     if (card.kind === 'ip') {
       const powerKey = card.powerDomain ?? unassignedPower;
+      const diffStatus = archDiff?.nodeStatuses[card.id];
+      const isGhostRemoved = diffStatus === 'removed' && !(state?.nodes ?? []).some((n) => n.id === card.id);
       return [{
-        ...node, selectable: !readOnly, selected: selectedIps.has(card.id), type: 'ipNode', dragHandle: '.ip-header', data: {
-          ...data, card: !card.clockDomains?.length && clockInfo.byNode.get(card.id)?.domains.size
+        ...node, selectable: !readOnly && !isGhostRemoved, selected: selectedIps.has(card.id), type: 'ipNode', dragHandle: '.ip-header', data: {
+          ...data,
+          readOnly: readOnly || isGhostRemoved,
+          diffStatus,
+          onReorderPort: readOnly || isGhostRemoved ? undefined : reorderPort,
+          card: !card.clockDomains?.length && clockInfo.byNode.get(card.id)?.domains.size
             ? { ...card, clockDomains: Array.from(clockInfo.byNode.get(card.id)!.domains) } : card,
           showClockDomains: clockInfo.multiDomain, cdcCount: clockInfo.byNode.get(card.id)?.crossings,
           domainMode: colorMode === 'semantic' ? undefined : colorMode,
@@ -856,11 +973,18 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         mode: colorMode, color: domainView.color(domains.primary),
         matches: domainFilter !== null ? domains.domains.has(domainFilter) : undefined,
       } : undefined;
+      const waypoints = lookupWaypoints(edge)?.points;
+      const diffStatus = archDiff
+        ? (archDiff.edgeStatuses[edge.id] ?? (edge.originId ? archDiff.edgeStatuses[edge.originId] : undefined) ??
+          (edge.netName ? archDiff.edgeStatuses[edge.netName] : undefined))
+        : undefined;
       return {
         id: edge.id, source: edge.sourceNode, sourceHandle: edge.sourceHandle, target: edge.targetNode, targetHandle: edge.targetHandle,
         type: 'bus', selected: selected.has(edge.id), ariaLabel: `${edge.sourceEndpoint} → ${edge.targetEndpoint}`,
         data: {
           wire: edge, activeSignalFilter, domain, markerPrefix, language, theme, readOnly, sliceLabelFraction, onEditMapping: editMapping,
+          waypoints, onUpdateWaypoints: readOnly ? undefined : updateEdgeWaypoints, screenToFlow,
+          diffStatus, diffActive: Boolean(archDiff),
           onInsertSync: showSyncInsert, onEditSlice: canEditSlice(edge) ? editSlice : undefined,
           onWireContext: (wire, anchor) => showEdgeMenu(wire, anchor),
           clockEndpoints: edge.cdcClassification === 'unplanned' && !edge.cdcCrossing ? [
@@ -1069,7 +1193,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       requestedAnchor.current = undefined;
       requestedFit.current = true;
       setMoved({});
-      if (readOnly || !context) setState((current) => current && { ...current, savedPositions: undefined });
+      setPortOrder({});
+      setEdgeWaypoints({});
+      if (readOnly || !context) {
+        setState((current) => current && { ...current, savedPositions: undefined, portOrder: undefined, edgeWaypoints: undefined });
+      }
       setLayoutRequest((value) => value + 1);
     };
     if (readOnly) reset();
@@ -1390,6 +1518,12 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             {trace && <button type="button" className="trace-chip" onClick={() => setTraceStart(undefined)}>
               <span aria-hidden="true">× </span>{copy.clearTrace}
             </button>}
+            {archDiff && <div className="diff-chip" role="status">
+              <span>{copy.diffOverlayActive(archDiff.baseLabel, archDiff.headLabel)}</span>
+              <button type="button" onClick={() => { setArchDiff(undefined); setSignoffView((view) => view === 'archDiff' ? undefined : view); }}>
+                {copy.diffExit}
+              </button>
+            </div>}
             {exportFailed && <p className="sync-pill" role="status">{copy.exportFailed}</p>}
             {(feedback.canvas?.error || feedback.layout?.error) && <p className="sync-pill mapping-error" role="alert">
               {feedback.canvas?.error ?? feedback.layout?.error}
@@ -1417,6 +1551,23 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           {...feedback.dft}
           onClose={() => setSignoffView(undefined)}
           onBroadcast={(payload) => sendRequest('dft', { type: 'broadcastDft', payload }, () => setSignoffView(undefined))} />}
+        {signoffView === 'archDiff' && <ArchDiffDrawer language={language} diff={archDiff} gitRefs={gitRefs}
+          selectedRef={selectedGitRef} {...feedback.archDiff}
+          onSelectRef={setSelectedGitRef}
+          onCompare={(gitRef) => sendRequest('archDiff', { type: 'computeArchDiff', payload: { gitRef } })}
+          onExitDiff={() => { setArchDiff(undefined); setSignoffView(undefined); }}
+          onFocusNode={(nodeId, endpoint) => {
+            const targetId = nodeId || (endpoint ? pinsByEndpoint.get(endpoint)?.node.id : undefined);
+            if (targetId) selectSearchNode(targetId, endpoint);
+          }}
+          onFocusEdge={(edgeId, netName) => {
+            const wire = displayedEdges.find((edge) => (edgeId && (edge.id === edgeId || edge.originId === edgeId)) ||
+              (netName && edge.netName === netName));
+            if (wire) selectSearchEdge(wire.id);
+          }}
+          onClose={() => setSignoffView(undefined)} />}
+        {!readOnly && selectedIpList.length >= 2 && <AlignBar count={selectedIpList.length} language={language}
+          pending={feedback.layout?.pending} raised={hasSmartConnectBanner} onAction={alignSelectedIps} />}
         {syncInsert && !readOnly && <SyncInsertPopover wire={syncInsert.wire} crossing={syncInsert.crossing} language={language}
           x={canvasAnchor(root.current, syncInsert.anchor).screenX} y={canvasAnchor(root.current, syncInsert.anchor).screenY}
           {...feedback.syncInsert} onClose={() => setSyncInsert(undefined)} onInsert={(syncKind, target) =>
@@ -1450,6 +1601,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             menuWire.sourceWidth !== menuWire.targetWidth && !menuWire.isBus
             ? () => editMapping(menuWire, menu.anchor.x, menu.anchor.y) : undefined}
           onToggleInvert={(connId, invert) => sendRequest('edge', { type: 'toggleInvert', connId, invert })}
+          hasWaypoints={Boolean(lookupWaypoints(menuWire))}
+          onResetRoute={() => { updateEdgeWaypoints(menuWire, []); setMenu(undefined); }}
           onToggleTrace={() => {
             setTraceStart(trace?.edgeIds.has(menuWire.id) ? undefined : { edgeId: menuWire.id, endpoint: menuWire.sourceEndpoint });
             setMenu(undefined);

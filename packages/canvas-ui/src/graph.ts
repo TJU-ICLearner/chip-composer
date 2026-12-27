@@ -77,9 +77,84 @@ export function presentationState(state: HostCanvasState): CanvasState {
       } else groups.set(key, group);
     }
     card.busGroups = [...groups.values()].map((group) => ({ ...group, label: interfaceLabel(card, group) }));
-    return card;
+    const order = state.portOrder?.[card.id];
+    return order?.length ? applyPortOrder(card, order) : card;
   });
   return { ...state, nodes };
+}
+
+export function applyPortOrder(node: CanvasNode, order?: string[]): CanvasNode {
+  if (!order?.length || node.kind !== 'ip' || node.busGroups.length === 0) return node;
+  const indexOf = (keys: (string | undefined)[]) => {
+    for (const key of keys) {
+      if (!key) continue;
+      const idx = order.indexOf(key);
+      if (idx >= 0) return idx;
+    }
+    return Number.POSITIVE_INFINITY;
+  };
+  const indexedGroups = node.busGroups.map((group, originalIndex) => {
+    const individual = isIndividualGroup(group);
+    const rank = indexOf([group.id, individual ? group.pins[0]?.portName : group.label, group.label]);
+    let orderedGroup = group;
+    if (!individual && group.pins.length > 1) {
+      const hasPinRank = group.pins.some((pin) => indexOf([pin.endpoint, pin.portName]) !== Number.POSITIVE_INFINITY);
+      if (hasPinRank) {
+        const pins = group.pins
+          .map((pin, pinIdx) => ({ pin, pinIdx, pinRank: indexOf([pin.endpoint, pin.portName]) }))
+          .sort((a, b) => a.pinRank - b.pinRank || a.pinIdx - b.pinIdx)
+          .map(({ pin }) => pin);
+        orderedGroup = { ...group, pins };
+      }
+    }
+    return { group: orderedGroup, originalIndex, rank };
+  });
+  const sorted = indexedGroups
+    .sort((a, b) => a.rank - b.rank || a.originalIndex - b.originalIndex)
+    .map(({ group }) => group);
+  return { ...node, busGroups: sorted };
+}
+
+export function reorderNodePorts(
+  node: CanvasNode,
+  currentOrder: string[] | undefined,
+  key: string,
+  direction: 'up' | 'down',
+  parentGroupId?: string,
+): string[] {
+  const ordered = applyPortOrder(node, currentOrder);
+  const delta = direction === 'up' ? -1 : 1;
+  const groupKeys = ordered.busGroups.map((group) => group.id);
+  const pinOrderByGroup = new Map<string, string[]>();
+  for (const group of ordered.busGroups) {
+    if (!isIndividualGroup(group) && group.pins.length > 1) {
+      pinOrderByGroup.set(group.id, group.pins.map((pin) => pin.endpoint));
+    }
+  }
+  if (parentGroupId) {
+    const pins = pinOrderByGroup.get(parentGroupId);
+    if (pins) {
+      const idx = pins.indexOf(key);
+      const nextIdx = idx + delta;
+      if (idx >= 0 && nextIdx >= 0 && nextIdx < pins.length) {
+        const swapped = [...pins];
+        [swapped[idx], swapped[nextIdx]] = [swapped[nextIdx], swapped[idx]];
+        pinOrderByGroup.set(parentGroupId, swapped);
+      }
+    }
+  } else {
+    const idx = groupKeys.indexOf(key);
+    const nextIdx = idx + delta;
+    if (idx >= 0 && nextIdx >= 0 && nextIdx < groupKeys.length) {
+      [groupKeys[idx], groupKeys[nextIdx]] = [groupKeys[nextIdx], groupKeys[idx]];
+    }
+  }
+  const result = [...groupKeys];
+  for (const groupId of groupKeys) {
+    const pins = pinOrderByGroup.get(groupId);
+    if (pins) result.push(...pins);
+  }
+  return result;
 }
 
 export const allGroups = (nodes: CanvasNode[]) => new Set(nodes.flatMap((node) =>

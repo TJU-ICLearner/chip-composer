@@ -4,7 +4,7 @@ import type { DomainMode } from '../domains';
 import { strings } from '../i18n';
 import { defaultPinFilter, groupKey, hasPinFilter, ipSummaryGeometry, isIndividualGroup, LOD_ZOOM,
   nodeGeometry, pinSide, pinStub, pinWindow, PORT_STUB_LENGTH, PORT_STUB_WIDTH, sockets } from '../layout/geometry';
-import type { BusGroup, CanvasNodeData, PinPort } from '../types';
+import type { BusGroup, CanvasNodeData, DiffStatus, PinPort } from '../types';
 import { NodeSocket, pinRange } from './NodeSocket';
 import { hiddenPinsLabel, PinFilter } from './PinFilter';
 
@@ -14,6 +14,8 @@ export type IpFlowNode = Node<CanvasNodeData & {
   powerColor?: string;
   powerMatch?: boolean;
   cdcCount?: number;
+  diffStatus?: DiffStatus;
+  onReorderPort?: (nodeId: string, key: string, direction: 'up' | 'down', parentGroupId?: string) => void;
   onOpenFsm?: () => void;
   onRevealRtl: (path: string, line: number) => void;
   onPromote: (endpoint: string) => void;
@@ -22,6 +24,31 @@ export type IpFlowNode = Node<CanvasNodeData & {
   onDrillDown?: (instance: string, module: string) => void;
   onEditInstance?: (card: CanvasNodeData['card'], x: number, y: number) => void;
 }, 'ipNode'>;
+
+const diffBadges: Partial<Record<DiffStatus, string>> = { added: 'NEW', removed: 'DEL', modified: 'MOD' };
+
+function DiffPill({ status }: { status?: DiffStatus }) {
+  const label = status && diffBadges[status];
+  if (!label) return null;
+  return <span className="diff-status-pill" data-diff={status}>{label}</span>;
+}
+
+function ReorderControls({
+  label, canUp, canDown, language, onMove,
+}: {
+  label: string; canUp: boolean; canDown: boolean; language: IpFlowNode['data']['language'];
+  onMove: (direction: 'up' | 'down') => void;
+}) {
+  const copy = strings(language);
+  return <span className="port-reorder nodrag nopan">
+    <button type="button" className="port-reorder-btn nodrag nopan" disabled={!canUp}
+      title={copy.movePortUp(label)} aria-label={copy.movePortUp(label)}
+      onClick={(event) => { event.stopPropagation(); onMove('up'); }}>↑</button>
+    <button type="button" className="port-reorder-btn nodrag nopan" disabled={!canDown}
+      title={copy.movePortDown(label)} aria-label={copy.movePortDown(label)}
+      onClick={(event) => { event.stopPropagation(); onMove('down'); }}>↓</button>
+  </span>;
+}
 
 const directions = { INPUT: 'IN', OUTPUT: 'OUT', INOUT: 'INOUT' } as const;
 
@@ -65,7 +92,10 @@ function FsmButton({ data }: { data: IpFlowNode['data'] }) {
   </button>;
 }
 
-type PinProps = { pin: PinPort; group: BusGroup; data: IpFlowNode['data'] };
+type PinProps = {
+  pin: PinPort; group: BusGroup; data: IpFlowNode['data'];
+  reorder?: { canUp: boolean; canDown: boolean; onMove: (direction: 'up' | 'down') => void };
+};
 
 function editTieOff(event: MouseEvent<HTMLButtonElement>, pin: PinPort, data: IpFlowNode['data']) {
   const bounds = event.currentTarget.getBoundingClientRect();
@@ -89,7 +119,7 @@ function PortStub({ pin, group, data }: PinProps) {
   </Stub>;
 }
 
-function PinRow({ pin, group, data }: PinProps) {
+function PinRow({ pin, group, data, reorder }: PinProps) {
   const side = pinSide(data.card, group, pin);
   const stub = pinStub(pin);
   const disconnected = !pin.connected && !stub;
@@ -109,10 +139,12 @@ function PinRow({ pin, group, data }: PinProps) {
         {disconnected && <span className="pin-unconnected" title={copy.unconnected} aria-label={copy.unconnected} />}
       </button>
       <PortStub pin={pin} group={group} data={data} />
-      {!data.readOnly && !pin.connected && <div className="pin-actions">
-        <button type="button" className="pin-action promote-pin nodrag nopan" data-direction={pin.direction}
+      {!data.readOnly && (!pin.connected || reorder) && <div className="pin-actions">
+        {reorder && <ReorderControls label={pin.portName} canUp={reorder.canUp} canDown={reorder.canDown}
+          language={data.language} onMove={reorder.onMove} />}
+        {!pin.connected && <button type="button" className="pin-action promote-pin nodrag nopan" data-direction={pin.direction}
           title={copy.promotePin(pin.portName)} aria-label={copy.promotePin(pin.portName)}
-          onClick={() => data.onPromote(pin.endpoint)}>{copy.promoteTop}</button>
+          onClick={() => data.onPromote(pin.endpoint)}>{copy.promoteTop}</button>}
         {disconnected && pin.direction === 'INPUT' &&
           <button type="button" className="pin-action tie-pin nodrag nopan" onClick={(event) => editTieOff(event, pin, data)}>{copy.tiePin}</button>}
         {disconnected && pin.direction === 'INPUT' && (pin.width ?? 0) > 1 && data.onConcat &&
@@ -151,6 +183,7 @@ const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps
       interfaces: interfaces.size, errors: errors || Number(card.hasError), warnings: warnings || Number(card.hasWarning) };
   }, [card, open]);
   return <article className="ip-card ip-summary" data-lod="summary" data-kind={card.kind} data-selected={selected}
+    data-diff-status={data.diffStatus && data.diffStatus !== 'unchanged' ? data.diffStatus : undefined}
     data-power-colored={Boolean(data.powerColor) || undefined} data-power-match={data.powerMatch}
     style={data.powerColor ? { '--power-domain': data.powerColor } as CSSProperties : undefined}
     data-synced={data.synced.has(id)} data-highlighted={data.highlighted?.has(id)} data-health={health(errors > 0, warnings + cdcCount > 0)}>
@@ -160,12 +193,14 @@ const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps
           <span className="ip-module" title={card.subtitle}>{card.subtitle}</span></span>
       </button>
       <div className="ip-summary-badges">
+        <DiffPill status={data.diffStatus} />
         <DomainPills data={data} summary />
         <span className="ip-interface-pill" title={copy.interfaces}>IF {interfaces}</span>
         {(errors + warnings + cdcCount > 0) && <span className="ip-issue-pill" aria-label={copy.issueCounts(errors, warnings, cdcCount)}
           title={copy.issueCounts(errors, warnings, cdcCount)}>
           {[errors > 0 && `⛔ ${errors}`, warnings > 0 && `⚠ ${warnings}`, cdcCount > 0 && `CDC ${cdcCount}`].filter(Boolean).join(' · ')}
         </span>}
+        <DiffPill status={data.diffStatus} />
         <FsmButton data={data} />
         {card.hasChildren && data.onDrillDown && <button type="button" className="ip-enter summary-enter nodrag nopan"
           title={copy.drillInto(card.subtitle, card.childCount ?? 0)} aria-label={copy.enterIp}
@@ -208,8 +243,10 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
   const visible = (pin: PinPort) => !window || window.visible.has(pin.endpoint);
   const hidden = card.busGroups.filter((group) => isIndividualGroup(group) && !visible(group.pins[0]));
   const updateNodeInternals = useUpdateNodeInternals();
-  const visibleGroups = JSON.stringify([card.busGroups.filter((group) => open.has(groupKey(card, group))).map(({ id }) => id),
-    window && [...window.visible]]);
+  const visibleGroups = JSON.stringify([
+    card.busGroups.map((group) => [group.id, open.has(groupKey(card, group)), group.pins.map((pin) => pin.endpoint)]),
+    window && [...window.visible],
+  ]);
   useLayoutEffect(() => updateNodeInternals(id), [id, card.busGroups, visibleGroups, updateNodeInternals]);
   const isSynced = synced.has(id) || card.busGroups.some((group) =>
     synced.has(group.id) || group.pins.some((pin) => synced.has(pin.endpoint)),
@@ -228,6 +265,7 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
     id={pin.endpoint} side={pinSide(card, group, pin)} label={pin.endpoint} readOnly proxy />;
   return (
     <article className="ip-card" data-kind={card.kind} data-selected={selected} data-synced={isSynced} data-highlighted={data.highlighted?.has(id)}
+      data-diff-status={data.diffStatus && data.diffStatus !== 'unchanged' ? data.diffStatus : undefined}
       data-power-colored={Boolean(data.powerColor) || undefined} data-power-match={data.powerMatch}
       style={data.powerColor ? { '--power-domain': data.powerColor } as CSSProperties : undefined}
       data-health={health(card.hasError, card.hasWarning)}>
@@ -255,6 +293,7 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
             </span>}
           </span>
         </button>
+        <DiffPill status={data.diffStatus} />
         <FsmButton data={data} />
         {card.sourceFile && card.sourceLine && <button type="button" className="rtl-link nodrag"
           title={copy.openRtl} aria-label={copy.openRtl}
@@ -270,14 +309,21 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
       </div>
       {window && <PinFilter language={language} filter={filter} page={window.page} lastPage={window.lastPage}
         count={window.pins.length} onChange={data.onPinFilter ?? setLocalFilter} />}
-      {card.busGroups.map((group) => {
+      {card.busGroups.map((group, groupIndex) => {
+        const canReorderGroups = !data.readOnly && Boolean(data.onReorderPort) && card.busGroups.length > 1;
+        const groupReorder = canReorderGroups ? {
+          canUp: groupIndex > 0,
+          canDown: groupIndex < card.busGroups.length - 1,
+          onMove: (direction: 'up' | 'down') => data.onReorderPort?.(id, group.id, direction),
+        } : undefined;
         if (isIndividualGroup(group)) return visible(group.pins[0])
-          ? <PinRow key={group.id} pin={group.pins[0]} group={group} data={data} /> : null;
+          ? <PinRow key={group.id} pin={group.pins[0]} group={group} data={data} reorder={groupReorder} /> : null;
         const key = groupKey(card, group);
         const expanded = open.has(key);
         const source = group.pins.find((pin) => pin.verilogLine) ?? group.pins.find((pin) => pin.yamlLine) ?? card;
         const kind = group.pins[0]?.signalKind;
         const signalClass = kind && group.pins.every((pin) => pin.signalKind === kind) ? ` signal-${kind}` : '';
+        const visiblePins = group.pins.filter(visible);
         return (
           <div key={group.id} className={`ip-group${signalClass}`} data-protocol={group.protocol.toUpperCase()} data-side={group.side}>
             <div className="group-row" data-expanded={expanded}
@@ -287,6 +333,8 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
                 <span className="protocol-square" aria-hidden="true" />
                 <strong>{group.label}</strong> <span className="group-count">({group.count})</span>
               </button>
+              {groupReorder && <ReorderControls label={group.label} canUp={groupReorder.canUp} canDown={groupReorder.canDown}
+                language={language} onMove={groupReorder.onMove} />}
               <button type="button" className="group-toggle nodrag" aria-expanded={expanded}
                 aria-label={expanded ? copy.collapse(group.label) : copy.expand(group.label)}
                 onClick={() => data.onToggle(key, id)}>{expanded ? '▾' : '▸'}</button>
@@ -294,7 +342,15 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
                 <NodeSocket colors={data.socketColors} key={socket.id} {...socket} label={group.label} readOnly={data.readOnly} onTrace={data.onTracePin} />)}
               {expanded && group.pins.filter((pin) => !visible(pin)).map((pin) => proxy(pin, group))}
             </div>
-            {expanded && group.pins.filter(visible).map((pin) => <PinRow key={pin.endpoint} pin={pin} group={group} data={data} />)}
+            {expanded && visiblePins.map((pin) => {
+              const pinIndex = group.pins.indexOf(pin);
+              const pinReorder = !data.readOnly && data.onReorderPort && group.pins.length > 1 ? {
+                canUp: pinIndex > 0,
+                canDown: pinIndex < group.pins.length - 1,
+                onMove: (direction: 'up' | 'down') => data.onReorderPort?.(id, pin.endpoint, direction, group.id),
+              } : undefined;
+              return <PinRow key={pin.endpoint} pin={pin} group={group} data={data} reorder={pinReorder} />;
+            })}
           </div>
         );
       })}

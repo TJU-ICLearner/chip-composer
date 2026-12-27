@@ -1,5 +1,6 @@
 import { createPreviewHost, type PreviewHost } from './preview/host';
-import type { CanvasMessage, CrossHierarchyHop, CrossHierarchyTrace, HostMessage } from './types';
+import type { ArchCrossingDiff, ArchDiffSummary, ArchInstanceDiff, ArchitectureDiffReport, ArchNetDiff, ArchTieOffDiff,
+  ArchTopPortDiff, CanvasMessage, CrossHierarchyHop, CrossHierarchyTrace, DiffStatus, GitRefOption, HostMessage } from './types';
 
 type Receiver = (message: CanvasMessage) => void;
 type VSCodeApi = { postMessage(message: HostMessage): void };
@@ -7,7 +8,8 @@ type HostWindow = Window & { acquireVsCodeApi?: () => VSCodeApi };
 
 const inboundTypes = new Set<CanvasMessage['type']>(['state', 'cursorChanged', 'widthMismatch', 'smartConnectResult',
   'verilatorResult', 'languageChanged', 'themeChanged', 'requestExportDiagram', 'requestExportReviewPack', 'openSearch',
-  'openProgress', 'stitchPlan', 'instancePreview', 'operationResult', 'syncDiffResult', 'crossHierarchyTraceResult', 'bubbleUpResult']);
+  'openProgress', 'stitchPlan', 'instancePreview', 'operationResult', 'syncDiffResult', 'crossHierarchyTraceResult',
+  'bubbleUpResult', 'archDiffResult']);
 
 type HostTraceHop = {
   level_path: string[]; instance_name?: string | null; port_name: string; net_name?: string;
@@ -27,6 +29,103 @@ function normalizeTrace(payload: CrossHierarchyTrace | HostTrace): CrossHierarch
   const origin = payload.origin && traceHop(payload.origin);
   return { origin, levelPath: origin?.levelPath ?? [], fanin: payload.fanin_hops.map(traceHop),
     fanout: payload.fanout_hops.map(traceHop), truncated: payload.truncated };
+}
+
+function asStatus(value: unknown): DiffStatus {
+  const s = typeof value === 'string' ? value.toLowerCase() : '';
+  if (s === 'added' || s === 'removed' || s === 'modified') return s;
+  return 'unchanged';
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function normalizeArchDiff(raw: any): ArchitectureDiffReport {
+  const instanceDiffs: ArchInstanceDiff[] = (raw.instanceDiffs ?? raw.instance_diffs ?? []).map((item: any) => ({
+    name: item.name ?? item.instance ?? item.instance_name ?? '',
+    status: asStatus(item.status),
+    module: item.module ?? item.newModule ?? item.new_module ?? item.oldModule ?? item.old_module,
+    oldModule: item.oldModule ?? item.old_module,
+    newModule: item.newModule ?? item.new_module,
+    paramChanges: item.paramChanges ?? item.param_changes,
+    detail: item.detail,
+  }));
+  const netDiffs: ArchNetDiff[] = (raw.netDiffs ?? raw.net_diffs ?? []).map((item: any) => ({
+    netName: item.netName ?? item.net_name ?? item.name ?? '',
+    edgeId: item.edgeId ?? item.edge_id,
+    status: asStatus(item.status),
+    source: item.source ?? item.source_endpoint,
+    target: item.target ?? item.target_endpoint,
+    oldTarget: item.oldTarget ?? item.old_target,
+    newTarget: item.newTarget ?? item.new_target,
+    oldWidth: item.oldWidth ?? item.old_width,
+    newWidth: item.newWidth ?? item.new_width,
+    detail: item.detail,
+  }));
+  const topPortDiffs: ArchTopPortDiff[] = (raw.topPortDiffs ?? raw.top_port_diffs ?? []).map((item: any) => ({
+    name: item.name ?? item.port_name ?? '',
+    status: asStatus(item.status),
+    direction: item.direction ?? item.newDirection ?? item.new_direction,
+    oldDirection: item.oldDirection ?? item.old_direction,
+    newDirection: item.newDirection ?? item.new_direction,
+    oldWidth: item.oldWidth ?? item.old_width,
+    newWidth: item.newWidth ?? item.new_width,
+    detail: item.detail,
+  }));
+  const tieOffDiffs: ArchTieOffDiff[] = (raw.tieOffDiffs ?? raw.tie_off_diffs ?? []).map((item: any) => ({
+    endpoint: item.endpoint ?? item.port ?? '',
+    status: asStatus(item.status),
+    oldValue: item.oldValue ?? item.old_value,
+    newValue: item.newValue ?? item.new_value,
+    detail: item.detail,
+  }));
+  const crossingDiffs: ArchCrossingDiff[] = (raw.crossingDiffs ?? raw.crossing_diffs ?? []).map((item: any) => ({
+    kind: item.kind ?? item.crossing_kind ?? 'cdc',
+    netName: item.netName ?? item.net_name ?? '',
+    edgeId: item.edgeId ?? item.edge_id,
+    status: item.status ?? 'modified',
+    sourceDomain: item.sourceDomain ?? item.source_domain,
+    targetDomain: item.targetDomain ?? item.target_domain,
+    detail: item.detail,
+  }));
+  const rawSummary = raw.summary ?? {};
+  const summary: ArchDiffSummary = {
+    addedInstances: rawSummary.addedInstances ?? rawSummary.added_instances ?? instanceDiffs.filter((d) => d.status === 'added').length,
+    removedInstances: rawSummary.removedInstances ?? rawSummary.removed_instances ?? instanceDiffs.filter((d) => d.status === 'removed').length,
+    modifiedInstances: rawSummary.modifiedInstances ?? rawSummary.modified_instances ?? instanceDiffs.filter((d) => d.status === 'modified').length,
+    addedNets: rawSummary.addedNets ?? rawSummary.added_nets ?? netDiffs.filter((d) => d.status === 'added').length,
+    removedNets: rawSummary.removedNets ?? rawSummary.removed_nets ?? netDiffs.filter((d) => d.status === 'removed').length,
+    modifiedNets: rawSummary.modifiedNets ?? rawSummary.modified_nets ?? netDiffs.filter((d) => d.status === 'modified').length,
+    addedTopPorts: rawSummary.addedTopPorts ?? rawSummary.added_top_ports,
+    removedTopPorts: rawSummary.removedTopPorts ?? rawSummary.removed_top_ports,
+    modifiedTopPorts: rawSummary.modifiedTopPorts ?? rawSummary.modified_top_ports,
+    tieOffChanges: rawSummary.tieOffChanges ?? rawSummary.tie_off_changes ?? tieOffDiffs.length,
+    resolvedCrossings: rawSummary.resolvedCrossings ?? rawSummary.resolved_crossings ??
+      crossingDiffs.filter((d) => d.status === 'resolved' || d.status === 'removed').length,
+    newCrossings: rawSummary.newCrossings ?? rawSummary.new_crossings ??
+      crossingDiffs.filter((d) => d.status === 'new' || d.status === 'added').length,
+  };
+  const rawNodeStatuses = raw.nodeStatuses ?? raw.node_statuses ?? {};
+  const nodeStatuses: Record<string, DiffStatus> = Object.fromEntries(
+    Object.entries(rawNodeStatuses).map(([key, value]) => [key, asStatus(value)]),
+  );
+  const rawEdgeStatuses = raw.edgeStatuses ?? raw.edge_statuses ?? {};
+  const edgeStatuses: Record<string, DiffStatus> = Object.fromEntries(
+    Object.entries(rawEdgeStatuses).map(([key, value]) => [key, asStatus(value)]),
+  );
+  return {
+    baseLabel: raw.baseLabel ?? raw.base_label ?? 'HEAD',
+    headLabel: raw.headLabel ?? raw.head_label ?? 'Working Tree',
+    instanceDiffs, netDiffs, topPortDiffs, tieOffDiffs, crossingDiffs,
+    nodeStatuses, edgeStatuses, summary,
+    ...(raw.error ? { error: String(raw.error) } : {}),
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function normalizeGitRefs(raw: any): GitRefOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.map((item) => typeof item === 'string'
+    ? { ref: item, label: item }
+    : { ref: String(item.ref ?? item.name ?? ''), label: String(item.label ?? item.ref ?? item.name ?? '') });
 }
 
 export class HostBridge {
@@ -61,6 +160,10 @@ export class HostBridge {
     } else if (message.type === 'bubbleUpResult' && typeof message.payload?.applied === 'boolean') {
       const { applied, top_port_name, conflicts } = message.payload;
       this.emit({ ...message, payload: { ok: applied, topPortName: top_port_name, error: conflicts?.join(' · ') || undefined } });
+    } else if (message.type === 'archDiffResult' && message.payload) {
+      const diff = normalizeArchDiff(message.payload.diff ?? message.payload);
+      const gitRefs = normalizeGitRefs(message.payload.gitRefs ?? message.payload.git_refs);
+      this.emit({ ...message, payload: { diff, ...(gitRefs ? { gitRefs } : {}) } });
     } else {
       this.emit(message);
     }
