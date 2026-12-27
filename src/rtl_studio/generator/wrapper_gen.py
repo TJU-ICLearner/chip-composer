@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import count
@@ -9,6 +10,10 @@ from pathlib import Path
 
 from rtl_studio import __version__
 from rtl_studio.checker.drc import DrcChecker, DrcReport
+from rtl_studio.core.bit_slice import (
+    SLICE_TRANSFORMS, BitSliceRange, connection_slices, has_pin_slice_binding, range_coverage, slice_in_bounds,
+    slice_mapping_pad, split_slice_ref,
+)
 from rtl_studio.core.bus_templates import NamingConvention, render_header, resolve_naming_convention
 from rtl_studio.core.models import NetType, PortDirection, WidthMapping, make_inst_ref, make_top_ref, parse_endpoint_ref
 from rtl_studio.core.naming import is_valid_identifier, sanitize_identifier
@@ -323,23 +328,35 @@ class _WrapperLayout:
         self.declarations = []
         self.by_driver = {}
         self.by_sink = {}
+        self.incoming = defaultdict(list)
         self.by_inout = {}
         self.top_aliases = []
+        self.slice_assignments = []
+        self.slices = {}
+        self.slice_ties = defaultdict(list)
         self.concat_expressions = {}
         used = set(project.top_ports) | set(project.instances)
         used.update(binding.instance_name for binding in project.interface_bindings.values())
         by_net = {}
+        sliced_drivers = set()
         for conn in project.connections.values():
             by_net.setdefault(conn.net_id, []).append(conn)
+            selections = connection_slices(conn, project.nets.get(conn.net_id))
+            if any(selections):
+                self.slices[conn.conn_id] = selections
+                sliced_drivers.add(conn.source)
             if project.get_endpoint(conn.source) is not None:
                 self.by_sink.setdefault(conn.destination, conn)
+                self.incoming[conn.destination].append(conn)
+        aliases = set()
         for net in sorted(project.nets.values(), key=_net_order):
             connections = by_net.get(net.net_id, [])
             if net.driver and project.is_intentionally_floating(net.driver):
                 continue
             if net.net_type == NetType.NORMAL and not net.sinks and not connections:
                 continue
-            name = self._existing_port(net, connections)
+            primary = self.by_driver.get(net.driver) if net.driver in sliced_drivers else None
+            name = self._existing_port(net, connections) if not primary or net.driver.startswith("TOP:") else ""
             if name:
                 self.net_ranges[net.net_id] = _packed_bounds(project.top_ports[name])
             if not name:
@@ -351,6 +368,9 @@ class _WrapperLayout:
                     self.by_inout.setdefault(ref, name)
             elif net.driver:
                 self.by_driver.setdefault(net.driver, name)
+                if primary and primary != name:
+                    self.slice_assignments.append((name, primary))
+                    aliases.add(primary)
 
         for target, binding in sorted(project.concats.items()):
             if target != binding.target or not project.connection_engine.validate_concat(target, binding.sources).ok:
@@ -368,11 +388,28 @@ class _WrapperLayout:
                 names.append(self.by_driver[ref])
             self.concat_expressions[target] = "{" + ", ".join(names) + "}"
 
-    def _declare_signal(self, suggested_name, width, signed, kind, used):
+        for ref, value in sorted(project.tie_offs.items()):
+            endpoint, selection = split_slice_ref(ref)
+            if selection is None:
+                continue
+            port = project.get_endpoint(endpoint)
+            if (port is None or not port.type_ok or endpoint.startswith("TOP:")
+                    or port.direction != PortDirection.INPUT or not slice_in_bounds(selection, port.width)):
+                continue
+            if validate_literal(value, selection.width, self.language)[0]:
+                signal = self._declare_signal(f"{endpoint}_tie", selection.width, False, "wire", used)
+                self.slice_assignments.append((signal, value))
+                self.slice_ties[endpoint].append((selection, signal))
+
+        self._terminate_unused_slices(by_net, aliases, used)
+
+    def _declare_signal(self, suggested_name, width, signed, kind, used, *, unused=False):
         raw = suggested_name
         if self.signal_prefix and not raw.startswith(self.signal_prefix):
             raw = f"{self.signal_prefix}{raw}"
         base = sanitize_identifier(raw)
+        if unused:
+            base = f"unused_{base}"
         name = base
         for number in count(2):
             if name not in used:
@@ -410,10 +447,78 @@ class _WrapperLayout:
             if (
                 target is not None and target.direction == PortDirection.OUTPUT
                 and conn.width_mapping == WidthMapping.FULL and not conn.invert
+                and conn.conn_id not in self.slices
                 and target.width == driver.width == net.width and target.signed == driver.signed == net.signed
             ):
                 return target.port_name
         return ""
+
+    def _select(self, net_id, selection, source_width):
+        name = self.net_names[net_id]
+        if selection.width == source_width:
+            return name
+        left, right = self.net_ranges.get(net_id, (source_width - 1, 0))
+        direction = 1 if left >= right else -1
+        high = right + direction * selection.msb
+        low = right + direction * selection.lsb
+        return f"{name}[{high}:{low}]" if high != low else f"{name}[{high}]"
+
+    def _terminate_unused_slices(self, by_net, aliases, used):
+        reads = defaultdict(list)
+        selected_signals = {}
+        concat_sources = {
+            self.by_driver[ref] for target in self.concat_expressions for ref in self.project.concats[target].sources
+        }
+        for net_id, connections in by_net.items():
+            name = self.net_names.get(net_id)
+            if not name or name in aliases or name in concat_sources:
+                continue
+            top = self.project.top_ports.get(name)
+            if top is not None and top.direction == PortDirection.OUTPUT:
+                continue
+            for conn in connections:
+                source = self.project.get_endpoint(conn.source)
+                if source is None or not source.type_ok:
+                    continue
+                selection, dst = self.slices.get(conn.conn_id, (None, None))
+                if selection is not None and has_pin_slice_binding(conn):
+                    selected_signals[name] = net_id, source.width
+                source_range = selection or BitSliceRange(source.width - 1, 0)
+                if conn.width_mapping == WidthMapping.TRUNCATE:
+                    target = self.project.get_endpoint(conn.destination)
+                    width = dst.width if dst else target.width if target is not None else None
+                    if width and width < source_range.width:
+                        source_range = BitSliceRange(source_range.lsb + width - 1, source_range.lsb)
+                reads[name].append(source_range)
+        for name, (net_id, width) in selected_signals.items():
+            _, _, gaps = range_coverage(width, reads[name])
+            for gap in gaps:
+                signal = self._declare_signal(name, gap.width, False, "wire", used, unused=True)
+                self.slice_assignments.append((signal, self._select(net_id, gap, width)))
+
+    def _slice_expression(self, conn, source, target, src, dst):
+        if src and not slice_in_bounds(src, source.width) or dst and not slice_in_bounds(dst, target.width):
+            return ""
+        selection = src or BitSliceRange(source.width - 1, 0)
+        width = dst.width if dst else target.width
+        mapping = conn.width_mapping
+        if mapping not in SLICE_TRANSFORMS:
+            return self._select(conn.net_id, selection, source.width) if selection.width == width else ""
+        if mapping in (WidthMapping.TRUNCATE, WidthMapping.EXTEND_SIGN):
+            if mapping == WidthMapping.TRUNCATE:
+                if width >= selection.width:
+                    return ""
+                truncated = BitSliceRange(selection.lsb + width - 1, selection.lsb)
+                return self._select(conn.net_id, truncated, source.width)
+            if width <= selection.width:
+                return ""
+            sign = self._select(conn.net_id, BitSliceRange(selection.msb, selection.msb), source.width)
+            value = self._select(conn.net_id, selection, source.width)
+            return f"{{{{{width - selection.width}{{{sign}}}}}, {value}}}"
+        return render_mapping_expression(
+            self._select(conn.net_id, selection, source.width), mapping, selection.width, width,
+            custom_pad=slice_mapping_pad(conn),
+        )
 
     def _expression(self, conn, target):
         source = self.project.get_endpoint(conn.source)
@@ -421,25 +526,54 @@ class _WrapperLayout:
         if name is None or source is None or not source.type_ok or not target.type_ok:
             return ""
         try:
-            expression = render_mapping_expression(
-                name, conn.width_mapping, source.width, target.width,
-                conn.mapping_msb, conn.mapping_lsb, conn.mapping_custom,
-                source_range=self.net_ranges.get(conn.net_id),
-            )
+            src, dst = self.slices.get(conn.conn_id, (None, None))
+            if dst or (src and conn.width_mapping not in (WidthMapping.PART_SELECT, WidthMapping.BIT_SELECT)):
+                expression = self._slice_expression(conn, source, target, src, dst)
+            else:
+                expression = render_mapping_expression(
+                    name, conn.width_mapping, source.width, target.width,
+                    conn.mapping_msb, conn.mapping_lsb, conn.mapping_custom,
+                    source_range=self.net_ranges.get(conn.net_id),
+                )
         except ValueError:
             return ""
-        return f"~{expression}" if conn.invert else expression
+        return f"~{expression}" if expression and conn.invert else expression
+
+    def _sink_expression(self, ref, port):
+        if not port.type_ok:
+            return ""
+        connections = self.incoming.get(ref, [])
+        fragments = list(self.slice_ties.get(ref, ()))
+        if not fragments and not any(self.slices.get(conn.conn_id, (None, None))[1] for conn in connections):
+            return self._expression(connections[0], port) if connections else ""
+        for conn in connections:
+            selection = self.slices.get(conn.conn_id, (None, None))[1] or BitSliceRange(port.width - 1, 0)
+            if expression := self._expression(conn, port):
+                fragments.append((selection, expression))
+        if not fragments:
+            return ""
+        parts = []
+        next_bit = port.width - 1
+        for selection, value in sorted(fragments, key=lambda fragment: -fragment[0].msb):
+            if selection.msb > next_bit:
+                continue
+            if selection.msb < next_bit:
+                parts.append(f"{next_bit - selection.msb}'b0")
+            parts.append(value)
+            next_bit = selection.lsb - 1
+        if next_bit >= 0:
+            parts.append(f"{next_bit + 1}'b0")
+        return "{" + ", ".join(parts) + "}" if len(parts) > 1 else parts[0]
 
     def assignments(self):
-        lines = []
+        lines = [f"{self.indent}assign {name} = {value};" for name, value in self.slice_assignments]
         for name, port in sorted(self.project.top_ports.items()):
             if port.direction != PortDirection.OUTPUT:
                 continue
             ref = make_top_ref(name)
             expression = self.concat_expressions.get(ref, "")
-            conn = self.by_sink.get(ref)
-            if not expression and conn is not None:
-                expression = self._expression(conn, port)
+            if not expression:
+                expression = self._sink_expression(ref, port)
             if expression and expression != name:
                 lines.append(f"{self.indent}assign {name} = {expression};")
         for name, primary in sorted(self.top_aliases):
@@ -464,14 +598,13 @@ class _WrapperLayout:
                 if ref in interface_ports:
                     expression = interface_ports[ref]
                 elif port.direction == PortDirection.INPUT:
-                    conn = self.by_sink.get(ref)
                     if ref in self.project.tie_offs:
                         value = self.project.tie_offs[ref]
                         expression = value if validate_literal(value, port.width, self.language)[0] else ""
                     else:
                         expression = self.concat_expressions.get(ref, "")
-                    if not expression and conn is not None:
-                        expression = self._expression(conn, port)
+                    if not expression:
+                        expression = self._sink_expression(ref, port)
                 elif port.direction == PortDirection.OUTPUT:
                     expression = self.by_driver.get(ref, "")
                     if not expression and has_intentional_float_waiver(

@@ -894,3 +894,52 @@ it('opens backend FSM data with a reset state, solid transitions and a static li
   expect(document.activeElement).toBe(button);
   expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'navigateBreadcrumb' }));
 });
+
+it('posts v3.1 commands from crossing badges, slice badges, and pin context menus', async () => {
+  const { container, push, postMessage } = connectedCanvas();
+  const preview = createPreviewState();
+  const hierarchy: HierarchyContext = { mode: 'editable', canPromoteEditable: false,
+    breadcrumb: [{ instance: 'chip', module: 'chip' }, { instance: 'u_sub', module: 'sub' }] };
+  const { state } = acceptanceState(preview.connections, false, preview.nodes, hierarchy);
+  push({ type: 'state', state, language: 'zh', bundleBuses: false });
+
+  const cdc = await screen.findByRole('button', { name: 'CDC · clk_core → clk_peri' });
+  expect(cdc.getAttribute('title')).toBe('点击一键插入同步器');
+  fireEvent.click(cdc);
+  fireEvent.click(within(screen.getByRole('dialog', { name: '一键插入同步器' })).getByRole('button', { name: /2-FF 同步器/ }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'insertSynchronizer',
+    payload: { netName: 'pslverr', dstEndpoint: 'u_gpio.apb_fault', syncKind: '2ff_sync' } });
+
+  const badge = screen.getByRole('button', { name: '[7:0]' });
+  fireEvent.click(badge);
+  const slice = screen.getByRole('dialog', { name: 'Bit-Slice 抽位编辑' });
+  fireEvent.change(within(slice).getByRole('textbox', { name: /源位段/ }), { target: { value: '[15:8]' } });
+  fireEvent.click(within(slice).getByRole('button', { name: '应用' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'updateBitSlice',
+    payload: { netName: 'sample_data', srcEndpoint: 'u_sram_ctrl.sample_data', dstEndpoint: 'u_gpio.sample_low', srcSlice: '[15:8]' } });
+
+  const pin = container.querySelector('[data-pin-endpoint="u_sram_ctrl.sample_data"] button.pin-reveal')!;
+  fireEvent.contextMenu(pin);
+  const pinMenu = screen.getByRole('dialog', { name: 'u_sram_ctrl.sample_data' });
+  fireEvent.click(within(pinMenu).getByRole('button', { name: 'Bit-Slice 抽位连接' }));
+  const connect = screen.getByRole('dialog', { name: 'Bit-Slice 抽位连接' });
+  expect(within(connect).getByRole('combobox', { name: '目标引脚' })).toBeTruthy();
+  fireEvent.click(within(connect).getByRole('button', { name: '关闭' }));
+
+  fireEvent.contextMenu(pin);
+  fireEvent.click(screen.getByRole('button', { name: '跨层追踪' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'traceCrossHierarchy',
+    payload: { endpointOrNet: 'u_sram_ctrl.sample_data', levelPath: ['u_sub'], direction: 'both' } });
+  const source = { file: 'rtl' as const, path: 'sram.sv', line: 9 };
+  push({ type: 'crossHierarchyTraceResult', payload: { endpointOrNet: 'u_sram_ctrl.sample_data', levelPath: ['u_sub'],
+    fanin: [], fanout: [{ endpoint: 'u_gpio.sample_low', levelPath: ['u_sub'], clockDomain: 'clk_peri', source }] } });
+  const trace = screen.getByRole('dialog', { name: '跨层信号追踪' });
+  fireEvent.click(within(trace).getByRole('button', { name: /u_gpio.sample_low/ }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'revealSource', ...source });
+  fireEvent.contextMenu(pin);
+  fireEvent.click(screen.getByRole('button', { name: '一路引出到顶层' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'bubbleUpToTop',
+    payload: { instancePath: ['u_sub', 'u_sram_ctrl'], portName: 'sample_data' } });
+  push({ type: 'bubbleUpResult', payload: { ok: true, topPortName: 'sample_data' } });
+  expect(screen.getByText('已引出为顶层端口 sample_data。')).toBeTruthy();
+});

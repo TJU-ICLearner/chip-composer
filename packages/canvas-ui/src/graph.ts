@@ -171,6 +171,8 @@ export function expandBundles(state: CanvasState, edges: CanvasEdge[], open: Ope
         cdcClassification: member.cdcClassification ?? edge.cdcClassification,
         cdcKind: member.cdcKind ?? edge.cdcKind,
         rdcCrossing: member.rdcCrossing ?? edge.rdcCrossing,
+        srcSlice: member.srcSlice,
+        dstSlice: member.dstSlice,
         widthMapping: member.widthMapping ?? edge.widthMapping,
         mappingLabel: member.mappingLabel ?? edge.mappingLabel,
         sourceWidth: member.sourceWidth === undefined ? from.width : member.sourceWidth,

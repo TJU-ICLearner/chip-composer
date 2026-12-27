@@ -5,6 +5,10 @@ from dataclasses import asdict, dataclass, field, replace
 from enum import IntEnum
 
 from rtl_studio.checker.cdc import analyze_domains
+from rtl_studio.core.bit_slice import (
+    SLICE_TRANSFORMS, audit_project_bit_slices, connection_slices, has_pin_slice_binding, slice_in_bounds,
+    slice_mapping_pad, split_slice_ref,
+)
 from rtl_studio.core.connection_engine import type_compatibility
 from rtl_studio.core.models import (
     ConnectionStatus, ConnectionType, InstanceStatus, NetType, PortDirection, PortTypeStatus,
@@ -125,13 +129,17 @@ def _finding(rule, description, endpoint="", net=None, *, instance="", severity=
 class DrcChecker:
     @staticmethod
     def run(project, *, language=None, domains=None) -> DrcReport:
-        audit = _Audit(project, language or project.settings.wrapper_language)
+        coverage = audit_project_bit_slices(project)
+        audit = _Audit(project, language or project.settings.wrapper_language, coverage)
         findings = list(dict.fromkeys(
             audit.endpoints() + audit.nets() + audit.connections() + audit.concats() + audit.tie_offs()
+            + audit.bit_slices()
         ))
         findings.extend(audit.domain_crossings(domains if domains is not None else analyze_domains(project)))
         for index, finding in enumerate(findings):
             if finding.rule_id in {"INVALID_TIE_OFF", "UNKNOWN_PARAMETER", "INTENTIONAL_NC_CONFLICT", "CDC_PLANNED"}:
+                continue
+            if finding.rule_id.startswith("SLICE_") and finding.severity == _ERROR:
                 continue
             waiver = project.find_waiver(finding.rule_id, finding.instance or "*", finding.port or "*")
             if waiver:
@@ -144,21 +152,29 @@ class DrcChecker:
 
 
 class _Audit:
-    def __init__(self, project, language):
+    def __init__(self, project, language, coverage):
         self.project = project
         self.language = language
+        self.coverage = coverage
         self.nc = project.intentional_float_endpoints()
         self.destinations = set(project.concats)
+        self.destinations.update(split_slice_ref(ref)[0] for ref in project.tie_offs if "[" in ref)
         self.concat_sources = {ref for binding in project.concats.values() for ref in binding.sources}
         self.normal_incoming = defaultdict(list)
         self.driver_nets = defaultdict(list)
         self.normal_nets = defaultdict(list)
         self.sink_nets = defaultdict(list)
         self.inout_nets = defaultdict(list)
+        self.slices = {}
+        self.sliced_drivers = set()
         for conn in project.connections.values():
             self.destinations.add(conn.destination)
             if not self._is_inout(conn):
                 self.normal_incoming[conn.destination].append(conn)
+                selections = connection_slices(conn, project.nets.get(conn.net_id))
+                if any(selections):
+                    self.slices[conn.conn_id] = selections
+                    self.sliced_drivers.add(conn.source)
         for net in project.nets.values():
             if net.net_type == NetType.INOUT:
                 for ref in dict.fromkeys(net.inout_members):
@@ -228,15 +244,26 @@ class _Audit:
     def tie_offs(self):
         findings = []
         for ref, literal in self.project.tie_offs.items():
-            port = self.project.get_endpoint(ref)
+            endpoint, selection = split_slice_ref(ref)
+            port = self.project.get_endpoint(endpoint)
             if port is None or ref.startswith("TOP:") or port.direction != PortDirection.INPUT or not port.type_ok:
                 findings.append(_finding("INVALID_TIE_OFF", "Tie-off requires a resolved instance input", ref))
                 continue
-            valid, message = validate_literal(literal, port.width, self.language)
+            if selection and not slice_in_bounds(selection, port.width):
+                continue  # Reported by the slice audit.
+            valid, message = validate_literal(literal, selection.width if selection else port.width, self.language)
             if message:
                 rule = "TIE_OFF_WIDTH" if valid else "INVALID_TIE_OFF"
                 findings.append(_finding(rule, message, ref, severity=_WARNING if valid else _ERROR))
         return findings
+
+    def bit_slices(self):
+        nets = {net.net_name: net for net in self.project.nets.values()}
+        return [
+            _finding(issue.code, issue.message, issue.endpoint, nets.get(issue.net_name),
+                     severity=DrcSeverity[issue.severity])
+            for result in self.coverage.values() for issue in result.issues
+        ]
 
     def nets(self):
         findings = []
@@ -255,10 +282,10 @@ class _Audit:
             if net.driver and not net.sinks and net.driver not in self.concat_sources:
                 findings.append(_finding("FLOATING_OUTPUT", "Output has no sinks", net.driver, net, severity=_WARNING))
         for ref, nets in self.sink_nets.items():
-            if len(nets) > 1:
+            if len(nets) > 1 and ref not in self.coverage:
                 findings.append(_finding("MULTIPLE_DRIVERS", "Sink belongs to multiple normal nets", ref))
         for ref, nets in self.driver_nets.items():
-            if len(nets) > 1:
+            if len(nets) > 1 and ref not in self.sliced_drivers:
                 findings.append(_finding("MULTIPLE_DRIVERS", "Driver owns multiple normal nets", ref))
         for ref, nets in self.inout_nets.items():
             if len(nets) > 1:
@@ -333,6 +360,8 @@ class _Audit:
                 continue
             result = self.project.connection_engine.validate_concat(target, binding.sources)
             if not result.ok:
+                if result.error_code == "MULTIPLE_DRIVERS" and target in self.coverage:
+                    continue
                 findings.append(_finding(result.error_code, result.message, target))
         return findings
 
@@ -343,13 +372,14 @@ class _Audit:
         source = self.project.get_endpoint(src)
         target = self.project.get_endpoint(dst)
         inout = self._is_inout(conn)
+        selections = self.slices.get(conn.conn_id)
 
         def add(rule, message, *, endpoint=dst, severity=_ERROR):
             findings.append(_finding(rule, message, endpoint, net, severity=severity))
 
-        if len(self.normal_incoming[dst]) > 1 and not inout:
+        if len(self.normal_incoming[dst]) > 1 and not inout and dst not in self.coverage:
             add("MULTIPLE_DRIVERS", "Destination has multiple incoming connections")
-        if dst in self.project.tie_offs:
+        if dst in self.project.tie_offs and dst not in self.coverage:
             add("MULTIPLE_DRIVERS", "Destination has both a connection and a tie-off")
         if net is None:
             add("STALE_CONNECTION", f"Connection net {conn.net_id!r} is missing")
@@ -377,18 +407,32 @@ class _Audit:
                 if inout:
                     if source.width != target.width:
                         add("WIDTH_MISMATCH", f"Inout widths differ ({source.width} and {target.width})")
-                else:
+                elif not selections or conn.width_mapping in SLICE_TRANSFORMS:
+                    src_slice, dst_slice = selections or (None, None)
                     valid, message, _ = validate_width_mapping(
-                        conn.width_mapping, source.width, target.width,
-                        conn.mapping_msb, conn.mapping_lsb, conn.mapping_custom,
+                        conn.width_mapping, src_slice.width if src_slice else source.width,
+                        dst_slice.width if dst_slice else target.width,
+                        conn.mapping_msb, conn.mapping_lsb, slice_mapping_pad(conn),
                     )
                     if not valid:
                         add("WIDTH_MISMATCH", message)
-                error, warnings = type_compatibility(source, target, conn.width_mapping)
+                mapping = conn.width_mapping
+                if selections and mapping == WidthMapping.FULL:
+                    mapping = WidthMapping.PART_SELECT
+                error, warnings = type_compatibility(source, target, mapping)
                 if error:
                     add("TYPE_MISMATCH", error)
                 for warning in warnings:
                     add("TYPE_MISMATCH", warning, severity=_WARNING)
         if conn.status == ConnectionStatus.STALE and not findings:
+            # Project refresh validates widths against the original pins.
+            # Slice-aware widths have already been validated by this audit.
+            if selections and has_pin_slice_binding(conn) and source and target:
+                _, raw_width_error, _ = validate_width_mapping(
+                    conn.width_mapping, source.width, target.width,
+                    conn.mapping_msb, conn.mapping_lsb, conn.mapping_custom,
+                )
+                if raw_width_error and conn.status_message == raw_width_error:
+                    return findings
             add("STALE_CONNECTION", conn.status_message or "Connection is stale")
         return findings
