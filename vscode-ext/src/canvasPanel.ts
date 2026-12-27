@@ -1946,6 +1946,27 @@ export class CanvasPanel implements vscode.Disposable {
     });
   }
 
+  private async computeArchDiff(
+    message: Extract<HostMessage, { type: "computeArchDiff" }>,
+    request?: RequestContext,
+  ): Promise<void> {
+    await this.enqueue(async () => {
+      this.assertContext(request?.ctx);
+      const project = this.activeProject ?? this.project;
+      if (!project) throw new Error("Load a Chip Composer project before comparing Git architecture revisions.");
+      const gitRef = message.payload?.gitRef?.trim() || "HEAD";
+      const text = project.mode === "existing" ? await this.readSpec(project) : project.yamlText;
+      const payload = await project.rpc.request("project.computeArchDiff", {
+        filePath: project.uri.fsPath,
+        ...(text !== undefined ? { text } : {}),
+        bundleBuses: this.bundleBuses,
+        gitRef,
+      });
+      this.assertContext(request?.ctx);
+      this.view.post({ type: "archDiffResult", payload, ...request });
+    });
+  }
+
   private async handleMessage(message: HostMessage): Promise<{ applied?: number; issues?: Issue[] } | undefined> {
     if (!message || typeof message.type !== "string") return;
     const state = this.activeState;
@@ -2028,6 +2049,9 @@ export class CanvasPanel implements vscode.Disposable {
         break;
       case "broadcastDft":
         return this.broadcastDft(message, specPath, ctx);
+      case "computeArchDiff":
+        await this.computeArchDiff(message, request);
+        break;
       case "connect": {
         const { type: _type, ctx: _ctx, requestId: _requestId, ...params } = message;
         if (!params.isBus && (this.isInterfaceEndpoint(state, params.source) || this.isInterfaceEndpoint(state, params.target))) {

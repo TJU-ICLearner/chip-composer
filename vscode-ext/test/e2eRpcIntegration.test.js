@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { existsSync } = require("node:fs");
 const { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } = require("node:fs/promises");
@@ -104,6 +105,69 @@ power_domains:
   assert.deepEqual(dft.result.connected_pins, ["u_ctrl_fsm.scan_mode"]);
   assert.deepEqual(dft.result.cleared_tie_offs, ["u_ctrl_fsm.scan_mode"]);
   assert.equal(dft.canvasState.dftPins.find((pin) => pin.endpoint === "u_ctrl_fsm.scan_mode").connected, true);
+  assert.equal((await rpc.request("project.runVerilator", { filePath: spec })).passed, true);
+});
+
+test("v3.3 RPC persists portOrder/edgeWaypoints without touching RTL, computes Git Arch Diff, and lints v33_full_asic_demo", { timeout: 60_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v33-rpc-"));
+  const demo = join(workspace, "v33_full_asic_demo");
+  await cp(join(repo, "examples", "v33_full_asic_demo"), demo, { recursive: true });
+  const spec = join(demo, "asic_chip_top.chip.yaml");
+  const wrapper = join(demo, "asic_chip_top.sv");
+  const wrapperBefore = await readFile(wrapper);
+
+  const runGit = (...args) => execFileSync("git", args, { cwd: demo, stdio: "pipe" });
+  runGit("init", "-b", "main");
+  runGit("config", "user.email", "qa@chip-composer.test");
+  runGit("config", "user.name", "Chip Composer QA");
+  runGit("add", ".");
+  runGit("commit", "-m", "v1 baseline asic_chip_top");
+
+  const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
+  t.after(async () => {
+    rpc.dispose();
+    await rm(workspace, { recursive: true, force: true });
+  });
+
+  const capabilities = await rpc.request("backend.capabilities", {});
+  assert.ok(capabilities.methods.includes("project.computeArchDiff"));
+  assert.ok(capabilities.methods.includes("project.listGitRefs"));
+
+  const loaded = await rpc.request("project.load", { filePath: spec, bundleBuses: false });
+  assert.equal(loaded.state.topModule, "asic_chip_top");
+  assert.ok(loaded.state.gitRefs.some((r) => r.ref === "HEAD"));
+  const alarmEdge = loaded.state.edges.find((e) => e.sourceEndpoint === "u_cpu.raw_alarm");
+  assert.ok(alarmEdge);
+
+  // Layout-only saveLayout persists portOrder + edgeWaypoints without touching asic_chip_top.sv
+  const saved = await rpc.request("project.saveLayout", {
+    filePath: spec,
+    positions: { u_cpu: { x: 160, y: 120 } },
+    portOrder: { u_cpu: ["u_cpu.clk_sys", "u_cpu.rst_sys_n", "u_cpu.irq_lo"] },
+    edgeWaypoints: { [alarmEdge.id]: [{ x: 420, y: 260 }] },
+    bundleBuses: false,
+  });
+  assert.deepEqual(saved.state.portOrder.u_cpu, ["u_cpu.clk_sys", "u_cpu.rst_sys_n", "u_cpu.irq_lo"]);
+  assert.deepEqual(saved.state.edgeWaypoints[alarmEdge.id], [{ x: 420, y: 260 }]);
+  assert.deepEqual(await readFile(wrapper), wrapperBefore);
+
+  // Broadcast DFT and commit v2, then compute Git Arch Diff against HEAD~1
+  const dft = await rpc.request("project.broadcastDft", {
+    filePath: spec,
+    signalKind: "scan_mode",
+    topPortName: "scan_mode",
+    replaceTieOffs: true,
+  });
+  assert.equal(dft.result.applied, true);
+  runGit("add", ".");
+  runGit("commit", "-m", "v2 broadcast DFT");
+
+  const refs = await rpc.request("project.listGitRefs", { filePath: spec });
+  assert.ok(refs.gitRefs.length >= 2);
+  const diffRes = await rpc.request("project.computeArchDiff", { filePath: spec, gitRef: "HEAD~1", bundleBuses: false });
+  assert.equal(diffRes.diff.error, undefined);
+  assert.ok(diffRes.diff.topPortDiffs.some((p) => p.name === "scan_mode" && p.status === "added"));
+  assert.equal(diffRes.diff.tieOffDiffs.length, 2);
   assert.equal((await rpc.request("project.runVerilator", { filePath: spec })).passed, true);
 });
 

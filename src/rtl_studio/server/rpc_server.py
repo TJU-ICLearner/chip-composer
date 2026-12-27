@@ -25,6 +25,7 @@ from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
 from rtl_studio.checker.drc import DrcChecker
 from rtl_studio.checker.power_domain import analyze_power_domains
 from rtl_studio.core.address_map import build_address_map_and_matrix
+from rtl_studio.core.arch_diff import diff_spec_against_git_ref, list_git_refs_for_spec
 from rtl_studio.core.bit_slice import apply_bit_slice_connection, connection_slices, parse_bit_slice
 from rtl_studio.core.bus_connect import apply_bus_connection, plan_bus_connection
 from rtl_studio.core.bus_templates import (
@@ -58,7 +59,8 @@ from rtl_studio.parser.sync_diff import apply_ip_sync_migrations, compute_ip_syn
 
 from .protocol import (
     build_canvas_state, instance_package, resolve_bus_groups,
-    serialize_address_map, serialize_clock_reset_trees, serialize_dft_pins, serialize_power_report,
+    serialize_address_map, serialize_arch_diff, serialize_clock_reset_trees,
+    serialize_dft_pins, serialize_git_refs, serialize_power_report,
 )
 from .smart_session import (
     RpcError as _RpcError, apply_stitch, inspect_targets, open_smart, prepare_save_as, project_inputs,
@@ -67,7 +69,8 @@ from .smart_session import (
 from .yaml_spec import (
     INTENTIONAL_NC_REASON, _StitchProject, _editor_name_available, _existing_package_for, _wrapper_lines,
     connect_bus, dump_stitch_yaml, edit_layout, edit_regions, edit_stitch_yaml, find_sub_spec, import_stitch_ip,
-    import_stitch_sources, is_legacy_text, layout_positions, load_rtl_preview, load_stitch_yaml, normalize_regions,
+    import_stitch_sources, is_legacy_text, layout_edge_waypoints, layout_port_order, layout_positions,
+    load_rtl_preview, load_stitch_yaml, normalize_regions,
     parse_bus_template_dict, parse_naming_dict, promote_top_port, read_project_text, reconcile_wrapper,
     rename_stitch_net, rename_top_port, render_wrapper, require_instance_port, snapshot_spec, wrapper_path,
 )
@@ -734,6 +737,16 @@ def _instance_edit(instance_name, new_name, params, *, preview=False):
                 positions = dict(project.saved_positions)
                 positions[name] = positions.pop(instance_name)
                 project.saved_positions = positions
+            if isinstance(project, _StitchProject) and project.port_order and instance_name in project.port_order:
+                order = dict(project.port_order)
+                old_entries = order.pop(instance_name)
+                order[name] = [
+                    (f"{name}.{entry[len(instance_name) + 1:]}" if entry.startswith(f"{instance_name}.")
+                     else f"{name}::bus:{entry[len(instance_name) + 6:]}" if entry.startswith(f"{instance_name}::bus:")
+                     else entry)
+                    for entry in old_entries
+                ]
+                project.port_order = order
             if isinstance(project, _StitchProject) and project.regions:
                 for region in project.regions:
                     region["nodes"] = [name if node == instance_name else node for node in region["nodes"]]
@@ -771,6 +784,10 @@ def _remove_instance(filePath, instanceName, text=None, bundleBuses=True):
             project.saved_positions = {
                 node: position for node, position in project.saved_positions.items() if node != instanceName
             } or None
+        if isinstance(project, _StitchProject) and project.port_order and instanceName in project.port_order:
+            project.port_order = {
+                node: order for node, order in project.port_order.items() if node != instanceName
+            }
         if isinstance(project, _StitchProject) and project.regions:
             project.regions = [
                 {**region, "nodes": remaining}
@@ -801,8 +818,15 @@ def _rename_net(filePath, netId, newName, text=None, bundleBuses=True):
     return _edit(filePath, text, bundleBuses, lambda project: rename_stitch_net(project, netId, newName))
 
 
-def _save_layout(filePath, positions, text=None, bundleBuses=True):
-    return _patch_layout(filePath, text, bundleBuses, layout_positions(positions))
+def _save_layout(filePath, positions=None, text=None, bundleBuses=True, portOrder=None, edgeWaypoints=None):
+    normalized_positions = layout_positions(positions) if positions is not None else {}
+    normalized_port_order = layout_port_order(portOrder, keep_empty=True) if portOrder is not None else None
+    normalized_waypoints = layout_edge_waypoints(edgeWaypoints) if edgeWaypoints is not None else None
+    return _patch_layout(
+        filePath, text, bundleBuses, normalized_positions,
+        port_order=normalized_port_order,
+        edge_waypoints=normalized_waypoints,
+    )
 
 
 def _clear_layout(filePath, text=None, bundleBuses=True):
@@ -821,7 +845,7 @@ def _shift_yaml_lines(value, end, delta):
             _shift_yaml_lines(child, end, delta)
 
 
-def _patch_layout(file_path, text, bundle_buses, positions, *, clear=False):
+def _patch_layout(file_path, text, bundle_buses, positions, *, port_order=None, edge_waypoints=None, clear=False):
     path = Path(file_path).resolve() if text is None else Path(os.path.abspath(file_path))
     original = read_project_text(path) if text is None else text
     key = path, bundle_buses
@@ -834,7 +858,9 @@ def _patch_layout(file_path, text, bundle_buses, positions, *, clear=False):
             or snapshot_fingerprint(loaded, original, project_inputs(loaded, original)) != payload["fingerprint"]):
         loaded, _ = _loaded(path, original)
         payload = _response(loaded, original, bundle_buses, cache=False)
-    revised, saved, end, delta = edit_layout(original, positions, clear=clear)
+    revised, saved_positions, saved_port_order, saved_waypoints, end, delta = edit_layout(
+        original, positions, port_order=port_order, edge_waypoints=edge_waypoints, clear=clear,
+    )
     payload = deepcopy(payload)
     state = payload["state"]
     if delta and end:
@@ -843,7 +869,22 @@ def _patch_layout(file_path, text, bundle_buses, positions, *, clear=False):
         state["lineIndex"]["yaml"] = {
             str(int(line) + delta if int(line) > end else int(line)): ids for line, ids in line_index.items()
         }
-    state["savedPositions"] = saved
+    state["savedPositions"] = saved_positions
+    state["portOrder"] = saved_port_order
+    state["edgeWaypoints"] = saved_waypoints
+    if isinstance(loaded.project, _StitchProject):
+        loaded.project.saved_positions = saved_positions or None
+        loaded.project.port_order = deepcopy(saved_port_order)
+        loaded.project.edge_waypoints = deepcopy(saved_waypoints)
+    cache_key = _cache_path(path)
+    cached = _BASELINE_CACHE.get(cache_key)
+    if cached is not None and cached[0] == original:
+        baseline = deepcopy(cached[1])
+        if isinstance(baseline.project, _StitchProject):
+            baseline.project.saved_positions = saved_positions or None
+            baseline.project.port_order = deepcopy(saved_port_order)
+            baseline.project.edge_waypoints = deepcopy(saved_waypoints)
+        _BASELINE_CACHE[cache_key] = (revised, baseline)
     payload.update(yamlText=revised, fingerprint=snapshot_fingerprint(loaded, revised, payload["inputPaths"]))
     _remember_snapshot(key, loaded, payload)
     return payload
@@ -1685,6 +1726,88 @@ def _export_review_pack(
     }
 
 
+def _list_git_refs(filePath, limit=12):
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        raise ValueError("limit must be a non-negative integer")
+    try:
+        raw_refs = list_git_refs_for_spec(filePath, limit=limit) if filePath else []
+    except (OSError, ValueError):
+        raw_refs = []
+    return {"gitRefs": serialize_git_refs(raw_refs)}
+
+
+def _empty_arch_diff_error(base_label: str, error_message: str) -> dict:
+    return {
+        "baseLabel": base_label,
+        "headLabel": "working",
+        "instanceDiffs": [],
+        "netDiffs": [],
+        "topPortDiffs": [],
+        "tieOffDiffs": [],
+        "crossingDiffs": [],
+        "interfaceDiffs": [],
+        "floatingDiffs": [],
+        "nodeStatuses": {},
+        "edgeStatuses": {},
+        "summary": {
+            "addedInstances": 0,
+            "removedInstances": 0,
+            "modifiedInstances": 0,
+            "addedNets": 0,
+            "removedNets": 0,
+            "modifiedNets": 0,
+            "addedTopPorts": 0,
+            "removedTopPorts": 0,
+            "modifiedTopPorts": 0,
+            "tieOffChanges": 0,
+            "resolvedCrossings": 0,
+            "newCrossings": 0,
+            "introducedCrossings": 0,
+            "totalChanges": 0,
+        },
+        "error": error_message,
+    }
+
+
+def _compute_arch_diff(filePath=None, gitRef="HEAD", text=None, bundleBuses=True, limit=12):
+    effective_ref = (gitRef.strip() if isinstance(gitRef, str) else "") or "HEAD"
+    if not filePath or not isinstance(filePath, str):
+        return {
+            "diff": _empty_arch_diff_error(
+                effective_ref,
+                "Save this draft to a Git-tracked .chip.yaml / .soc.yaml file before running Git Architecture Diff.",
+            ),
+            "gitRefs": [],
+        }
+    spec = Path(filePath)
+    git_refs = _list_git_refs(filePath, limit=limit)["gitRefs"] if spec.is_file() else []
+    if not spec.is_file():
+        return {
+            "diff": _empty_arch_diff_error(
+                effective_ref,
+                "Save this draft to disk inside a Git repository before running Git Architecture Diff.",
+            ),
+            "gitRefs": [],
+        }
+    try:
+        report = diff_spec_against_git_ref(spec, git_ref=effective_ref, text_override=text)
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        return {
+            "diff": _empty_arch_diff_error(effective_ref, str(exc)),
+            "gitRefs": git_refs,
+        }
+    edges = None
+    try:
+        loaded, _ = _loaded(spec, text)
+        edges = _state(loaded, bundleBuses)["edges"]
+    except (ValueError, OSError):
+        edges = None
+    return {
+        "diff": serialize_arch_diff(report, edges=edges),
+        "gitRefs": git_refs,
+    }
+
+
 _METHODS = {
     "ping": _ping,
     "backend.capabilities": _capabilities,
@@ -1741,6 +1864,8 @@ _METHODS = {
     "project.importIpxact": _import_ipxact,
     "project.exportIpxact": _export_ipxact,
     "project.exportReviewPack": _export_review_pack,
+    "project.computeArchDiff": _compute_arch_diff,
+    "project.listGitRefs": _list_git_refs,
 }
 
 

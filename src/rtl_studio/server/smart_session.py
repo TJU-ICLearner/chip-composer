@@ -699,6 +699,7 @@ def open_smart(scan_id, fingerprint, intent, candidate_ids, draft_path, bundle_b
     project = _make_composition(designs, path)
     text = dump_stitch_yaml(project)
     loaded = load_stitch_yaml(path, text_override=text)
+    loaded.is_virtual_draft = True
     loaded.issues.extend(scan.result["issues"])
     return loaded, text, "draft", None
 
@@ -718,6 +719,7 @@ def _open_wrapper(design, path, scan_issues):
     suffix = ".v" if project.settings.wrapper_language == "verilog" else ".sv"
     project.output = f"{candidate['top']}.generated{suffix}"
     loaded.yaml_path = path
+    loaded.is_virtual_draft = True
     loaded.issues = [*scan_issues, *reverse_issues(report, original)]
     loaded.lossless = project.lossless = getattr(
         report, "lossless", not (report.warnings or report.unmapped_expressions),
@@ -756,6 +758,7 @@ def _design_signature(project):
           conn.mapping_custom, conn.invert, project.nets[conn.net_id].net_name)
          for conn in project.connections.values()},
         project.tie_offs, project.concats, project.waivers, getattr(project, "saved_positions", None),
+        getattr(project, "port_order", None) or {}, getattr(project, "edge_waypoints", None) or {},
     )
 
 

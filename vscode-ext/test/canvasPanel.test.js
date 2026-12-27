@@ -1386,3 +1386,111 @@ test("v2.4 CanvasPanel handles exportReviewPack IPC, IP-XACT import/export, and 
   assert.equal(saveConvCall[1].busTemplates[0].name, "CUSTOM_CMD");
   assert.ok(saveConvCall[1].naming.header_template.includes("{company}"));
 });
+
+test("v3.3 CanvasPanel forwards portOrder/edgeWaypoints in layout-only saveLayout and handles computeArchDiff IPC", async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-v33-panel-")));
+  const yamlPath = join(directory, "asic_chip_top.chip.yaml");
+  const wrapperPath = join(directory, "asic_chip_top.sv");
+  const baseYaml = "top: asic_chip_top\nlanguage: sv\n";
+  const layoutYaml = `${baseYaml}layout:\n  u_cpu: { x: 120, y: 80 }\n  port_order:\n    u_cpu: [u_cpu.clk_sys, u_cpu.irq_lo]\n  edge_waypoints:\n    edge_alarm: [{ x: 300, y: 180 }]\n`;
+  const wrapperContent = "module asic_chip_top; endmodule\n";
+  await writeFile(yamlPath, baseYaml);
+  await writeFile(wrapperPath, wrapperContent);
+  t.after(() => rm(directory, { recursive: true, force: true }));
+
+  const calls = [];
+  const posted = [];
+  mockWorkbench();
+
+  const makeState = (yamlText, overrides = {}) => ({
+    yamlText,
+    fingerprint: `fp-${yamlText.length}`,
+    inputPaths: [yamlPath],
+    issues: [],
+    lossless: true,
+    state: {
+      protocolVersion: 2,
+      topModule: "asic_chip_top",
+      language: "sv",
+      yamlPath,
+      wrapperPath,
+      wrapperCode: wrapperContent,
+      stats: { ips: 1, modules: 1, connections: 1, topPorts: 1, drcErrors: 0, drcWarnings: 0 },
+      ipTree: [],
+      nodes: [],
+      edges: [],
+      drcFindings: [],
+      lineIndex: { yaml: {}, verilog: {} },
+      ...overrides,
+    },
+  });
+
+  const archDiffPayload = {
+    diff: {
+      baseLabel: "HEAD~1",
+      headLabel: "working",
+      instanceDiffs: [{ name: "u_sync_alarm", status: "added", module: "cdc_2ff_sync" }],
+      netDiffs: [{ netName: "raw_alarm", status: "modified", detail: "Synchronizer inserted" }],
+      topPortDiffs: [],
+      tieOffDiffs: [],
+      crossingDiffs: [{ kind: "cdc", netName: "raw_alarm", status: "resolved" }],
+      nodeStatuses: { u_sync_alarm: "added" },
+      edgeStatuses: { raw_alarm: "modified" },
+      summary: { addedInstances: 1, removedInstances: 0, modifiedInstances: 0, addedNets: 0, removedNets: 0, modifiedNets: 1, resolvedCrossings: 1, newCrossings: 0 },
+    },
+    gitRefs: [{ ref: "HEAD", label: "HEAD (abc1234)" }, { ref: "HEAD~1", label: "HEAD~1 (def5678)" }],
+  };
+
+  const panel = new CanvasPanel(vscode.Uri.file(directory), { setLanguage() {}, setProject() {} },
+    { clear() {}, update() {} }, { appendLine() {} }, () => {});
+  t.after(() => panel.dispose());
+  panel.view.open = async () => {};
+  panel.view.post = (message) => { posted.push(message); };
+  panel.view.setTitle = () => {};
+  panel.client = () => ({
+    async request(method, params) {
+      calls.push([method, params]);
+      if (method === "project.saveLayout") {
+        return makeState(layoutYaml, {
+          savedPositions: params.positions,
+          portOrder: params.portOrder,
+          edgeWaypoints: params.edgeWaypoints,
+        });
+      }
+      if (method === "project.computeArchDiff") {
+        return archDiffPayload;
+      }
+      return makeState(params.text ?? baseYaml, { gitRefs: archDiffPayload.gitRefs });
+    },
+  });
+
+  await panel.open(vscode.Uri.file(yamlPath));
+  panel.receive({ type: "ready", api: 1 });
+  const ctx = panel.context;
+
+  // 1. saveLayout forwards portOrder & edgeWaypoints without touching RTL wrapper
+  const positions = { u_cpu: { x: 120, y: 80 } };
+  const portOrder = { u_cpu: ["u_cpu.clk_sys", "u_cpu.irq_lo"] };
+  const edgeWaypoints = { edge_alarm: [{ x: 300, y: 180 }] };
+  panel.receive({ type: "saveLayout", positions, portOrder, edgeWaypoints, ctx, requestId: "req-layout" });
+  await wait(30);
+  const saveCall = calls.find(([m]) => m === "project.saveLayout");
+  assert.ok(saveCall);
+  assert.deepEqual(saveCall[1].positions, positions);
+  assert.deepEqual(saveCall[1].portOrder, portOrder);
+  assert.deepEqual(saveCall[1].edgeWaypoints, edgeWaypoints);
+  assert.equal(await readFile(wrapperPath, "utf8"), wrapperContent);
+  assert.equal(await readFile(yamlPath, "utf8"), layoutYaml);
+
+  // 2. computeArchDiff posts archDiffResult back to Webview with matching ctx/requestId
+  const nextCtx = panel.context;
+  panel.receive({ type: "computeArchDiff", payload: { gitRef: "HEAD~1" }, ctx: nextCtx, requestId: "req-diff" });
+  await wait(30);
+  const diffCall = calls.find(([m]) => m === "project.computeArchDiff");
+  assert.ok(diffCall);
+  assert.equal(diffCall[1].gitRef, "HEAD~1");
+  const diffMsg = posted.find((m) => m.type === "archDiffResult");
+  assert.ok(diffMsg);
+  assert.equal(diffMsg.requestId, "req-diff");
+  assert.deepEqual(diffMsg.payload, archDiffPayload);
+});

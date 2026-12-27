@@ -25,6 +25,9 @@ REFERENCES = (
     ("v30_chip_composer_demo/chip_core_top.chip.yaml", (
         ("CDC_CROSSING", "u_uart.ext_err_in"), ("RDC_CROSSING", "u_uart.ext_err_in"),
     ), ("-Wall",)),
+    ("v33_full_asic_demo/asic_chip_top.chip.yaml", (
+        ("CDC_CROSSING", "u_uart.ext_alarm_in"), ("RDC_CROSSING", "u_uart.ext_alarm_in"),
+    ), ("-Wall",)),
 )
 STRICT_WARNINGS = ("-Werror-MODDUP", "-Werror-WIDTH", "-Werror-MULTIDRIVEN")
 SIMULATION_PASS = "Verified all transform outputs against 3 bit-exact vectors"

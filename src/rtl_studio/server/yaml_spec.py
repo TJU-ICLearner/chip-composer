@@ -59,6 +59,7 @@ class LoadedSpec:
     rtl_path: Path | None = None
     issues: list[dict] = field(default_factory=list)
     lossless: bool = True
+    is_virtual_draft: bool = False
 
 
 _WRAPPER_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
@@ -99,6 +100,8 @@ class _StitchProject(_EditorProject):
         self.document_includes: list[str] = []
         self.document_defines: list[str] = []
         self.saved_positions: dict[str, dict[str, float]] | None = None
+        self.port_order: dict[str, list[str]] = {}
+        self.edge_waypoints: dict[str, list[dict[str, float]]] = {}
         self.regions: list[dict] = []
 
 
@@ -145,6 +148,69 @@ def layout_positions(positions, *, from_yaml=False):
             coordinates[axis] = number
         result[node] = coordinates
     return result
+
+
+_LAYOUT_META_KEYS = frozenset({"port_order", "edge_waypoints"})
+
+
+def layout_port_order(port_order, *, keep_empty=False):
+    if not isinstance(port_order, dict):
+        raise ValueError("Layout port_order must be a mapping")
+    result = {}
+    for node, entries in port_order.items():
+        if not isinstance(node, str) or not node.strip():
+            raise ValueError("Layout port_order keys must be nonempty node IDs")
+        if not isinstance(entries, list) or any(not isinstance(item, str) or not item.strip() for item in entries):
+            raise ValueError(f"Layout port_order for {node!r} must be a list of nonempty strings")
+        cleaned = list(dict.fromkeys(entries))
+        if cleaned or keep_empty:
+            result[node] = cleaned
+    return result
+
+
+def layout_edge_waypoints(edge_waypoints, *, from_yaml=False):
+    if not isinstance(edge_waypoints, dict):
+        raise ValueError("Layout edge_waypoints must be a mapping")
+    result = {}
+    allowed_types = (int, float, str) if from_yaml else (int, float)
+    for edge_id, points in edge_waypoints.items():
+        if not isinstance(edge_id, str) or not edge_id.strip():
+            raise ValueError("Layout edge_waypoints keys must be nonempty edge IDs")
+        if not isinstance(points, list):
+            raise ValueError(f"Layout edge_waypoints for {edge_id!r} must be a list of {{x, y}} points")
+        normalized = []
+        for idx, point in enumerate(points):
+            if not isinstance(point, dict) or point.keys() != {"x", "y"}:
+                raise ValueError(f"Waypoint {idx} for {edge_id!r} must contain x and y")
+            coords = {}
+            for axis, value in point.items():
+                try:
+                    number = float(value) if type(value) in allowed_types else math.nan
+                except (ValueError, OverflowError):
+                    number = math.nan
+                if not math.isfinite(number):
+                    raise ValueError(f"Waypoint coordinate {edge_id}[{idx}].{axis} must be a finite number")
+                coords[axis] = number
+            normalized.append(coords)
+        if normalized:
+            result[edge_id] = normalized
+    return result
+
+
+def parse_layout_section(raw_layout, *, from_yaml=False):
+    if not isinstance(raw_layout, dict):
+        raise ValueError("Layout section must be a mapping")
+    raw_positions = {k: v for k, v in raw_layout.items() if k not in _LAYOUT_META_KEYS}
+    positions = layout_positions(raw_positions, from_yaml=from_yaml)
+    raw_port_order = raw_layout.get("port_order")
+    port_order = layout_port_order(raw_port_order) if raw_port_order not in (None, "") else {}
+    raw_waypoints = raw_layout.get("edge_waypoints")
+    edge_waypoints = (
+        layout_edge_waypoints(raw_waypoints, from_yaml=from_yaml)
+        if raw_waypoints not in (None, "")
+        else {}
+    )
+    return positions, port_order, edge_waypoints
 
 
 @dataclass
@@ -1011,9 +1077,12 @@ def _load_yaml(text, path):
         project.original_rtl = _resolve(path.parent, original_rtl)
     project.input_manifests = [_resolve(path.parent, item) for item in string_list("input_manifests")]
     if "layout" in doc.root:
-        project.saved_positions = layout_positions(
+        positions, port_order, edge_waypoints = parse_layout_section(
             {key: node.plain() for key, node in doc.map("layout").items()}, from_yaml=True,
         )
+        project.saved_positions = positions
+        project.port_order = port_order
+        project.edge_waypoints = edge_waypoints
     if "regions" in doc.root:
         project.regions = normalize_regions([_mapping(node) for node in doc.sequence("regions")])
     if "primitive_filter" in doc.root:
@@ -1678,7 +1747,7 @@ def _sections(project, base):
                 for waiver in project.waivers.values()
             },
         },
-        "layout": getattr(project, "saved_positions", None),
+        "layout": _layout_section(project),
         "primitive_filter": project.primitive_filter.to_dict() if project.primitive_filter is not None else None,
         "regions": {
             region["id"]: {"id": region["id"], "label": region["label"], "nodes": list(region["nodes"])}
@@ -1761,9 +1830,23 @@ def _render_entries(section, entries):
                 else:
                     yield f"    {key}: {_scalar(value)}"
     elif section == "layout":
-        for name, position in entries.items():
-            x, y = (_scalar(position[axis]) for axis in ("x", "y"))
-            yield f"  {_scalar(name)}: {{ x: {x}, y: {y} }}"
+        for name, value in entries.items():
+            if name == "port_order":
+                if value:
+                    yield "  port_order:"
+                    for node_id, order in value.items():
+                        yield f"    {_scalar(node_id)}: {_scalar(list(order))}"
+            elif name == "edge_waypoints":
+                if value:
+                    yield "  edge_waypoints:"
+                    for edge_id, points in value.items():
+                        pts = ", ".join(
+                            f"{{ x: {_scalar(pt['x'])}, y: {_scalar(pt['y'])} }}" for pt in points
+                        )
+                        yield f"    {_scalar(edge_id)}: [{pts}]"
+            else:
+                x, y = (_scalar(value[axis]) for axis in ("x", "y"))
+                yield f"  {_scalar(name)}: {{ x: {x}, y: {y} }}"
     elif section in ("naming", "primitive_filter"):
         for key, value in entries.items():
             yield f"  {_scalar(key)}: {_scalar(value)}"
@@ -1913,17 +1996,61 @@ def _preserve_comments(old, new):
     return new
 
 
-def edit_layout(text, positions, *, clear=False):
+def _layout_section(project):
+    positions = getattr(project, "saved_positions", None)
+    port_order = getattr(project, "port_order", None) or {}
+    edge_waypoints = getattr(project, "edge_waypoints", None) or {}
+    if positions is None and not port_order and not edge_waypoints:
+        return None
+    section = dict(positions or {})
+    if port_order:
+        section["port_order"] = {k: list(v) for k, v in port_order.items() if v}
+    if edge_waypoints:
+        section["edge_waypoints"] = {k: [dict(pt) for pt in pts] for k, pts in edge_waypoints.items() if pts}
+    return section
+
+
+def edit_layout(text, positions=None, *, port_order=None, edge_waypoints=None, clear=False):
     """Return a YAML layout patch and the source-line range it replaces."""
     doc = _Document(text)
     header = doc.root.get("layout")
-    current = layout_positions({key: node.plain() for key, node in doc.map("layout").items()}, from_yaml=True)
-    updated = {} if clear else {**current, **positions}
-    if (clear and header is None) or (not clear and updated == current):
-        return text, updated, len(doc.rows), 0
+    raw_current = {key: node.plain() for key, node in doc.map("layout").items()} if header else {}
+    cur_positions, cur_port_order, cur_waypoints = parse_layout_section(raw_current, from_yaml=True)
+    if clear:
+        upd_positions, upd_port_order, upd_waypoints = {}, {}, {}
+    else:
+        upd_positions = {**cur_positions, **(positions or {})}
+        if port_order is None:
+            upd_port_order = cur_port_order
+        else:
+            upd_port_order = dict(cur_port_order)
+            for node, order in port_order.items():
+                if order:
+                    upd_port_order[node] = list(order)
+                else:
+                    upd_port_order.pop(node, None)
+        if edge_waypoints is None:
+            upd_waypoints = cur_waypoints
+        else:
+            upd_waypoints = {edge_id: [dict(pt) for pt in pts] for edge_id, pts in edge_waypoints.items() if pts}
+
+    updated_section = dict(upd_positions)
+    if upd_port_order:
+        updated_section["port_order"] = upd_port_order
+    if upd_waypoints:
+        updated_section["edge_waypoints"] = upd_waypoints
+
+    current_section = dict(cur_positions)
+    if cur_port_order:
+        current_section["port_order"] = cur_port_order
+    if cur_waypoints:
+        current_section["edge_waypoints"] = cur_waypoints
+
+    if (clear and header is None) or (not clear and updated_section == current_section):
+        return text, upd_positions, upd_port_order, upd_waypoints, len(doc.rows), 0
     newline = "\r\n" if "\r\n" in text else "\n"
     start, end = (header.line - 1, header.end) if header else (len(doc.rows), len(doc.rows))
-    rows = _render_section("layout", updated) if updated else []
+    rows = _render_section("layout", updated_section) if updated_section else []
     if header:
         rows = _preserve_comments(doc.rows[start:end], rows)
     elif start:
@@ -1931,7 +2058,7 @@ def edit_layout(text, positions, *, clear=False):
     if rows and start and not doc.rows[start - 1].endswith(("\n", "\r")):
         doc.rows[start - 1] += newline
     doc.rows[start:end] = [line + newline for line in rows]
-    return "".join(doc.rows), updated, end, len(rows) - (end - start)
+    return "".join(doc.rows), upd_positions, upd_port_order, upd_waypoints, end, len(rows) - (end - start)
 
 
 def edit_regions(text, regions):

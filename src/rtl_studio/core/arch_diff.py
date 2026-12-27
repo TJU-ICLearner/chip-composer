@@ -834,7 +834,12 @@ def list_git_refs_for_spec(spec_path: str | Path, limit: int = 12) -> list[dict[
     return results
 
 
-def diff_spec_against_git_ref(spec_path: str | Path, git_ref: str = "HEAD") -> ArchitectureDiffReport:
+def diff_spec_against_git_ref(
+    spec_path: str | Path,
+    git_ref: str = "HEAD",
+    *,
+    text_override: str | None = None,
+) -> ArchitectureDiffReport:
     """Compare a working-tree spec file against its revision at git_ref without leaving temp files."""
     ref = _validate_git_ref(git_ref)
     spec = Path(spec_path).resolve()
@@ -862,7 +867,7 @@ def diff_spec_against_git_ref(spec_path: str | Path, git_ref: str = "HEAD") -> A
         raise ValueError(f"Failed to load spec {rel_path!r} at git ref {ref!r}: {exc}") from None
 
     try:
-        current_project = load_spec(spec).project
+        current_project = load_spec(spec, text_override=text_override).project
     except (ValueError, FileNotFoundError, OSError) as exc:
         raise ValueError(f"Failed to load current spec {spec.name!r}: {exc}") from None
 

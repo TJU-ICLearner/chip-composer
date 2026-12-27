@@ -6,6 +6,8 @@ export type SignalKind = 'clock' | 'reset' | 'bus_ctrl' | 'bus_data' | 'irq' | '
 export type TableFormat = 'csv' | 'yaml' | 'json';
 export type DiagramFormat = 'svg' | 'png';
 type LayoutPositions = Record<string, { x: number; y: number }>;
+type LayoutPortOrder = Record<string, string[]>;
+type LayoutEdgeWaypoints = Record<string, Array<{ x: number; y: number }>>;
 
 export interface CanvasRegion {
   id: string;
@@ -290,6 +292,107 @@ export interface SignoffViewsResult {
   dftPins: DftPinMatch[];
 }
 
+export type DiffStatus = 'added' | 'removed' | 'modified' | 'unchanged';
+
+export interface GitRefOption {
+  ref: string;
+  label: string;
+  kind?: string;
+  hash?: string;
+  shortHash?: string;
+  subject?: string;
+  date?: string;
+  author?: string;
+}
+
+export interface ArchInstanceDiff {
+  name: string;
+  status: DiffStatus;
+  module?: string;
+  oldModule?: string;
+  newModule?: string;
+  paramChanges?: Record<string, { old?: string | null; new?: string | null } | [string | null, string | null]>;
+  detail?: string;
+}
+
+export interface ArchNetDiff {
+  netName: string;
+  edgeId?: string;
+  status: DiffStatus;
+  source?: string;
+  target?: string;
+  oldTarget?: string;
+  newTarget?: string;
+  oldWidth?: number | null;
+  newWidth?: number | null;
+  detail?: string;
+}
+
+export interface ArchTopPortDiff {
+  name: string;
+  status: DiffStatus;
+  direction?: string;
+  oldDirection?: string;
+  newDirection?: string;
+  oldWidth?: number | null;
+  newWidth?: number | null;
+  detail?: string;
+}
+
+export interface ArchTieOffDiff {
+  endpoint: string;
+  status: DiffStatus;
+  oldValue?: string | null;
+  newValue?: string | null;
+  detail?: string;
+}
+
+export interface ArchCrossingDiff {
+  kind: 'cdc' | 'rdc' | 'power' | string;
+  netName: string;
+  edgeId?: string;
+  status: 'added' | 'removed' | 'resolved' | 'new' | 'modified' | string;
+  sourceDomain?: string;
+  targetDomain?: string;
+  detail?: string;
+}
+
+export interface ArchDiffSummary {
+  addedInstances: number;
+  removedInstances: number;
+  modifiedInstances: number;
+  addedNets: number;
+  removedNets: number;
+  modifiedNets: number;
+  addedTopPorts?: number;
+  removedTopPorts?: number;
+  modifiedTopPorts?: number;
+  tieOffChanges?: number;
+  resolvedCrossings?: number;
+  newCrossings?: number;
+  introducedCrossings?: number;
+  totalChanges?: number;
+}
+
+export interface ArchitectureDiffReport {
+  baseLabel: string;
+  headLabel: string;
+  instanceDiffs: ArchInstanceDiff[];
+  netDiffs: ArchNetDiff[];
+  topPortDiffs: ArchTopPortDiff[];
+  tieOffDiffs: ArchTieOffDiff[];
+  crossingDiffs: ArchCrossingDiff[];
+  nodeStatuses: Record<string, DiffStatus>;
+  edgeStatuses: Record<string, DiffStatus>;
+  summary: ArchDiffSummary;
+  error?: string;
+}
+
+export interface ArchDiffResult {
+  diff: ArchitectureDiffReport;
+  gitRefs?: GitRefOption[];
+}
+
 interface EdgeDomains {
   clockDomain?: string;
   resetDomain?: string;
@@ -397,6 +500,9 @@ export interface CanvasState {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   savedPositions?: LayoutPositions;
+  portOrder?: LayoutPortOrder;
+  edgeWaypoints?: LayoutEdgeWaypoints;
+  gitRefs?: GitRefOption[];
   regions?: CanvasRegion[];
   teamConventions?: TeamConventions;
   drcFindings: DrcFinding[];
@@ -599,7 +705,7 @@ type LegacyHostMessage =
   | { type: 'removeInstance'; instanceName: string }
   | { type: 'duplicateInstance'; instanceName: string; newName?: string }
   | { type: 'renameNet'; netId: string; newName: string }
-  | { type: 'saveLayout'; positions: LayoutPositions }
+  | { type: 'saveLayout'; positions: LayoutPositions; portOrder?: LayoutPortOrder; edgeWaypoints?: LayoutEdgeWaypoints }
   | { type: 'clearLayout' }
   | { type: 'connectBus'; sourceGroup: string; targetGroup: string; replaceExisting?: boolean }
   | { type: 'toggleInvert'; connId: string; invert: boolean }
@@ -620,6 +726,7 @@ export type HostMessage = (LegacyHostMessage & Partial<RequestContext>)
   | ({ type: 'requestSyncDiff' } & Partial<RequestContext>)
   | ({ type: 'applySyncDiff'; acceptRenames?: [string, string][] } & Partial<RequestContext>)
   | ({ type: 'saveRegions'; regions: Pick<CanvasRegion, 'id' | 'label' | 'nodeIds'>[] } & Partial<RequestContext>)
+  | ({ type: 'computeArchDiff'; payload: { gitRef: string } } & Partial<RequestContext>)
   | (RequestContext & (
     | { type: 'saveDraft' }
     | { type: 'quickAdd'; packageId: string; position: { x: number; y: number } }
@@ -647,6 +754,7 @@ export type CanvasMessage =
   | ({ type: 'syncDiffResult'; diff: IpSyncDiffPayload } & Partial<RequestContext>)
   | ({ type: 'crossHierarchyTraceResult'; payload: CrossHierarchyTrace } & Partial<RequestContext>)
   | ({ type: 'bubbleUpResult'; payload: BubbleUpResult } & Partial<RequestContext>)
+  | ({ type: 'archDiffResult'; payload: ArchDiffResult } & Partial<RequestContext>)
   | ({ type: 'stitchPlan'; plan: Plan } & RequestContext)
   | ({ type: 'instancePreview'; parameters: Parameter[]; affectedConnIds: string[]; issues: Issue[] } & RequestContext)
   | ({ type: 'operationResult'; ok: boolean; issues: Issue[]; applied?: number } & RequestContext)
@@ -887,6 +995,14 @@ export interface RpcMethods {
       includeCdc?: boolean;
     };
     result: ReviewPackExportResult;
+  };
+  'project.computeArchDiff': {
+    params: ProjectParams & { gitRef?: string; limit?: number };
+    result: ArchDiffResult;
+  };
+  'project.listGitRefs': {
+    params: ProjectSource & { limit?: number };
+    result: { gitRefs: GitRefOption[] };
   };
 }
 

@@ -1,15 +1,21 @@
-# Chip Composer v3.2.0
+# Chip Composer v3.3.0
 
-Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock/reset/power crossings, analyzes address maps and bus matrices, and runs Verilator on generated wrappers.
+Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock/reset/power crossings, analyzes address maps and bus matrices, compares architecture changes across Git revisions, and runs Verilator on generated wrappers.
 
-## What's new in v3.2.0
+## What's new in v3.3.0 (P2)
+
+- **Git Architecture Diff & Solid-Wire Overlay (`project.computeArchDiff` / `project.listGitRefs`)**: Compare the current `.chip.yaml` / `.soc.yaml` topology against `HEAD`, branches, or historical commits without mutating disk state. Inspect added/removed/modified IPs, nets, top ports, `Tie 值` tie-offs, and resolved/new CDC/RDC crossings in the `Views ▾` **Arch Diff (Git)** drawer with solid emerald (`NEW`), amber (`MOD`), and crimson (`DEL`) canvas highlighting (zero dashed lines).
+- **IP Port Reordering, Orthogonal Wire Waypoints & Batch AlignBar**: Reorder IP bus groups and pins (`layout.port_order`), drag orthogonal solid-wire bend waypoints (`layout.edge_waypoints`), and multi-select IPs for floating **AlignBar** batch align/distribute. Layout-only saves persist cleanly in `.chip.yaml` / `.soc.yaml` without touching or regenerating the RTL wrapper.
+- **[v3.3 Full Digital ASIC Showcase](examples/v33_full_asic_demo/README.md)**: Open `examples/v33_full_asic_demo/asic_chip_top.chip.yaml` to explore a Verilator 5.050 `-Wall` clean 5-IP digital ASIC (`u_cpu`, `u_dma`, `u_irq_ctrl`, `u_cdc_fifo`, `u_uart`) combining v3.0–v3.3 features in one project: dual-clock/reset trees, `PD_CORE` (0.75V) vs `PD_AON` (1.2V) power domains, Address Map & Bus Matrix, DFT `scan_mode` broadcast, Bit-Slice `[7:0]`/`[15:8]` fanout, FSM deadlock audit, SV `apb_if`/`axis_if`, UART v2 Sync Diff, IEEE 1685-2014 IP-XACT `asic_wdt` (`<memoryMaps>`), Git Arch Diff, and Design Review Pack.
+
+## Highlights from v3.2.0 (P1)
 
 - **Clock & Reset Tree Explorer & Linter**: Extract hierarchical clock and reset forests from wired timing nets, inspect reset polarity pills (`active_low` / `active_high`), flag `RESET_POLARITY_MISMATCH`, `CLOCK_MULTI_SOURCE`, and `UNSYNC_ASYNC_RESET`, and click any sink to focus its IP on Canvas.
 - **Chip Address Map, Bus Interconnect Matrix & IEEE 1685 `<memoryMaps>`**: Persist `address_map` regions in `.chip.yaml` / `.soc.yaml`, validate overlaps (`ADDR_OVERLAP`) and alignment, inspect the auto-discovered Master × Slave bus matrix, round-trip `<memoryMaps>` in IEEE 1685 IP-XACT XML, and include address map & matrix tables in the Design Review Pack.
 - **Low-Power Domain Overlay & ISO/LS Audit**: Declare `(* chip_pwr = "PD_..." *)` RTL attributes or `power_domains` in YAML, switch the Canvas to the 4th color mode (**Power**), audit missing isolation (`PWR_MISSING_ISOLATION`) and level shifters (`PWR_LEVEL_SHIFTER_NEEDED`), and export the power audit table in the Design Review Pack.
 - **DFT Global Signal Broadcast**: Auto-discover conventional DFT pins (`scan_mode`, `scan_en`, `test_mode`, `mbist_en`, `cg_bypass`) across all placed IPs and broadcast a top-level port in one undoable action (`project.broadcastDft`), optionally clearing existing `Tie 值` / tie-offs.
 
-## Highlights from v3.1.0
+## Highlights from v3.1.0 (P0)
 
 - **CDC quick insert** splits an unplanned crossing from its Canvas badge. Select a 2-FF synchronizer, asynchronous FIFO, reset synchronizer, or handshake synchronizer to match the signal and its timing requirements. Chip Composer wires the clock and reset pins from the design's domains.
 - **Pin bit slices** connect or edit portions of vectors from pin and wire menus. The Canvas shows mapped bits, gaps, and overlaps. Slice selections are stored as `src_slice` and `dst_slice` on YAML `pin` rules.
@@ -33,13 +39,13 @@ Chip Composer is an RTL-first integration workbench for digital IC and ASIC desi
 
 ## Quickstart
 
-Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.2.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
+Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.3.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
 
 From the repository root, install the backend and the downloaded extension. Use the VSIX path on your machine if it is in a different folder.
 
 ```sh
 uv sync --frozen --python 3.12
-code --install-extension ./chip-composer-3.2.0.vsix
+code --install-extension ./chip-composer-3.3.0.vsix
 code .
 ```
 

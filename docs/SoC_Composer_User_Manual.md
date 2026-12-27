@@ -1,4 +1,4 @@
-# Chip Composer v3.0.0 for VS Code user manual
+# Chip Composer v3.3.0 for VS Code user manual
 
 [Repository](https://github.com/TJU-ICLearner/chip-composer) · [Quickstart](SoC_Composer_Quickstart.md) · [Spec YAML](#spec-yaml) · [Domain analysis and FSMs](#domain-analysis-and-fsms) · [Team conventions & IP-XACT](#custom-bus-templates-ip-xact-and-design-review-pack) · [Canvas wiring](#canvas-wiring) · [Design rules](#design-rules-and-quick-fixes) · [Commands and shortcuts](#commands-and-shortcuts) · [Troubleshooting](#troubleshooting)
 
@@ -85,7 +85,9 @@ connect:
 | `float` | Sequence of instance output refs that are intentionally open. An entry creates an endpoint-scoped `FLOATING_OUTPUT` waiver with reason `Intentional NC`. The canvas shows **⊘ NC**. |
 | `concats` | Sequence of bindings with a sink endpoint (`target`), an ordered list of driver endpoints (`sources`), and an optional `comment`. Source widths must add up to the sink width, with the first source occupying its most significant bits. |
 | `connect[].net` | Net name on a connection rule. The backend derives the net graph from `connect`. A normal net has one driver and its sinks, and an inout net groups peer endpoints. Instance names, top ports, and internal net names share the wrapper's HDL namespace. |
-| `layout` | Map of canvas node IDs to finite numeric `{x, y}` positions. For example, `u_dma: {x: 480, y: 120}` under `layout` records that instance's position. The positions affect the diagram. |
+| `layout` | Map of canvas node IDs to finite numeric `{x, y}` positions, plus optional `port_order` (mapping each IP node ID to its custom pin/bus order) and `edge_waypoints` (mapping each edge ID to orthogonal `{x, y}` bend points). Layout-only edits update YAML without touching or regenerating the RTL wrapper. |
+| `address_map` | Optional sequence of slave address regions (`instance_name`, `bus_name`, `base_addr`, `size_bytes`, `addr_space`, `access`, `description`) validated for overlaps and alignment and exported to IEEE 1685 `<memoryMaps>` and the Design Review Pack. |
+| `power_domains` | Optional sequence or map of ASIC power domains (`name`, `voltage`, `always_on`, `instances`, `description`) used by the **Power** color mode and ISO/LS crossing audit. |
 | `waivers` | Sequence of maps with `rule` and `reason`. Optional `instance` and `port` default to `*`. Use `instance: TOP` for wrapper ports. Scope the waiver to the narrowest endpoint that justifies it. |
 | `bus_templates` | Optional sequence of custom private bus protocol templates (`name`, `display_name`, `signal_class`, `color_hex`, `master_prefixes`, `slave_prefixes`, `min_match_members`, `members`). Matched ahead of built-in protocols on Canvas and during Auto-Stitch. |
 | `naming` | Optional team RTL naming and header convention map (`net_template`, `header_template`, `author`, `company`, `indent_spaces`, `port_align`, `signal_prefix`). |
@@ -128,7 +130,10 @@ endmodule
 
 - **Planned CDC** shows a green solid wire with `CDC ✓` and an informational DRC finding. On an annotated dual-clock FIFO, resolved port clock and reset attributes identify the two boundaries of the internal crossing.
 - **Unplanned CDC and RDC** appear as warnings on direct links between different clocks or resets. The same wire can have both findings. Record endpoint-specific waivers in the manifest when the design accounts for the crossing.
-- **Canvas color modes** switch among signal function, clock domain, and reset domain. Pan and zoom are restored separately at each hierarchy level. Tie values and intentionally unconnected outputs appear as external socket stubs.
+- **Canvas color modes** switch among signal function, clock domain, reset domain, and power domain (`PD_*`). Pan and zoom are restored separately at each hierarchy level. `Tie 值` / Tie values and intentionally unconnected outputs (`⊘ NC`) appear as external socket stubs. All wires use solid strokes (`stroke-dasharray: none`).
+- **Sign-off & Architecture Views (`Views ▾`)** open the **Clock & Reset Tree**, **Address Map & Bus Matrix**, **DFT Global Broadcast**, and **Arch Diff (Git)** drawers. Use **Arch Diff (Git)** to compare the open design against `HEAD`, branches, or commits with solid-wire `NEW` / `MOD` / `DEL` canvas highlighting.
+- **Interactive layout tuning** lets you reorder IP ports (`layout.port_order`), drag orthogonal wire waypoints (`layout.edge_waypoints`), and multi-select IPs for floating **AlignBar** align/distribute actions.
+- **Full Digital ASIC Showcase**: Open [`examples/v33_full_asic_demo/asic_chip_top.chip.yaml`](../examples/v33_full_asic_demo/README.md) to try every v3.0–v3.3 feature in one Verilator 5.050 `-Wall` clean project.
 - **FSM static linter** opens from the FSM badge on an instance. It shows reset states and transitions, plus `FSM_MISSING_RESET`, `FSM_UNREACHABLE_STATE`, and `FSM_DEADLOCK_STATE` findings when applicable.
 
 Use `primitive_filter` to hide matching ASIC primitives from the hierarchy. Enabled filters accept the presets `icg`, `stdcell_buf`, `stdcell_ff`, and `io_pad`, plus custom module-name globs. Use `exclude_patterns` for exceptions and `case_sensitive: true` to match exact letter case.

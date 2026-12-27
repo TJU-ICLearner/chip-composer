@@ -10,6 +10,7 @@ from rtl_studio.checker.drc import DrcReport, DrcSeverity
 from rtl_studio.checker.fsm import extract_project_fsms
 from rtl_studio.checker.power_domain import analyze_power_domains
 from rtl_studio.core.address_map import build_address_map_and_matrix
+from rtl_studio.core.arch_diff import list_git_refs_for_spec
 from rtl_studio.core.bit_slice import connection_slices, has_pin_slice_binding, slice_mapping_pad
 from rtl_studio.core.bus_templates import resolve_bus_templates, resolve_naming_convention
 from rtl_studio.core.dft_wiring import discover_dft_pins
@@ -521,6 +522,176 @@ def serialize_dft_pins(pins) -> list[dict]:
     ]
 
 
+def serialize_git_refs(raw_refs) -> list[dict]:
+    return [
+        {
+            "ref": item["ref"],
+            "label": item.get("label") or item["ref"],
+            **({"kind": item["kind"]} if item.get("kind") else {}),
+            **({"hash": item["hash"]} if item.get("hash") else {}),
+            **({"shortHash": item["short_hash"]} if item.get("short_hash") else {}),
+            **({"subject": item["subject"]} if item.get("subject") else {}),
+            **({"date": item["date"]} if item.get("date") else {}),
+            **({"author": item["author"]} if item.get("author") else {}),
+        }
+        for item in (raw_refs or ())
+    ]
+
+
+def serialize_arch_diff(report, *, edges=None) -> dict:
+    edge_id_by_net = {}
+    for edge in edges or ():
+        net_name = edge.get("netName")
+        edge_id = edge.get("id")
+        if net_name and edge_id:
+            edge_id_by_net.setdefault(net_name, edge_id)
+        for member in edge.get("members") or ():
+            m_net = member.get("netName")
+            if m_net and edge_id:
+                edge_id_by_net.setdefault(m_net, edge_id)
+
+    instance_diffs = []
+    for item in report.instance_diffs:
+        details = []
+        if item.old_module_name:
+            details.append(f"{item.old_module_name} -> {item.module_name}")
+        if item.param_changes:
+            details.append(", ".join(f"{k}: {v[0]} -> {v[1]}" for k, v in item.param_changes.items()))
+        if item.region_change is not None:
+            details.append(f"region: {item.region_change[0] or 'none'} -> {item.region_change[1] or 'none'}")
+        if item.power_domain_change is not None:
+            details.append(f"power: {item.power_domain_change[0] or 'none'} -> {item.power_domain_change[1] or 'none'}")
+        entry = {
+            "name": item.instance_name,
+            "status": item.status,
+            "module": item.module_name,
+        }
+        if item.old_module_name:
+            entry["oldModule"] = item.old_module_name
+            entry["newModule"] = item.module_name
+        if item.param_changes:
+            entry["paramChanges"] = {k: {"old": v[0], "new": v[1]} for k, v in item.param_changes.items()}
+        if item.region_change is not None:
+            entry["regionChange"] = list(item.region_change)
+        if item.power_domain_change is not None:
+            entry["powerDomainChange"] = list(item.power_domain_change)
+        if details:
+            entry["detail"] = "; ".join(details)
+        instance_diffs.append(entry)
+
+    net_diffs = []
+    for item in report.net_diffs:
+        edge_id = edge_id_by_net.get(item.net_name)
+        entry = {
+            "netName": item.net_name,
+            "status": item.status,
+            "addedEndpoints": list(item.added_endpoints),
+            "removedEndpoints": list(item.removed_endpoints),
+            "detail": item.detail,
+        }
+        if edge_id:
+            entry["edgeId"] = edge_id
+        net_diffs.append(entry)
+
+    top_port_diffs = [
+        {
+            "name": item.port_name,
+            "status": item.status,
+            "detail": item.detail,
+        }
+        for item in report.top_port_diffs
+    ]
+
+    tie_off_diffs = [
+        {
+            "endpoint": item["endpoint"],
+            "status": item["status"],
+            "oldValue": item.get("old_value"),
+            "newValue": item.get("new_value"),
+            "detail": item.get("detail", ""),
+        }
+        for item in report.tie_off_diffs
+    ]
+
+    crossing_diffs = []
+    for item in report.crossing_diffs:
+        ui_status = "new" if item.status == "introduced" else item.status
+        edge_id = edge_id_by_net.get(item.net_name)
+        entry = {
+            "kind": item.kind,
+            "netName": item.net_name,
+            "status": ui_status,
+            "detail": item.detail,
+        }
+        if edge_id:
+            entry["edgeId"] = edge_id
+        crossing_diffs.append(entry)
+
+    interface_diffs = [
+        {
+            "name": item["name"],
+            "status": item["status"],
+            "interfaceType": item.get("interface_type", ""),
+            "source": item.get("source", ""),
+            "destination": item.get("destination", ""),
+            "detail": item.get("detail", ""),
+        }
+        for item in report.interface_diffs
+    ]
+
+    floating_diffs = [
+        {
+            "endpoint": item["endpoint"],
+            "status": item["status"],
+            "detail": item.get("detail", ""),
+        }
+        for item in report.floating_diffs
+    ]
+
+    node_statuses = dict(report.node_statuses)
+    if "TOP_IN" in node_statuses:
+        node_statuses.setdefault("TOP_INPUTS", node_statuses["TOP_IN"])
+    if "TOP_OUT" in node_statuses:
+        node_statuses.setdefault("TOP_OUTPUTS", node_statuses["TOP_OUT"])
+
+    edge_statuses = dict(report.edge_statuses)
+    for net_name, edge_id in edge_id_by_net.items():
+        if net_name in edge_statuses:
+            edge_statuses[edge_id] = edge_statuses[net_name]
+
+    summary = {
+        "addedInstances": report.summary.get("addedInstances", 0),
+        "removedInstances": report.summary.get("removedInstances", 0),
+        "modifiedInstances": report.summary.get("modifiedInstances", 0),
+        "addedNets": report.summary.get("addedNets", 0),
+        "removedNets": report.summary.get("removedNets", 0),
+        "modifiedNets": report.summary.get("modifiedNets", 0),
+        "addedTopPorts": sum(1 for item in report.top_port_diffs if item.status == "added"),
+        "removedTopPorts": sum(1 for item in report.top_port_diffs if item.status == "removed"),
+        "modifiedTopPorts": sum(1 for item in report.top_port_diffs if item.status == "modified"),
+        "tieOffChanges": len(report.tie_off_diffs),
+        "resolvedCrossings": report.summary.get("resolvedCrossings", 0),
+        "newCrossings": report.summary.get("introducedCrossings", 0),
+        "introducedCrossings": report.summary.get("introducedCrossings", 0),
+        "totalChanges": report.summary.get("totalChanges", 0),
+    }
+
+    return {
+        "baseLabel": report.base_label,
+        "headLabel": report.head_label,
+        "instanceDiffs": instance_diffs,
+        "netDiffs": net_diffs,
+        "topPortDiffs": top_port_diffs,
+        "tieOffDiffs": tie_off_diffs,
+        "crossingDiffs": crossing_diffs,
+        "interfaceDiffs": interface_diffs,
+        "floatingDiffs": floating_diffs,
+        "nodeStatuses": node_statuses,
+        "edgeStatuses": edge_statuses,
+        "summary": summary,
+    }
+
+
 class _Canvas:
     def __init__(self, loaded, report):
         self.loaded = loaded
@@ -977,6 +1148,25 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
             for target, binding in project.concats.items()
         ],
         "savedPositions": getattr(project, "saved_positions", None) or {},
+        "portOrder": {
+            node_id: list(order)
+            for node_id, order in (getattr(project, "port_order", None) or {}).items()
+            if order
+        },
+        "edgeWaypoints": {
+            edge_id: [dict(pt) for pt in points]
+            for edge_id, points in (getattr(project, "edge_waypoints", None) or {}).items()
+            if points
+        },
+        **(
+            {"gitRefs": git_refs}
+            if loaded.yaml_path is not None
+            and loaded.rtl_path is None
+            and not getattr(loaded, "is_virtual_draft", False)
+            and loaded.yaml_path.is_file()
+            and (git_refs := serialize_git_refs(list_git_refs_for_spec(loaded.yaml_path)))
+            else {}
+        ),
         "regions": [
             {"id": region["id"], "label": region["label"], "nodeIds": list(region["nodes"])}
             for region in getattr(project, "regions", ())
