@@ -135,11 +135,12 @@ export function nodeGeometry(node: CanvasNode, open: OpenGroups) {
       continue;
     }
     const expanded = open.has(groupKey(node, group));
-    if (!group.overflow) {
-      ports.push(...sockets(node, group).map((socket) => ({ ...socket, y: y + GROUP_HEIGHT / 2 })));
-    } else if (!expanded) {
+    if (!expanded) {
       // Collapsed overflow pins share a row while retaining their individual wire IDs.
-      ports.push(...group.pins.map((pin) => ({ id: pin.endpoint, side: pinSide(node, group, pin), y: y + GROUP_HEIGHT / 2 })));
+      const anchors = group.overflow
+        ? group.pins.map((pin) => ({ id: pin.endpoint, side: pinSide(node, group, pin) }))
+        : sockets(node, group);
+      ports.push(...anchors.map((anchor) => ({ ...anchor, y: y + GROUP_HEIGHT / 2 })));
     }
     if (expanded && filtered) for (const pin of group.pins) {
       if (!filtered.has(pin.endpoint)) ports.push({ id: pin.endpoint, side: pinSide(node, group, pin), y: y + GROUP_HEIGHT / 2 });
@@ -155,7 +156,7 @@ export function nodeGeometry(node: CanvasNode, open: OpenGroups) {
   return { width: isIp ? CARD_WIDTH : BOUNDARY_WIDTH, height: y + CARD_BOTTOM, ports, stubClearance };
 }
 
-function resolveHandle(node: CanvasNode, handle: string, endpoint: string, open: OpenGroups, bundled: boolean) {
+function resolveHandle(node: CanvasNode, handle: string, endpoint: string, open: OpenGroups) {
   const group = node.busGroups.find((candidate) =>
     sockets(node, candidate).some((socket) => socket.id === handle) ||
       candidate.pins.some((pin) => pin.endpoint === endpoint || pin.endpoint === handle),
@@ -163,7 +164,7 @@ function resolveHandle(node: CanvasNode, handle: string, endpoint: string, open:
   if (!group) return handle;
   if (isIndividualGroup(group)) return group.pins[0].endpoint;
   const pin = group.pins.find((candidate) => candidate.endpoint === endpoint || candidate.endpoint === handle);
-  if (pin && !bundled && open.has(groupKey(node, group))) return pin.endpoint;
+  if (pin && open.has(groupKey(node, group))) return pin.endpoint;
   const side = pin ? pinSide(node, group, pin) : group.side;
   return sockets(node, group).find((socket) => socket.side === side)?.id ?? group.id;
 }
@@ -181,8 +182,8 @@ export function visibleEdges<Edge extends CanvasEdge>(nodes: CanvasNode[], edges
       ...edge,
       protocol,
       label: edge.isBus ? `${protocol.toUpperCase().split(/[_:]/)[0]} · ${edge.busCount}` : edge.label,
-      sourceHandle: resolveHandle(source, edge.sourceHandle, edge.sourceEndpoint, open, edge.isBus),
-      targetHandle: resolveHandle(target, edge.targetHandle, edge.targetEndpoint, open, edge.isBus),
+      sourceHandle: resolveHandle(source, edge.sourceHandle, edge.sourceEndpoint, open),
+      targetHandle: resolveHandle(target, edge.targetHandle, edge.targetEndpoint, open),
     }];
   });
 }

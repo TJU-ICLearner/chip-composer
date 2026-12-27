@@ -211,7 +211,7 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
     for (const part of textParts) domLabel(content, part, !part.matches('.ip-heading-text strong'), part.matches('strong') ? 700 : 400);
     if (!textParts.length) label(content, textOf(card), { ...box, x: box.x + 12 }, { 'font-weight': 700 });
 
-    for (const handle of card.querySelectorAll('.react-flow__handle')) {
+    for (const handle of card.querySelectorAll('.react-flow__handle:not(.proxy-socket)')) {
       if (!hasBox(handle)) continue;
       const area = boxOf(handle);
       const socket = computed(handle);

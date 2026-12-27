@@ -104,6 +104,25 @@ it('uses the requested theme and produces a valid empty schematic when nothing i
   expect(svg.textContent).toContain('Signal Legend');
 });
 
+it.each(['ip-card', 'boundary-rail'])('exports collapsed and member sockets while omitting invisible pin anchors on %s', (cardClass) => {
+  const root = document.createElement('main');
+  root.innerHTML = `
+    <article class="${cardClass}">
+      <div class="group-row" data-expanded="false"><span class="react-flow__handle collapsed"></span></div>
+      <div class="group-row" data-expanded="true"><span class="react-flow__handle proxy-socket"></span></div>
+      <div class="pin-row"><span class="react-flow__handle member"></span></div>
+    </article>`;
+  document.body.appendChild(root);
+  place(root.querySelector('article')!, 20, 20, 160, 130);
+  place(root.querySelector('.collapsed')!, 16, 62, 8, 8);
+  place(root.querySelector('.proxy-socket')!, 16, 92, 8, 8);
+  place(root.querySelector('.member')!, 16, 119, 8, 8);
+  const svg = parse(buildStandaloneSvg(root, { theme: 'light' })).documentElement;
+  const circles = [...svg.querySelectorAll('circle')];
+  expect(circles).toHaveLength(2);
+  expect(Number(circles[1].getAttribute('cy')) - Number(circles[0].getAttribute('cy'))).toBe(57);
+});
+
 it('uses the export palette for the entire drawing when it differs from the live canvas theme', () => {
   const root = canvasFixture();
   root.dataset.theme = 'light';

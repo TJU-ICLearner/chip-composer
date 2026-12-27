@@ -118,10 +118,10 @@ export function BoundaryPortNode({ id, data }: NodeProps<BoundaryFlowNode>) {
                 <span className="boundary-detail">({group.count})</span>
                 <span className="boundary-caret" aria-hidden="true">▾</span>
               </button>
-              {group.overflow ? !expanded && group.pins.map((pin) =>
+              {!expanded && (group.overflow ? group.pins.map((pin) =>
                 <NodeSocket colors={data.socketColors} key={pin.endpoint} id={pin.endpoint} side={pinSide(card, group, pin)} label={pin.endpoint} folded />,
               ) : sockets(card, group).map((socket) =>
-                <NodeSocket colors={data.socketColors} key={socket.id} {...socket} label={label} readOnly={data.readOnly} onTrace={data.onTracePin} />)}
+                <NodeSocket colors={data.socketColors} key={socket.id} {...socket} label={label} readOnly={data.readOnly} onTrace={data.onTracePin} />))}
             </div>
             {expanded && <div className="boundary-group-pins">
               {group.pins.map((pin) => <BoundaryPin key={pin.endpoint} pin={pin} group={group} data={data} />)}

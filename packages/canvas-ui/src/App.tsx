@@ -126,6 +126,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<VerilatorResult>();
   const [layout, setLayout] = useState(emptyLayout);
+  const [routedLayoutInput, setRoutedLayoutInput] = useState('');
   const [moved, setMoved] = useState<Record<string, Point>>({});
   const [measured, setMeasured] = useState<Record<string, { width: number; height: number }>>({});
   const [layoutRequest, setLayoutRequest] = useState(0);
@@ -511,6 +512,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       }
       requestedAnchor.current = undefined;
       setLayout(next);
+      setRoutedLayoutInput(layoutInput);
     });
     return () => { current = false; };
   }, [layoutInput, layoutRequest]);
@@ -737,6 +739,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const linkedLine = cursor?.fileKind === 'verilog' ? 'verilogLine' : 'yamlLine';
   const matchingOrigins = new Set(displayedEdges.filter((edge) =>
     activeIds.has(edge.id) || edge[linkedLine] === cursor?.line).map((edge) => edge.originId));
+  // While ELK reroutes, draw from React Flow's updated handles instead of the previous port geometry.
+  const routesCurrent = routedLayoutInput === layoutInput;
   const edges: BusFlowEdge[] = regionView.wires.filter((edge) => positioned.has(edge.sourceNode) && positioned.has(edge.targetNode))
     .map((edge) => {
       const domains = domainView?.byWire.get(edge.id);
@@ -757,7 +761,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           active: Boolean(searchHit && 'edgeId' in searchHit && searchHit.edgeId === edge.id) ||
             activeIds.has(edge.id) || edge[linkedLine] === cursor?.line ||
             Boolean(edge.originId && activeIds.has(edge.originId) && !matchingOrigins.has(edge.originId)),
-          route: canUseLayoutRoute(edge, moved, lod) ? layout.routes[edge.id] : undefined,
+          route: routesCurrent && canUseLayoutRoute(edge, moved, lod) ? layout.routes[edge.id] : undefined,
         },
       };
     });

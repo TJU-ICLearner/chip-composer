@@ -2,8 +2,8 @@ import { ReactFlowProvider, type NodeProps } from '@xyflow/react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { nodeGeometry } from '../layout/geometry';
-import { acceptanceNodes } from '../preview/fixture';
+import { groupKey, nodeGeometry } from '../layout/geometry';
+import { acceptanceNodes, node } from '../preview/fixture';
 import type { CanvasNode } from '../types';
 import { BoundaryPortNode, type BoundaryFlowNode } from './BoundaryPortNode';
 
@@ -65,6 +65,33 @@ it('opens a bus chip to reveal its pins and emits rename and remove callbacks on
   expect(screen.queryByRole('button', { name: 'paddr [7:0]' })).toBeNull();
 });
 
+it.each([
+  ['top_inputs', 'APB', 3],
+  ['top_outputs', 'APB', 2],
+  ['top_inouts', 'GPIO', 2],
+] as const)('moves handles from the %s group header to its member rows and back', (kind, label, count) => {
+  const { container, card } = renderRail(kind, (card) => {
+    if (kind === 'top_inouts') card.busGroups = node(card.id, '', [['GPIO', 'GPIO', 'right', [
+      ['gpio_a', 'INOUT'], ['gpio_b', 'INOUT'],
+    ]]], kind).busGroups;
+  });
+  const group = card.busGroups.find((group) => group.label === label)!;
+  const toggle = screen.getByRole('button', { name: `Expand ${label} (${count})` });
+  const header = toggle.closest('.boundary-bus')!;
+  const groupSocket = `[data-handleid="${group.id}"]`;
+  expect(header.querySelector(groupSocket)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(header.querySelector('.react-flow__handle')).toBeNull();
+  const expanded = nodeGeometry(card, new Set([groupKey(card, group)]));
+  expect(expanded.ports.some(({ id }) => id === group.id)).toBe(false);
+  for (const { endpoint } of group.pins) {
+    expect(container.querySelector(`.boundary-pin [data-handleid="${endpoint}"]`)).toBeTruthy();
+    expect(expanded.ports.some(({ id }) => id === endpoint)).toBe(true);
+  }
+  fireEvent.click(toggle);
+  expect(header.querySelector(groupSocket)).toBeTruthy();
+});
+
 it('folds only the pins beyond the first twelve and retains their wire anchors', () => {
   const { container, card } = renderRail('top_inouts', (node) => {
     const original = node.busGroups[0];
@@ -81,7 +108,9 @@ it('folds only the pins beyond the first twelve and retains their wire anchors',
   const collapsed = nodeGeometry(card, new Set()).ports.slice(-2);
   expect(collapsed.map(({ id }) => id)).toEqual(['TOP:pin_13', 'TOP:pin_14']);
   expect(collapsed[0].y).toBe(collapsed[1].y);
-  fireEvent.click(screen.getByRole('button', { name: 'Expand Misc Ports (2)' }));
+  const misc = screen.getByRole('button', { name: 'Expand Misc Ports (2)' });
+  fireEvent.click(misc);
+  expect(misc.closest('.boundary-bus')?.querySelector('.react-flow__handle')).toBeNull();
   expect(screen.getByRole('button', { name: 'pin_13 [7:0]' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'pin_14 [7:0]' })).toBeTruthy();
   expect(container.querySelectorAll('[data-handleid="TOP:pin_13"]')).toHaveLength(1);

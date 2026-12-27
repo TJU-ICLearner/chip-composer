@@ -280,7 +280,7 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
               <button type="button" className="group-toggle nodrag" aria-expanded={expanded}
                 aria-label={expanded ? copy.collapse(group.label) : copy.expand(group.label)}
                 onClick={() => data.onToggle(key, id)}>{expanded ? '▾' : '▸'}</button>
-              {sockets(card, group).map((socket) =>
+              {!expanded && sockets(card, group).map((socket) =>
                 <NodeSocket colors={data.socketColors} key={socket.id} {...socket} label={group.label} readOnly={data.readOnly} onTrace={data.onTracePin} />)}
               {expanded && group.pins.filter((pin) => !visible(pin)).map((pin) => proxy(pin, group))}
             </div>

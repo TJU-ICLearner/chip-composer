@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { HostBridge } from './bridge';
+import { allGroups, expandBundles } from './graph';
+import { groupKey, sockets, visibleEdges, type OpenGroups } from './layout/geometry';
 import { acceptanceEdges, acceptanceNodes, acceptanceState, previewSubCanvas } from './preview/fixture';
 import { createPreviewState } from './standalone/previewState';
 import type { CanvasMessage, HierarchyContext, SmartConnectMismatch } from './types';
@@ -124,6 +126,80 @@ it('filters the rendered preview wires by legend kind and restores the full set'
   fireEvent.click(clock);
   await waitFor(() => expect(container.querySelectorAll('.bus-edge')).toHaveLength(paths.length));
   expect(container.querySelector('.bus-edge.dimmed, .bus-edge.filtered-match')).toBeNull();
+});
+
+it('reattaches wires on each side when a group toggles individually or from the toolbar', async () => {
+  const { container, push, postMessage } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), true);
+  const top = state.nodes.find(({ kind }) => kind === 'top_inputs')!;
+  const ip = state.nodes.find(({ id }) => id === 'u_apb')!;
+  const apb = top.busGroups.find(({ label }) => label === 'APB')!;
+  const apbIp = ip.busGroups.find(({ label }) => label === 'APB_S')!;
+  const clk = top.busGroups.find(({ label }) => label === 'CLK/RST')!;
+  const open = new Set<string>();
+  const handle = (node: string, id: string) => container.querySelector(
+    `.react-flow__node[data-id="${node}"] [data-handleid="${id}"]`,
+  );
+  const assertWires = async (groups: OpenGroups) => {
+    const edges = visibleEdges(state.nodes, expandBundles(state, state.edges, groups), groups);
+    await waitFor(() => {
+      expect([...container.querySelectorAll('.bus-edge')].map(({ id }) => id).sort()).toEqual(edges.map(({ id }) => id).sort());
+      for (const { sourceNode, sourceHandle, targetNode, targetHandle } of edges) {
+        expect(handle(sourceNode, sourceHandle)).toBeTruthy();
+        expect(handle(targetNode, targetHandle)).toBeTruthy();
+      }
+    });
+    return edges;
+  };
+
+  push({ type: 'state', state, bundleBuses: true });
+  await assertWires(open);
+  expect(handle(top.id, apb.id)).toBeTruthy();
+  expect(handle(ip.id, apbIp.id)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand CLK/RST (2)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand APB (3)' }));
+  open.add(groupKey(top, clk));
+  open.add(groupKey(top, apb));
+  const boundaryEdges = await assertWires(open);
+  expect(handle(top.id, apb.id)).toBeNull();
+  expect(handle(top.id, clk.id)).toBeNull();
+  for (const { endpoint } of apb.pins) {
+    expect(boundaryEdges).toContainEqual(expect.objectContaining({ sourceHandle: endpoint, targetHandle: apbIp.id }));
+  }
+  for (const { endpoint } of clk.pins) {
+    const wires = boundaryEdges.filter(({ sourceEndpoint }) => sourceEndpoint === endpoint);
+    expect(wires.length).toBeGreaterThan(0);
+    expect(wires.every(({ sourceHandle }) => sourceHandle === endpoint)).toBe(true);
+  }
+
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse APB (3)' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Expand APB_S' }));
+  open.delete(groupKey(top, apb));
+  open.add(groupKey(ip, apbIp));
+  const ipEdges = await assertWires(open);
+  for (const socket of sockets(ip, apbIp)) expect(handle(ip.id, socket.id)).toBeNull();
+  for (const { endpoint, direction } of apbIp.pins) {
+    const expected = direction === 'INPUT' ? { sourceHandle: apb.id, targetHandle: endpoint } : { sourceHandle: endpoint };
+    expect(ipEdges).toContainEqual(expect.objectContaining(expected));
+  }
+
+  fireEvent.click(screen.getByRole('button', { name: 'Unfold Buses' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'toggleBundle', bundleBuses: false });
+  const unfolded = await assertWires(allGroups(state.nodes));
+  for (const card of state.nodes) for (const group of card.busGroups) {
+    if (!group.protocol) continue;
+    for (const socket of sockets(card, group)) expect(handle(card.id, socket.id)).toBeNull();
+    for (const { endpoint } of group.pins) expect(handle(card.id, endpoint)).toBeTruthy();
+  }
+  for (const edge of unfolded) {
+    expect(edge.sourceHandle).toBe(edge.sourceEndpoint);
+    expect(edge.targetHandle).toBe(edge.targetEndpoint);
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Fold Buses' }));
+  await assertWires(new Set());
+  expect(handle(top.id, apb.id)).toBeTruthy();
+  expect(handle(ip.id, apbIp.id)).toBeTruthy();
 });
 
 it('groups selected IPs, redirects external wires on collapse, and saves ungrouping', async () => {

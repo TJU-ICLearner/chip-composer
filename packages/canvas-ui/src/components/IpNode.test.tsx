@@ -2,7 +2,7 @@ import { ReactFlowProvider, Position, useStoreApi, type NodeProps } from '@xyflo
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { groupKey } from '../layout/geometry';
+import { groupKey, sockets } from '../layout/geometry';
 import { acceptanceNodes } from '../preview/fixture';
 import { IpNode, type IpFlowNode } from './IpNode';
 
@@ -27,6 +27,8 @@ it('uses summary LOD strictly below 0.55 with the same socket IDs and both exter
   const { container } = render(<ReactFlowProvider><Harness /></ReactFlowProvider>);
   const handles = () => [...container.querySelectorAll('[data-handleid]')].map((handle) => handle.getAttribute('data-handleid'));
   const detail = handles();
+  const groupHandles = sockets(card, group).map(({ id }) => id);
+  for (const id of groupHandles) expect(detail).not.toContain(id);
   act(() => setZoom(0.55));
   expect(container.querySelector('.pin-row')).toBeTruthy();
   expect(screen.getByText('clk_a · clk_b')).toBeTruthy();
@@ -37,6 +39,7 @@ it('uses summary LOD strictly below 0.55 with the same socket IDs and both exter
   expect(screen.getByLabelText('1 个错误 · 1 个警告 · 2 个 CDC')).toBeTruthy();
   expect(screen.getByText('clk_a · clk_b')).toBeTruthy();
   expect(handles()).toEqual(expect.arrayContaining(detail));
+  for (const id of groupHandles) expect(handles()).not.toContain(id);
   const tie = container.querySelector('.port-stub-tie[data-side="left"]');
   expect(tie?.getAttribute('title')).toContain('Tie 值');
   expect(tie?.textContent).toBe("⊥ 1'b0");
@@ -69,10 +72,16 @@ it('unfolds pins in place with individual handles and reveals the selected sourc
     return <ReactFlowProvider><IpNode {...node} /></ReactFlowProvider>;
   }
   const { container } = render(<Harness />);
-  expect(container.querySelector(`[data-handleid="${apb.id}"]`)).toBeTruthy();
+  const toggle = screen.getByRole('button', { name: 'Expand APB_S' });
+  const header = toggle.closest('.group-row')!;
+  const headerSockets = () => [...header.querySelectorAll<HTMLElement>('.react-flow__handle')].map((handle) => handle.dataset.handleid);
+  const groupSockets = sockets(card, apb).map(({ id }) => id);
+  expect(groupSockets).toHaveLength(2);
+  expect(headerSockets()).toEqual(groupSockets);
   expect(screen.queryByRole('button', { name: pin.endpoint })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Expand APB_S' }));
-  expect(container.querySelector(`[data-handleid="${pin.endpoint}"]`)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(headerSockets()).toEqual([]);
+  for (const { endpoint } of apb.pins) expect(container.querySelector(`.pin-row [data-handleid="${endpoint}"]`)).toBeTruthy();
   const pinButton = screen.getByRole('button', { name: /IN paddr/ });
   fireEvent.click(pinButton);
   expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ yamlLine: 19, verilogLine: 31 }));
@@ -84,6 +93,7 @@ it('unfolds pins in place with individual handles and reveals the selected sourc
   expect(post).toHaveBeenCalledWith({ type: 'promoteToTop', endpoint: pin.endpoint });
   fireEvent.click(screen.getByRole('button', { name: 'Collapse APB_S' }));
   expect(container.querySelector(`[data-handleid="${pin.endpoint}"]`)).toBeNull();
+  expect(headerSockets()).toEqual(groupSockets);
 });
 
 it('shows Enter only for hierarchical IPs and drills down from the button or the header', () => {
