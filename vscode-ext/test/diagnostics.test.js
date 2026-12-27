@@ -37,8 +37,8 @@ test("publishes actionable DRC severities and positions on YAML, wrapper, and RT
 
   const yamlDiagnostics = diagnosticsByUri.get(yamlPath);
   assert.deepEqual(yamlDiagnostics.map(({ range, severity, code, source }) => [range.start.line, severity, code, source]), [
-    [3, vscode.DiagnosticSeverity.Error, "UNDRIVEN_INPUT", "SoC Composer"],
-    [4, vscode.DiagnosticSeverity.Warning, "UNDRIVEN_INPUT", "SoC Composer"],
+    [3, vscode.DiagnosticSeverity.Error, "UNDRIVEN_INPUT", "Chip Composer"],
+    [4, vscode.DiagnosticSeverity.Warning, "UNDRIVEN_INPUT", "Chip Composer"],
   ]);
   assert.equal(manager.getMetadata(vscode.Uri.file(yamlPath), yamlDiagnostics[0]).finding, baseFinding);
 
@@ -75,7 +75,7 @@ test("keeps text parse errors separate from DRC and restricts read-only quick fi
   const manager = new DrcDiagnosticsManager();
   t.after(() => manager.dispose());
   const yamlUri = vscode.Uri.file(yamlPath);
-  const previewUri = vscode.Uri.from({ scheme: "soc-composer-preview", path: "/sess-1/soc_top.v" });
+  const previewUri = vscode.Uri.from({ scheme: "chip-composer-preview", path: "/sess-1/soc_top.v" });
   const ctx = { sessionId: "sess-1", revision: 2, instancePath: [] };
   const finding = { ...baseFinding, id: "finding-1" };
 

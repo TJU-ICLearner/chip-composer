@@ -124,12 +124,12 @@ def _finding(rule, description, endpoint="", net=None, *, instance="", severity=
 
 class DrcChecker:
     @staticmethod
-    def run(project, *, language=None) -> DrcReport:
+    def run(project, *, language=None, domains=None) -> DrcReport:
         audit = _Audit(project, language or project.settings.wrapper_language)
         findings = list(dict.fromkeys(
             audit.endpoints() + audit.nets() + audit.connections() + audit.concats() + audit.tie_offs()
         ))
-        findings.extend(audit.domain_crossings())
+        findings.extend(audit.domain_crossings(domains if domains is not None else analyze_domains(project)))
         for index, finding in enumerate(findings):
             if finding.rule_id in {"INVALID_TIE_OFF", "UNKNOWN_PARAMETER", "INTENTIONAL_NC_CONFLICT", "CDC_PLANNED"}:
                 continue
@@ -294,9 +294,9 @@ class _Audit:
             findings.extend(self._connection(conn))
         return findings
 
-    def domain_crossings(self):
+    @staticmethod
+    def domain_crossings(domains):
         findings = []
-        domains = analyze_domains(self.project)
         for crossing in domains.cdc_crossings:
             _, instance, port = parse_endpoint_ref(crossing.target_endpoint)
             planned = crossing.classification == "planned"
@@ -311,17 +311,18 @@ class _Audit:
                 detail="" if planned else "Unplanned CDC",
             ))
         for crossing in domains.rdc_crossings:
-            if crossing.classification == "unplanned" or crossing.waived:
-                _, instance, port = parse_endpoint_ref(crossing.dst_endpoint)
-                resets = " -> ".join(
-                    domain if domain == "none" else f"{domain.name} [{domain.polarity}]"
-                    for domain in (crossing.src_reset_domain, crossing.dst_reset_domain)
-                )
-                findings.append(DrcFinding(
-                    "RDC_CROSSING", _WARNING,
-                    f"Reset domain crossing ({resets}) on {crossing.clock_domain}. {crossing.reason}",
-                    crossing.dst_endpoint, instance, port, crossing.net_id, crossing.net_name,
-                ))
+            _, instance, port = parse_endpoint_ref(crossing.dst_endpoint)
+            resets = " -> ".join(
+                domain if domain == "none" else f"{domain.name} [{domain.polarity}]"
+                for domain in (crossing.src_reset_domain, crossing.dst_reset_domain)
+            )
+            planned = crossing.classification == "planned" and not crossing.waived
+            findings.append(DrcFinding(
+                "RDC_CROSSING", DrcSeverity.INFO if planned else _WARNING,
+                f"Reset domain crossing ({resets}) on {crossing.clock_domain}. {crossing.reason}",
+                crossing.dst_endpoint, instance, port, crossing.net_id, crossing.net_name,
+                detail="" if planned or crossing.waived else "Unplanned RDC",
+            ))
         return findings
 
     def concats(self):

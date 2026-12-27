@@ -3,11 +3,11 @@ import { link, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path";
 import * as vscode from "vscode";
 
-export const PROJECT_GLOB = "**/{*.soc.yaml,*.composer.yaml,*.stitch.yaml,soc_top.yaml,*.rtlis,*.ldrit}";
+export const PROJECT_GLOB = "**/{*.chip.yaml,*.soc.yaml,*.composer.yaml,*.stitch.yaml,soc_top.yaml,*.rtlis,*.ldrit}";
 export const FILELIST_GLOB = "**/*.f";
 
 export function isProjectUri(uri?: vscode.Uri): boolean {
-  return uri?.scheme === "file" && /(?:\.(?:soc|composer|stitch)\.yaml|^soc_top\.yaml|\.rtlis|\.ldrit)$/i.test(basename(uri.fsPath));
+  return uri?.scheme === "file" && /(?:\.(?:chip|soc|composer|stitch)\.yaml|^soc_top\.yaml|\.rtlis|\.ldrit)$/i.test(basename(uri.fsPath));
 }
 
 export function workspaceRoot(uri?: vscode.Uri): string | undefined {

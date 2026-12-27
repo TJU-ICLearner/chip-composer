@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const extensionId = "tju-iclearner.soc-composer";
+const extensionId = "tju-iclearner.chip-composer";
 const outputDir = path.join(__dirname, "..", "out");
 const macCli = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code";
 const headlessLinux = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
@@ -28,13 +28,10 @@ function findCli() {
 }
 
 function findVsix() {
-  assert(fs.existsSync(outputDir), "Build the VSIX into vscode-ext/out before running the host smoke test");
-  const files = fs.readdirSync(outputDir).filter((file) => /^soc-composer-.+\.vsix$/.test(file));
   const version = require("../package.json").version;
-  const current = `soc-composer-${version}.vsix`;
-  const filename = files.includes(current) ? current : files.length === 1 ? files[0] : undefined;
-  assert(filename, "Expected a soc-composer VSIX for the current version or a single VSIX in vscode-ext/out");
-  return { archive: path.join(outputDir, filename), version: filename.slice("soc-composer-".length, -".vsix".length) };
+  const archive = path.join(outputDir, `chip-composer-${version}.vsix`);
+  assert(fs.existsSync(archive), `Build ${path.basename(archive)} into vscode-ext/out first`);
+  return { archive, version };
 }
 
 function run(program, args, env, timeoutMs, name) {
@@ -87,13 +84,13 @@ async function main() {
   }
   assert(cli, "VS Code CLI was not found. Set VSCODE_CLI to an executable path.");
   const { archive, version } = findVsix();
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "soc-composer-host-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "chip-composer-host-"));
   try {
     const userData = path.join(temp, "user-data");
     const extensions = path.join(temp, "extensions");
     const isolated = ["--user-data-dir", userData, "--extensions-dir", extensions];
     if (process.platform === "linux" && process.getuid() === 0) isolated.push("--no-sandbox");
-    const env = { ...process.env };
+    const env = { ...process.env, CHIP_COMPOSER_TEST_VERSION: version };
     delete env.VSCODE_IPC_HOOK_CLI;
     delete env.VSCODE_PORTABLE;
     delete env.ELECTRON_RUN_AS_NODE;
@@ -114,7 +111,7 @@ async function main() {
     const suite = path.join(fixture, "hostSuite.js");
     fs.copyFileSync(path.join(__dirname, "hostSuite.js"), suite);
     fs.writeFileSync(path.join(fixture, "package.json"), JSON.stringify({
-      name: "soc-composer-host-tests",
+      name: "chip-composer-host-tests",
       publisher: "local-test",
       version: "0.0.0",
       engines: { vscode: "^1.90.0" },

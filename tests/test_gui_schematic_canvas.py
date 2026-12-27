@@ -265,6 +265,7 @@ def test_exports_png_and_both_svg_renderers(preview, tmp_path, monkeypatch):
 
 def _check_svg(svg):
     assert svg.read_bytes().startswith(b"<svg")
+    assert b"stroke-dasharray" not in svg.read_bytes()
     root = ET.parse(svg).getroot()
     assert root.tag == "{http://www.w3.org/2000/svg}svg"
     # Qt SVG emits separate text runs for glyphs drawn with fallback fonts.

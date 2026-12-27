@@ -1,8 +1,8 @@
-# SoC Composer for VS Code in five minutes
+# Chip Composer for VS Code in five minutes
 
 ## 1. Install and open the demo
 
-Use VS Code 1.90 or newer and install `uv`. Download the SoC Composer v2.0 `soc-composer-*.vsix` and check out the corresponding tag so the extension and Python backend match. [SoC Composer releases](https://github.com/TJU-ICLearner/soc-composer/releases)
+Use VS Code 1.90 or newer and install `uv`. Download the Chip Composer v3.0.0 `chip-composer-*.vsix` and check out the corresponding tag so the extension and Python backend match. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
 
 In VS Code, run **Extensions: Install from VSIX...** and select the downloaded file. Run the following command in a terminal at the repository root.
 
@@ -12,7 +12,7 @@ uv sync
 
 This creates the Python 3.12 environment in `.venv`. For the lint step, install Verilator and confirm `verilator --version` works in the environment that launches VS Code. The extension runs in a trusted workspace.
 
-Open the repository as a folder in VS Code. Open [`examples/subsys_demo/peri_subsys_top.sv`](../examples/subsys_demo/peri_subsys_top.sv) and click **⚡ Preview Canvas** in the editor title bar. The same action is available as **SoC Composer: Preview Canvas** in the Command Palette.
+Open the repository as a folder in VS Code. Open [`examples/subsys_demo/peri_subsys_top.sv`](../examples/subsys_demo/peri_subsys_top.sv) and click **⚡ Preview Canvas** in the editor title bar. The same action is available as **Chip Composer: Preview Canvas** in the Command Palette.
 
 ## 2. Trace the subsystem
 
@@ -29,7 +29,7 @@ Open the repository as a folder in VS Code. Open [`examples/subsys_demo/peri_sub
 ## 4. Find, share, and lint
 
 1. Focus the canvas and press **⌘F** (**Ctrl+F** on Windows/Linux). Search for `u_dma`, `paddr`, or a net name and select a result to locate it on the canvas.
-2. In the Command Palette, choose **SoC Composer: Export Schematic as SVG** (vector) or **SoC Composer: Export Schematic as PNG** (raster) and select an output file.
-3. Click **Verilator** in the toolbar or run **SoC Composer: Run Verilator Lint**. The unmodified demo should show **Verilator PASS**. Open **Problems** or the **SoC Composer** output channel if lint reports a problem.
+2. In the Command Palette, choose **Chip Composer: Export Schematic as SVG** (vector) or **Chip Composer: Export Schematic as PNG** (raster) and select an output file.
+3. Click **Verilator** in the toolbar or run **Chip Composer: Run Verilator Lint**. The unmodified demo should show **Verilator PASS**. Open **Problems** or the **Chip Composer** output channel if lint reports a problem.
 
 See the [User Manual](SoC_Composer_User_Manual.md) for schema fields, DRC fixes, shortcuts, and backend setup.

@@ -37,6 +37,7 @@ from rtl_studio.generator.wrapper_gen import (
 from rtl_studio.parser.dependency import RTL_SUFFIXES, collect_rtl_files, order_files
 from rtl_studio.parser.hierarchy import analyze_hierarchy
 from rtl_studio.parser.ipxact import ipxact_to_ip_package, ipxact_to_module_info, parse_ipxact_file
+from rtl_studio.parser.primitive_filter import PrimitiveFilterConfig
 from rtl_studio.parser.slang_parser import _compile, _line_at, _path_at, _read_sources, parse_files
 
 
@@ -894,6 +895,15 @@ def _load_yaml(text, path):
         )
     if "regions" in doc.root:
         project.regions = normalize_regions([_mapping(node) for node in doc.sequence("regions")])
+    if "primitive_filter" in doc.root:
+        config = {key: node.plain() for key, node in doc.map("primitive_filter").items()}
+        for key in ("presets", "patterns", "exclude_patterns"):
+            if key in config:
+                config[key] = _string_seq(config[key], f"primitive_filter.{key}")
+        for key in ("enabled", "case_sensitive"):
+            if key in config:
+                config[key] = _boolean(config[key])
+        project.primitive_filter = PrimitiveFilterConfig.from_dict(config)
     if "bus_templates" in doc.root:
         project.bus_templates = [parse_bus_template_dict(_mapping(node)) for node in doc.sequence("bus_templates")]
     if "naming" in doc.root:
@@ -1041,7 +1051,7 @@ def read_project_text(path):
 def find_sub_spec(source_file, module):
     if not source_file:
         return None
-    suffixes = (".soc.yaml", ".composer.yaml", ".stitch.yaml")
+    suffixes = (".chip.yaml", ".soc.yaml", ".composer.yaml", ".stitch.yaml")
     directory = Path(source_file).resolve().parent
     preferred = [directory / f"{module}{suffix}" for suffix in suffixes]
     siblings = sorted(path for path in directory.glob("*.yaml") if path.name.endswith(suffixes))
@@ -1321,7 +1331,8 @@ def reconcile_wrapper(project, imported):
     project.concats = imported.concats
 
 
-def load_stitch_yaml(path: str | Path, *, text_override: str | None = None) -> LoadedSpec:
+def load_spec(path: str | Path, *, text_override: str | None = None) -> LoadedSpec:
+    """Load a Chip Composer manifest or a compatible legacy project."""
     path = Path(path).resolve() if text_override is None else Path(os.path.abspath(path))
     text = read_project_text(path) if text_override is None else text_override
     if is_legacy_text(path, text):
@@ -1332,6 +1343,9 @@ def load_stitch_yaml(path: str | Path, *, text_override: str | None = None) -> L
     code = render_wrapper(project)
     return LoadedSpec(project, path, lines, _wrapper_lines(project, code), code, warnings,
                       lossless=getattr(project, "lossless", True))
+
+
+load_stitch_yaml = load_spec
 
 
 def _relative(base, path):
@@ -1506,6 +1520,7 @@ def _sections(project, base):
             },
         },
         "layout": getattr(project, "saved_positions", None),
+        "primitive_filter": project.primitive_filter.to_dict() if project.primitive_filter is not None else None,
         "regions": {
             region["id"]: {"id": region["id"], "label": region["label"], "nodes": list(region["nodes"])}
             for region in getattr(project, "regions", ())
@@ -1580,7 +1595,7 @@ def _render_entries(section, entries):
         for name, position in entries.items():
             x, y = (_scalar(position[axis]) for axis in ("x", "y"))
             yield f"  {_scalar(name)}: {{ x: {x}, y: {y} }}"
-    elif section == "naming":
+    elif section in ("naming", "primitive_filter"):
         for key, value in entries.items():
             yield f"  {_scalar(key)}: {_scalar(value)}"
     elif section == "bus_templates":
@@ -1612,7 +1627,7 @@ def _render_entries(section, entries):
 
 def _render_section(section, entries):
     if not entries:
-        empty = "{}" if section in ("ips", "packages", "layout", "naming") else "[]"
+        empty = "{}" if section in ("ips", "packages", "layout", "naming", "primitive_filter") else "[]"
         return [f"{section}: {empty}"]
     return [f"{section}:", *_render_entries(section, entries)]
 
@@ -1659,7 +1674,7 @@ def _dump_legacy(project, path):
 
 
 def _original_entries(doc, section, loaded, original):
-    if section in ("ips", "packages", "layout", "naming"):
+    if section in ("ips", "packages", "layout", "naming", "primitive_filter"):
         for name, node in doc.map(section).items():
             yield node, [name]
     elif section == "bus_templates":

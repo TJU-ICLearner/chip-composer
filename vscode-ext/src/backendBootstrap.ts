@@ -21,7 +21,7 @@ interface BootstrapOptions extends ManagedRuntimeLocation {
   execFile?: ExecFile;
 }
 
-const installerMarker = ".soc-composer-installer";
+const installerMarker = ".chip-composer-installer";
 const pythonVersionCheck = "import sys; raise SystemExit(not ((3, 12) <= sys.version_info[:2] < (3, 14)))";
 
 export async function bootstrapManagedBackend(options: BootstrapOptions): Promise<{ pythonPath: string; installer: Installer }> {
@@ -31,7 +31,7 @@ export async function bootstrapManagedBackend(options: BootstrapOptions): Promis
   const runtimeDirectory = dirname(venv);
   const controller = new AbortController();
   const { signal } = controller;
-  const cancel = () => controller.abort(new Error("SoC Composer backend setup was cancelled."));
+  const cancel = () => controller.abort(new Error("Chip Composer backend setup was cancelled."));
   const cancellation = token?.onCancellationRequested(cancel);
   if (token?.isCancellationRequested) cancel();
 
@@ -48,7 +48,7 @@ export async function bootstrapManagedBackend(options: BootstrapOptions): Promis
   });
   const run = (executable: string, args: string[]) => {
     signal.throwIfAborted();
-    output.appendLine(`[SoC Composer] ${executable} ${args.join(" ")}`);
+    output.appendLine(`[Chip Composer] ${executable} ${args.join(" ")}`);
     return new Promise<void>((resolveCommand, reject) => {
       const stop = () => child.kill("SIGKILL");
       const child = execFile(executable, args, {
@@ -79,7 +79,7 @@ export async function bootstrapManagedBackend(options: BootstrapOptions): Promis
         return { pythonPath, installer };
       } catch (error) {
         signal.throwIfAborted();
-        output.appendLine(`[SoC Composer] Rebuilding the managed backend. ${String(error)}`);
+        output.appendLine(`[Chip Composer] Rebuilding the managed backend. ${String(error)}`);
       }
     }
 
@@ -90,7 +90,7 @@ export async function bootstrapManagedBackend(options: BootstrapOptions): Promis
     });
     const wheels = entries.filter((entry) => entry.isFile() && /^rtl_studio-.+\.whl$/.test(entry.name));
     if (wheels.length !== 1 || !entries.some((entry) => entry.isFile() && entry.name === "requirements.txt")) {
-      throw new Error("The bundled SoC Composer wheel or requirements.txt is missing. Reinstall the SoC Composer extension.");
+      throw new Error("The bundled Chip Composer wheel or requirements.txt is missing. Reinstall the Chip Composer extension.");
     }
     const dependencies = [join(bundle, wheels[0].name), "-r", join(bundle, "requirements.txt")];
 
@@ -146,12 +146,12 @@ export async function bootstrapManagedBackend(options: BootstrapOptions): Promis
           renameSync(backup, venv);
         } catch (restoreError) {
           preserveBackup = true;
-          output.appendLine(`[SoC Composer] The previous runtime is still at ${backup}. ${String(restoreError)}`);
+          output.appendLine(`[Chip Composer] The previous runtime is still at ${backup}. ${String(restoreError)}`);
         }
       }
       throw error;
     }
-    output.appendLine(`[SoC Composer] Managed backend installed with ${installer}.`);
+    output.appendLine(`[Chip Composer] Managed backend installed with ${installer}.`);
     return { pythonPath, installer };
   } finally {
     cancellation?.dispose();

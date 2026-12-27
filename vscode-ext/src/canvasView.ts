@@ -13,7 +13,7 @@ export class CanvasView implements vscode.Disposable {
   private sessionId?: string;
   private progress?: Extract<CanvasMessage, { type: "openProgress" }>;
   private readonly pendingMessages: PendingMessage[] = [];
-  private title = "SoC Composer";
+  private title = "Chip Composer";
   private subscriptions: vscode.Disposable[] = [];
 
   constructor(
@@ -110,14 +110,14 @@ export class CanvasView implements vscode.Disposable {
     if (assetStats.some((result) => result.status === "rejected" || result.value.type !== vscode.FileType.File)) {
       return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'">
-<title>SoC Composer Canvas</title></head><body><main><h1>IP Canvas</h1>
+<title>Chip Composer Canvas</title></head><body><main><h1>IP Canvas</h1>
 <p>This extension build does not include the canvas assets.</p></main></body></html>`;
     }
     const nonce = randomBytes(24).toString("base64");
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-${nonce}'; style-src ${webview.cspSource}; style-src-attr 'unsafe-inline'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource}">
-<title>SoC Composer Canvas</title><link rel="stylesheet" href="${webview.asWebviewUri(style)}">
+<title>Chip Composer Canvas</title><link rel="stylesheet" href="${webview.asWebviewUri(style)}">
 </head><body><div id="root"></div><script nonce="${nonce}" type="module" src="${webview.asWebviewUri(script)}"></script></body></html>`;
   }
 

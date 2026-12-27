@@ -129,6 +129,8 @@ export interface SurgicalPatchResult {
 }
 
 export interface PinPort {
+  clockDomain?: string;
+  resetDomain?: string;
   endpoint: string;
   portName: string;
   direction: 'INPUT' | 'OUTPUT' | 'INOUT';
@@ -155,6 +157,19 @@ export interface BusGroup {
   pins: PinPort[];
 }
 
+export interface CanvasFsmInfo {
+  module_name: string;
+  fsm_name: string;
+  state_var: string;
+  next_state_var: string | null;
+  reset_state: string | null;
+  source_file: string | null;
+  line: number | null;
+  states: { name: string; is_reset: boolean; is_reachable: boolean; is_deadlock: boolean; line: number | null }[];
+  transitions: { src: string; dst: string; condition: string; line: number | null }[];
+  issues: { code: string; severity: 'ERROR' | 'WARNING'; message: string; state: string | null; line: number | null }[];
+}
+
 export interface CanvasNode {
   parameters?: Parameter[];
   id: string;
@@ -173,10 +188,22 @@ export interface CanvasNode {
   childCount?: number;
   subSpecPath?: string;
   clockDomains?: string[];
+  resetDomains?: string[];
+  cdcSyncKind?: string | null;
+  fsms?: CanvasFsmInfo[];
   regionId?: string;
 }
 
-export interface EdgeMember {
+interface EdgeDomains {
+  clockDomain?: string;
+  resetDomain?: string;
+  cdcCrossing?: { sourceDomain: string; targetDomain: string; suggestion?: string };
+  cdcClassification?: 'planned' | 'unplanned';
+  cdcKind?: string;
+  rdcCrossing?: { srcResetDomain: string; dstResetDomain: string; classification: 'planned' | 'unplanned'; waived: boolean };
+}
+
+export interface EdgeMember extends EdgeDomains {
   connId?: string;
   netId?: string;
   netName?: string;
@@ -192,7 +219,7 @@ export interface EdgeMember {
   mappingLabel: string;
 }
 
-export interface CanvasEdge {
+export interface CanvasEdge extends EdgeDomains {
   id: string;
   netId: string;
   netName: string;
@@ -220,7 +247,6 @@ export interface CanvasEdge {
   isInout: boolean;
   signalKind?: SignalKind;
   interfaceType?: string;
-  cdcCrossing?: { sourceDomain: string; targetDomain: string; suggestion?: string };
   isStale: boolean;
   hasError: boolean;
   hasWarning: boolean;
@@ -244,6 +270,7 @@ export interface HierarchyContext {
 }
 
 export interface CanvasState {
+  domainSummary?: { clockDomains: string[]; resetDomains: string[]; filteredPrimitiveCount: number };
   issues?: Issue[];
   concats?: { target: string; sources: string[]; verilogLine?: number }[];
   protocolVersion: 2;

@@ -467,7 +467,7 @@ def export_project_ipxact(
     wrapper_file: str | None = None,
     description: str = "",
 ) -> str:
-    """Export a SoC Composer Project top-level wrapper as IEEE 1685 IP-XACT XML."""
+    """Export a Chip Composer Project top-level wrapper as IEEE 1685 IP-XACT XML."""
     top_name = getattr(project, "top_module_name", None) or project.settings.top_module_name
     language = getattr(project, "hdl_lang", None) or project.settings.wrapper_language
     _, _, default_file_type = _language_metadata(language, wrapper_file)
@@ -482,7 +482,7 @@ def export_project_ipxact(
     ordered_ports = sorted(project.top_ports.values(), key=lambda item: (item.order, item.port_name))
     top_parameters = list(getattr(project, "top_parameters", []) or [])
     bus_interfaces = _infer_project_bus_interfaces(project)
-    effective_desc = description or f"SoC Composer project {project.project_name} ({top_name})"
+    effective_desc = description or f"Chip Composer project {project.project_name} ({top_name})"
 
     return _build_component_xml(
         vlnv=IpxactVlnv(vendor=vendor, library=library, name=top_name, version=version),

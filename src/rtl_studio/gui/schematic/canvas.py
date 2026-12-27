@@ -30,12 +30,10 @@ _WIRE_COLORS = {
 }
 
 
-def _stroke(color, width, dashed=False):
+def _stroke(color, width):
     pen = QPen(QColor(color), width)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    if dashed:
-        pen.setStyle(Qt.PenStyle.DashLine)
     return pen
 
 
@@ -200,7 +198,7 @@ class _WireItem(QGraphicsPathItem):
         colors = _WIRE_COLORS.get(palette.mode, _WIRE_COLORS["dark"])
         color = palette.status_stale if wire.is_stale else colors[wire.color_index % len(colors)]
         width = 5 if wire.is_bundle else 2
-        self.setPen(_stroke(color, width, wire.is_stale))
+        self.setPen(_stroke(color, width))
 
         self._halo = _shape(self, route, pen=_stroke(palette.bg_window, width + 6))
         self._halo.setFlag(self.GraphicsItemFlag.ItemStacksBehindParent)
@@ -579,7 +577,7 @@ class SchematicCanvasView(QGraphicsView):
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
         if self._preview is not None:
-            pen = _stroke(self._palette.accent_hover, 2, dashed=True)
+            pen = _stroke(self._palette.accent_hover, 2)
             pen.setCosmetic(True)
             painter.setPen(pen)
             painter.drawPath(self._preview)
@@ -686,8 +684,6 @@ class SchematicCanvasView(QGraphicsView):
                     **_svg_brush(pen.brush(), "stroke"), "stroke-width": _svg_numbers(pen.widthF()),
                     "stroke-linecap": "round", "stroke-linejoin": "round",
                 } if pen.style() != Qt.PenStyle.NoPen else {}
-                if pen.style() == Qt.PenStyle.DashLine:
-                    stroke["stroke-dasharray"] = _svg_numbers(*(part * pen.widthF() for part in pen.dashPattern()))
                 ET.SubElement(root, "path", {
                     **opacity, **fill, **stroke, "d": _svg_path(item.mapToScene(item.path())),
                 })

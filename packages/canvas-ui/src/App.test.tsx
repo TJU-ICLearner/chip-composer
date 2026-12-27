@@ -698,7 +698,7 @@ it('switches color overlays, isolates domains, and exports solid CDC and RDC in 
   expect(container.querySelectorAll('.cdc-halo')).toHaveLength(2);
   expect(container.querySelectorAll('.rdc-halo')).toHaveLength(1);
   const wire = (id: string) => container.querySelector<SVGPathElement>(`path[id="${id}"]`)!;
-  expect(wire('demo_planned').style.stroke).toBe('#087e9b');
+  expect(wire('demo_planned').style.stroke).toBe('#087852');
   expect(wire('demo_unplanned').style.stroke).toBe('#bc2547');
 
   fireEvent.click(screen.getByRole('button', { name: 'Clock' }));

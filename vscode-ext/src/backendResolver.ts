@@ -26,7 +26,7 @@ export function venvPythonPath(venvDirectory: string): string {
 
 export function managedPythonPath(globalStoragePath: string, extVersion: string): string {
   if (!extVersion || extVersion === "." || extVersion === ".." || /[\\/:]/.test(extVersion)) {
-    throw new Error("Invalid SoC Composer extension version.");
+    throw new Error("Invalid Chip Composer extension version.");
   }
   return venvPythonPath(join(globalStoragePath, "runtime", extVersion, "venv"));
 }

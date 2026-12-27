@@ -1,37 +1,35 @@
-# SoC Composer v2.4.0
+# Chip Composer v3.0.0
 
-SoC Composer is an RTL-first IP and SoC integration workbench for VS Code. Right-click **any folder, filelist (`.f`), Verilog/SystemVerilog file, or IEEE 1685 IP-XACT XML** in the Explorer to open an interactive schematic with zero prior configuration and zero disk pollution. The Python backend elaborates RTL with `pyslang`, runs safe preview-before-apply stitching with custom team bus templates and naming/header conventions, reports integration & CDC DRC, supports surgical AST-range RTL patching and first-class SystemVerilog interfaces, exports one-click Design Review Packs (Markdown + standalone HTML + SVG), and lints generated wrappers with Verilator.
+Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock and reset crossings, and runs Verilator on generated wrappers.
 
-## What's new in v2.4.0
+## What's new in v3.0.0
 
-- **Custom Bus Protocol Templates & Team Naming/Header Conventions (`project.getTeamConventions` / `project.saveTeamConventions`)**: Define team-specific private bus protocols (`bus_templates:`) and RTL naming/header rules (`naming:`) in `.soc.yaml`. Custom protocols are automatically recognized as bundled bus groups on Canvas, matched during Smart Auto-Connect / Auto-Stitch, and custom team copyright/author headers & net naming templates are emitted into lint-clean `.v`/`.sv` wrappers.
-- **IEEE 1685 IP-XACT XML Import & Export (`project.importIpxact` / `project.exportIpxact`)**: Import IEEE 1685-2009 (`spirit:`) and 1685-2014 (`ipxact:`) component XML files directly from the Command Palette or Explorer context menu (right-click `.xml`), and export SoC Composer top wrappers with inferred VLNV, ports, parameters, and bus interfaces to IEEE 1685-2014 or 1685-2009 XML.
-- **One-Click Design Review Pack Export (`project.exportReviewPack`)**: Export a complete sign-off Design Review Pack—GitHub-Flavored Markdown, standalone print-ready HTML, and solid-wire SVG architecture diagram (using the live Canvas SVG when triggered from the toolbar)—covering Executive KPIs, Top-Level Pinout, IP Hierarchy, SV Interfaces, Tie Values (`Tie 值`), Intentional NC (`⊘ NC`), DRC/CDC sign-off audit, and unconnected port checklist in English and Chinese.
-- **Bundled Python backend & strict release gates**: Ships with an auto-bootstrapped backend wheel inside the VSIX (`soc-composer-2.4.0.vsix`) verified by strict Verilator 5.050 and VS Code Extension Host checks.
+- **Chip Composer project manifests** use `.chip.yaml`. Existing `.soc.yaml` and `.stitch.yaml` projects open and save with the same YAML schema.
+- **Clock and reset domains** use IEEE 1800 attributes such as `(* chip_clk = "clk_core", chip_rstn = "rst_core_n" *)` on a port and `(* chip_cdc = "async_fifo" *)` on a module. Planned CDC is informational. Direct unplanned CDC and RDC are warnings and support scoped waivers.
+- **Tri-mode Canvas** switches among semantic, clock-domain, and reset-domain colors. Each hierarchy level remembers its pan and zoom. All signal wires use solid strokes, and Tie and ⊘ NC appear as external socket stubs.
+- **FSM static linter and ASIC primitive filter** surface reset, reachability, and deadlock findings from the state diagram. The optional `primitive_filter` block hides selected standard-cell or helper modules from the hierarchy.
+- **Design Review Pack** exports a standalone HTML report, Markdown, and solid-wire SVG in English or Chinese. The sign-off table includes CDC and RDC alongside an FSM static audit.
+- **[Digital IC showcase](examples/v30_chip_composer_demo/README.md)** opens the dual-clock `chip_core_top.chip.yaml` reference design. Explore the async FIFO, raw status crossing, controller FSM, UART upgrade, and IP-XACT timer.
 
-## Feature matrix
+## Integration workflow
 
-| Priority | Area | Capabilities |
-| --- | --- | --- |
-| P0 | Zero-config Smart Open & IP-XACT | Right-click any folder, `.f` filelist, RTL file, or IEEE 1685 IP-XACT `.xml` to inspect or compose IPs in memory with zero disk pollution, virtual RTL preview, and non-destructive Save As `.soc.yaml`. |
-| P0 | Safe wiring, custom buses & verification | Preview-before-apply Auto-Stitch review drawer; match APB, AHB, Wishbone, AXI, AXI-Lite, AXI-Stream, SRAM, FIFO, and custom team `bus_templates` bundles; custom team RTL header & net `naming` rules; first-class SystemVerilog `interface` / `modport` bindings; automatic clock-domain CDC crossing detection; strict Verilog/SV tie-off validation, DRC quick fixes, and Verilator 5.050 lint. |
-| P1 | Instance, parameter, and canvas editing | Rename, duplicate, and remove instances; live parameter elaboration preview with `ParameterMeta`; per-card `PinFilter`; collapsible Subsystem `RegionNode` groups & `< 0.55` LOD mode; IP Upgrade Sync Diff migration; surgical AST-range RTL patching; signal tracing and persistent manual layouts. |
-| P1 | Glue logic | Invert directed connections and concatenate ordered source signals into a sink with solid `ConcatNode` wires and deterministic HDL emission. |
-| P2 | Exchange, IP-XACT & Design Review Pack | One-click Design Review Pack export (Markdown, standalone HTML, solid-wire SVG in EN/ZH). Import/export IEEE 1685-2009/2014 IP-XACT XML and CSV/YAML/JSON connection tables. Export schematic snapshots as SVG or PNG. Search the canvas, filter signal classes, and switch between Light and Dark themes or English and Chinese UI. |
+- **Custom bus templates and team naming** configure private protocols in `bus_templates` and RTL headers and net naming in `naming`. Canvas recognizes matching bundles, and Auto-Stitch uses them to propose connections.
+- **IEEE 1685 IP-XACT XML Import & Export (`project.importIpxact` / `project.exportIpxact`)**: Import IEEE 1685-2009 (`spirit:`) and 1685-2014 (`ipxact:`) component XML files directly from the Command Palette or Explorer context menu (right-click `.xml`), and export Chip Composer top wrappers with inferred VLNV, ports, parameters, and bus interfaces to IEEE 1685-2014 or 1685-2009 XML.
+- **Canvas editing** supports parameter previews, subsystem regions, IP Upgrade Sync Diff, surgical RTL patching, signal tracing, concatenation, and inversion. Export schematics as SVG or PNG and exchange connections as CSV, YAML, or JSON.
 
 ## Quickstart
 
-Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `soc-composer-2.4.0.vsix` and use the matching repository tag. [SoC Composer releases](https://github.com/TJU-ICLearner/soc-composer/releases)
+Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.0.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
 
 From the repository root, install the backend and the downloaded extension. Use the VSIX path on your machine if it is in a different folder.
 
 ```sh
 uv sync --frozen --python 3.12
-code --install-extension ./soc-composer-2.4.0.vsix
+code --install-extension ./chip-composer-3.0.0.vsix
 code .
 ```
 
-Try **Zero-Config Smart Open** by right-clicking `examples/multi_ip_import_demo/{ip_a_mac,ip_b_sensor,loose_rtl}` and choosing **Open with SoC Composer**—all 4 top IPs (`mac_top`, `sensor_hub`, `pwm_top`, `watchdog`) open in an in-memory draft without touching any source folder. Or open `examples/subsys_demo/peri_subsys_top.sv` and choose **Preview Canvas** to explore a 6-IP subsystem, drill into `u_dma -> u_fifo -> u_mem`, and run **SoC Composer: Run Verilator Lint**.
+Try **Zero-Config Smart Open** by right-clicking `examples/multi_ip_import_demo/{ip_a_mac,ip_b_sensor,loose_rtl}` and choosing **Open with Chip Composer**—all 4 top IPs (`mac_top`, `sensor_hub`, `pwm_top`, `watchdog`) open in an in-memory draft without touching any source folder. Or open `examples/subsys_demo/peri_subsys_top.sv` and choose **Preview Canvas** to explore a 6-IP subsystem, drill into `u_dma -> u_fifo -> u_mem`, and run **Chip Composer: Run Verilator Lint**.
 
 - **[v2.3 + v2.4 All-Features Showcase Demo](examples/v24_showcase_demo/README.md)**: Open `examples/v24_showcase_demo/soc_showcase_top.soc.yaml` to try collapsible Subsystem Regions, SystemVerilog `interface/modport` bindings (`apb_if`, `axis_if`), dual-clock CDC crossing (`clk_fast -> clk_slow`), interactive IP Upgrade Sync Diff (`uart_peri` v1 → v2), IEEE 1685-2014 IP-XACT XML import, custom bus templates & team header conventions, and one-click Design Review Pack export.
 - [Quickstart and demo walkthrough](docs/SoC_Composer_Quickstart.md)
@@ -55,6 +53,9 @@ uv sync --frozen --extra gui
 QT_QPA_PLATFORM=offscreen uv run pytest -q
 (cd packages/canvas-ui && npm ci && npm test && npm run build)
 (cd vscode-ext && npm ci && npm run compile && npm test)
+./scripts/build_vsix.sh
+uv run python scripts/verify_v21.py --strict --require-verilator 5.050
+node vscode-ext/test/runHost.js
 ```
 
-SoC Composer is available under the [MIT License](LICENSE).
+Chip Composer is available under the [MIT License](LICENSE).

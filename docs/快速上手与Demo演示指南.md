@@ -1,6 +1,6 @@
 # RTL Integration Studio 快速上手与 Demo 演示指南
 
-> **一句话定位**：面向 IC/FPGA 前端工程师的**结构级 RTL 顶层集成工作台**——基于 Slang 编译器前端精确解析参数化 SystemVerilog/Verilog，以防误触信号工作台、交互式可拖拽 Schematic、智能批量连线、14 条 DRC 与 Verilator 秒级闭环校验，替代易错的手工 Top Wrapper 拼接。
+> **一句话定位**：面向 数字 IC/ASIC 前端工程师的**结构级 RTL 顶层集成工作台**——基于 Slang 编译器前端精确解析参数化 SystemVerilog/Verilog，以防误触信号工作台、交互式可拖拽 Schematic、智能批量连线、14 条 DRC 与 Verilator 秒级闭环校验，替代易错的手工 Top Wrapper 拼接。
 >
 > 本文面向**新用户 5 分钟跑通**与**团队/客户/领导 10 分钟现场 Demo 演示**；如需完整字段 Schema、14 条 DRC 规则明细与高级配置，请参阅同目录 [《用户使用说明书_完整版.md》](./用户使用说明书_完整版.md)。
 

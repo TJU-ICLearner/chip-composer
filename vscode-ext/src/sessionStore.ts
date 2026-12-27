@@ -5,7 +5,7 @@ import * as vscode from "vscode";
 import { isMissing, writeTextAtomically } from "./projectPaths";
 import type { Doc, SessionContext, Snapshot } from "./types";
 
-export const PREVIEW_SCHEME = "soc-composer-preview";
+export const PREVIEW_SCHEME = "chip-composer-preview";
 
 export function sameContext(left: SessionContext | undefined, right: SessionContext | undefined): boolean {
   return Boolean(left && right && left.sessionId === right.sessionId && left.revision === right.revision
@@ -15,7 +15,7 @@ export function sameContext(left: SessionContext | undefined, right: SessionCont
 
 export function logicalDraftPath(directory: string): string {
   // This path is only the base for backend relative references.
-  return resolve(directory, `.soc-composer-${randomUUID()}.soc.yaml`);
+  return resolve(directory, `.chip-composer-${randomUUID()}.chip.yaml`);
 }
 
 export class PreviewStore implements vscode.TextDocumentContentProvider, vscode.Disposable {
@@ -56,8 +56,8 @@ export async function saveDraftAs(
   doc: Doc,
   prepare: (destination: string) => Promise<Snapshot & { outputPath: string }>,
 ): Promise<{ result: Snapshot & { outputPath: string }; destination: string }> {
-  if (uri.scheme !== "file" || !/\.soc\.yaml$/i.test(uri.fsPath)) {
-    throw new Error("Choose a new local filename ending in .soc.yaml.");
+  if (uri.scheme !== "file" || !/\.(?:chip|soc|composer|stitch)\.yaml$/i.test(uri.fsPath)) {
+    throw new Error("Choose a local .chip.yaml, .soc.yaml, .composer.yaml, or .stitch.yaml project filename.");
   }
   const directory = await realpath(dirname(uri.fsPath));
   const destination = resolve(directory, basename(uri.fsPath));
@@ -102,6 +102,6 @@ export async function readOutput(path: string): Promise<ManagedOutput> {
 export async function assertManagedOutput(expected: ManagedOutput): Promise<void> {
   const actual = await readOutput(expected.path);
   if (actual.device !== expected.device || actual.inode !== expected.inode || actual.text !== expected.text) {
-    throw new Error("The RTL output changed outside SoC Composer. Review the preview before publishing.");
+    throw new Error("The RTL output changed outside Chip Composer. Review the preview before publishing.");
   }
 }

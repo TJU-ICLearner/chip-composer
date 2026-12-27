@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "rtl-studio"
 version = "0.1.0"
-description = "SoC Composer Python backend for RTL integration, wrapper generation, and design checks"
+description = "Chip Composer Python backend for RTL integration, wrapper generation, and design checks"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,8 +13,8 @@ requires-python = ">=3.12,<3.14"
 dependencies = ["pyslang>=12.2", "jinja2>=3.1", "pyyaml>=6.0"]
 
 [project.urls]
-Repository = "https://github.com/TJU-ICLearner/soc-composer"
-Issues = "https://github.com/TJU-ICLearner/soc-composer/issues"
+Repository = "https://github.com/TJU-ICLearner/chip-composer"
+Issues = "https://github.com/TJU-ICLearner/chip-composer/issues"
 
 [project.optional-dependencies]
 gui = ["PySide6"]

@@ -4,8 +4,9 @@ import re
 from collections import defaultdict
 from functools import cached_property
 
-from rtl_studio.checker.cdc import analyze_clock_domains
+from rtl_studio.checker.cdc import analyze_domains
 from rtl_studio.checker.drc import DrcReport, DrcSeverity
+from rtl_studio.checker.fsm import extract_project_fsms
 from rtl_studio.core.bus_templates import resolve_bus_templates, resolve_naming_convention
 from rtl_studio.core.models import (
     ConnectionStatus, InstanceStatus, NetStatus, NetType, PortDirection, WidthMapping, parse_endpoint_ref,
@@ -14,6 +15,7 @@ from rtl_studio.core.smart_wiring import allowed_width_mappings, detect_bus_grou
 from rtl_studio.core.sv_interface import parse_interface_port
 from rtl_studio.generator.wrapper_gen import has_intentional_float_waiver
 from rtl_studio.parser.hierarchy import analyze_hierarchy, analyze_project_hierarchy
+from rtl_studio.parser.primitive_filter import filter_hierarchy_dict
 from rtl_studio.schematic.builder import _blocks, _mapping_label
 
 from .yaml_spec import LoadedSpec, _clock_kind, find_sub_spec, wrapper_path
@@ -132,10 +134,12 @@ class _HierarchyLookup:
 
 def _ip_tree(project, hierarchy):
     def item(name, source, top, names, roots):
+        children = [_hierarchy(child) for root in roots for child in root.children]
+        filtered, _ = filter_hierarchy_dict({"children": children}, project.primitive_filter)
         return {
             "id": f"ip:{name}", "label": _basename(source) or name, "kind": "ip_package",
             "sourcePath": source, "topModule": top, "inCanvas": bool(names), "instanceNames": names,
-            "hierarchy": [_hierarchy(child) for root in roots for child in root.children],
+            "hierarchy": filtered["children"],
         }
 
     def instances_for(module, package=None):
@@ -212,6 +216,10 @@ def _design_hierarchy(canvas, hierarchy):
 
 def _basename(path):
     return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _reset_name(domain):
+    return domain if domain in (None, "none") else domain.name
 
 
 def _flags(severities):
@@ -360,15 +368,13 @@ class _Canvas:
         for binding in self.project.interface_bindings.values():
             self.interfaces_by_pin[binding.source].append(binding)
             self.interfaces_by_pin[binding.destination].append(binding)
-        self.cdc_report = analyze_clock_domains(self.project)
-        self.cdc_by_conn = {
-            crossing.conn_id: {
-                "sourceDomain": crossing.source_domain,
-                "targetDomain": crossing.target_domain,
-                "suggestion": crossing.suggestion,
-            }
-            for crossing in self.cdc_report.crossings
+        self.domains = analyze_domains(self.project)
+        self.cdc_by_conn = {crossing.conn_id: crossing for crossing in self.domains.cdc_crossings}
+        self.rdc_by_endpoints = {
+            (crossing.src_endpoint, crossing.dst_endpoint, crossing.net_id): crossing
+            for crossing in self.domains.rdc_crossings
         }
+        self.fsms = extract_project_fsms(self.project)
         self.region_by_node = {}
         for region in getattr(self.project, "regions", ()):
             for node_id in region.get("nodes", ()):
@@ -439,6 +445,7 @@ class _Canvas:
                     "width": pin.width, "range": port.effective_range, "connected": connected,
                     "tieOff": tie, "isFloating": floating, "stale": stale, "yamlLine": yaml, "verilogLine": verilog,
                     "signalKind": min(kinds, key=_SIGNAL_PRIORITY.index),
+                    **self._wire_domains(ref),
                     **flags,
                 })
             groups[node].append({
@@ -454,7 +461,7 @@ class _Canvas:
             instance = self.project.instances.get(node)
             module = self.project.modules.get(instance.module_name) if instance else None
             actual = hierarchy.actual(instance_package(self.project, instance), instance) if instance else None
-            child_count = len(instances[node]["children"]) if instance else 0
+            child_count = len(instances.get(node, {}).get("children", ()))
             sub_spec = find_sub_spec(module.source_file, module.module_name) if module else None
             pins = [pin for group in groups[node] for pin in group["pins"]]
             if instance:
@@ -471,7 +478,6 @@ class _Canvas:
             flags["hasError"] |= block.is_error
             self._index("yaml", yaml, node)
             self._index("verilog", verilog, node)
-            clock_domains = list(self.cdc_report.instance_domains.get(node, ())) if instance else []
             region_id = self.region_by_node.get(node)
             nodes.append({
                 "id": node, "kind": "ip" if instance else block.kind.lower(),
@@ -482,11 +488,43 @@ class _Canvas:
                 "sourceFile": module.source_file if module else "", "sourceLine": module.source_line if module else 0,
                 "hasChildren": bool(child_count or sub_spec), "childCount": child_count,
                 "subSpecPath": str(sub_spec) if sub_spec else "",
-                **({"clockDomains": clock_domains} if clock_domains else {}),
+                **({
+                    "clockDomains": self.domains.instance_clock_domains.get(node, []),
+                    "resetDomains": sorted({_reset_name(domain)
+                                            for domain in self.domains.instance_reset_domains.get(node, ())}),
+                    "cdcSyncKind": self.domains.instance_cdc_kinds.get(node),
+                    "fsms": [fsm.to_dict() for fsm in self.fsms.get(instance.module_name, ())],
+                } if instance else {}),
                 **({"regionId": region_id} if region_id else {}),
                 **flags, "busGroups": groups[node],
             })
         return nodes
+
+    def _wire_domains(self, source, target=None):
+        clocks = self.domains.port_clock_domains
+        resets = self.domains.port_reset_domains
+        fields = {}
+        if clock := clocks.get(source, clocks.get(target)):
+            fields["clockDomain"] = clock
+        if reset := _reset_name(resets.get(source, resets.get(target))):
+            fields["resetDomain"] = reset
+        return fields
+
+    def _edge_domains(self, conn):
+        fields = self._wire_domains(conn.source, conn.destination)
+        if cdc := self.cdc_by_conn.get(conn.conn_id):
+            fields["cdcCrossing"] = {
+                "sourceDomain": cdc.source_domain, "targetDomain": cdc.target_domain, "suggestion": cdc.suggestion,
+            }
+            fields["cdcClassification"] = cdc.classification
+            if cdc.cdc_kind is not None:
+                fields["cdcKind"] = cdc.cdc_kind
+        if rdc := self.rdc_by_endpoints.get((conn.source, conn.destination, conn.net_id)):
+            fields["rdcCrossing"] = {
+                "srcResetDomain": _reset_name(rdc.src_reset_domain), "dstResetDomain": _reset_name(rdc.dst_reset_domain),
+                "classification": rdc.classification, "waived": rdc.waived,
+            }
+        return fields
 
     def _stale(self, conn):
         net = self.project.nets.get(conn.net_id)
@@ -499,7 +537,7 @@ class _Canvas:
             bundled=bundled,
         )
 
-    def _edge(self, connections):
+    def _edge(self, connections, domains):
         first = connections[0]
         net = self.project.nets.get(first.net_id)
         name = net.net_name if net else first.net_id
@@ -531,6 +569,7 @@ class _Canvas:
                 "targetWidth": target_port.width if target_port else None, "invert": bool(conn.invert),
                 "yamlLine": yaml, "verilogLine": target_line or net_line or source_line,
                 "widthMapping": str(conn.width_mapping), "mappingLabel": f"~ {label}".rstrip() if conn.invert else label,
+                **domains,
             })
             member = f"{edge}/{conn.conn_id}" if bundled else edge
             self._index("yaml", yaml, source, edge, member, target, conn.source, conn.destination)
@@ -553,7 +592,6 @@ class _Canvas:
                 "allowedMappings": allowed_width_mappings(source_port, target_port),
                 "invert": bool(first.invert),
             }
-        cdc_crossing = next((self.cdc_by_conn[conn.conn_id] for conn in connections if conn.conn_id in self.cdc_by_conn), None)
         return {
             "id": edge, "netId": first.net_id, "netName": name, "sourceNode": source, "sourceHandle": source_handle,
             "targetNode": target, "targetHandle": target_handle, "sourceEndpoint": first.source,
@@ -568,7 +606,7 @@ class _Canvas:
             "isInout": bool(net and net.net_type == NetType.INOUT),
             "signalKind": min((self._connection_kind(conn, bundled=bundled) for conn in connections),
                               key=_SIGNAL_PRIORITY.index),
-            **({"cdcCrossing": cdc_crossing} if cdc_crossing is not None else {}),
+            **domains,
             "isStale": any(self._stale(conn) for conn in connections), **_flags(severities),
             "yamlLine": members[0]["yamlLine"], "verilogLine": members[0]["verilogLine"],
         }
@@ -613,6 +651,7 @@ class _Canvas:
             "isInout": False,
             "signalKind": "sv_interface",
             "interfaceType": binding.interface_type,
+            **self._wire_domains(binding.source, binding.destination),
             "isStale": False,
             **_flags(severities),
             "yamlLine": yaml_line,
@@ -621,20 +660,26 @@ class _Canvas:
 
     def edges(self, bundle_buses):
         groups = {}
+        domains_by_connection = {}
         for conn in self.project.connections.values():
             if conn.source not in self.handles or conn.destination not in self.handles:
                 continue
             source, target = self.handles[conn.source], self.handles[conn.destination]
             kind = self._connection_kind(conn, bundled=True)
+            domains = domains_by_connection[conn.conn_id] = self._edge_domains(conn)
             if (bundle_buses and "::bus:" in source and "::bus:" in target and
                     not self._stale(conn) and self.project.nets.get(conn.net_id) and
                     conn.width_mapping == WidthMapping.FULL and not conn.invert and
                     kind not in ("inout", "clock", "reset")):
-                key = (source, target)
+                # Keep each bundle's timing metadata valid for every member.
+                signature = tuple((name, tuple(value.items()) if isinstance(value, dict) else value)
+                                  for name, value in domains.items())
+                key = (source, target, signature)
             else:
                 key = conn.conn_id
             groups.setdefault(key, []).append(conn)
-        result = [self._edge(connections) for connections in groups.values()]
+        result = [self._edge(connections, domains_by_connection[connections[0].conn_id])
+                  for connections in groups.values()]
         for binding in self.project.interface_bindings.values():
             if binding.source in self.handles and binding.destination in self.handles:
                 result.append(self._interface_edge(binding))
@@ -673,6 +718,8 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
     project = loaded.project
     hierarchy = _HierarchyLookup(project)
     design_hierarchy = _design_hierarchy(canvas, hierarchy)
+    filtered, filtered_count = filter_hierarchy_dict({"children": design_hierarchy["instances"]}, project.primitive_filter)
+    design_hierarchy["instances"] = filtered["children"]
     nodes = canvas.nodes(design_hierarchy, hierarchy)
     edges = canvas.edges(bundle_buses)
     findings = canvas.findings()
@@ -682,6 +729,13 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
     rtl_path = str(canvas.rtl_path)
     return {
         "protocolVersion": 2, "topModule": top,
+        "domainSummary": {
+            "clockDomains": sorted({name for domains in canvas.domains.instance_clock_domains.values()
+                                    for name in domains}),
+            "resetDomains": sorted({_reset_name(domain) for domains in canvas.domains.instance_reset_domains.values()
+                                    for domain in domains}),
+            "filteredPrimitiveCount": filtered_count,
+        },
         "language": "sv" if language == "systemverilog" else language, "yamlPath": spec_path,
         "wrapperPath": rtl_path, "wrapperCode": loaded.wrapper_code,
         "hierarchyContext": {

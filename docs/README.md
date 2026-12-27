@@ -1,6 +1,6 @@
-# SoC Composer documentation
+# Chip Composer documentation
 
-## SoC Composer (VS Code Extension — Primary)
+## Chip Composer (VS Code Extension — Primary)
 
 | Guide | Use it to |
 | --- | --- |

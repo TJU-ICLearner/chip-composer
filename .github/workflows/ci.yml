@@ -126,7 +126,7 @@ jobs:
 
           extension = Path("vscode-ext")
           version = json.loads((extension / "package.json").read_text())["version"]
-          vsix = extension / "out" / f"soc-composer-{version}.vsix"
+          vsix = extension / "out" / f"chip-composer-{version}.vsix"
           with ZipFile(vsix) as archive:
               if bad_member := archive.testzip():
                   raise SystemExit(f"Corrupt VSIX member: {bad_member}")
@@ -149,6 +149,6 @@ jobs:
         run: xvfb-run -a node vscode-ext/test/runHost.js
       - uses: actions/upload-artifact@v4
         with:
-          name: soc-composer-vsix
-          path: vscode-ext/out/soc-composer-*.vsix
+          name: chip-composer-vsix
+          path: vscode-ext/out/chip-composer-*.vsix
           if-no-files-found: error

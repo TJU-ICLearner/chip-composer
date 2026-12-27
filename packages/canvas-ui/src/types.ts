@@ -143,7 +143,7 @@ type HostFsmInfo = Omit<CanvasFsmInfo, 'moduleName' | 'fsmName' | 'stateVar' | '
 export interface CanvasNode {
   clockDomains?: string[];
   resetDomains?: string[];
-  cdcSyncKind?: string;
+  cdcSyncKind?: string | null;
   fsms?: CanvasFsmInfo[];
   regionId?: string;
   hasChildren?: boolean;

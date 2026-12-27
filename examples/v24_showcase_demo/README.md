@@ -1,6 +1,6 @@
-# SoC Composer v2.3 + v2.4 全特性交互演练场 (`v24_showcase_demo`)
+# Chip Composer v2.3 + v2.4 全特性交互演练场 (`v24_showcase_demo`)
 
-本示例为可直接在 VS Code 中打开、且通过 **Verilator 5.050 `--lint-only -Wall`** 零警告检查的真实 SystemVerilog 演练工程，集中展示了 SoC Composer v2.3 与 v2.4 的核心能力：
+本示例为可直接在 VS Code 中打开、且通过 **Verilator 5.050 `--lint-only -Wall`** 零警告检查的真实 SystemVerilog 演练工程，集中展示了 Chip Composer v2.3 与 v2.4 的核心能力：
 
 - **可折叠 Subsystem 分组**：`Core / DMA Subsystem`（`u_cpu`, `u_dma`）与 `Slow Peripheral Subsystem`（`u_uart`, `u_spi`）
 - **SystemVerilog `interface / modport` 一等紫实线互联**：`apb_if`（`u_cpu.m_apb ↔ u_dma.s_apb`）、`axis_if`（`u_dma.m_axis ↔ u_uart.s_axis`）
@@ -29,7 +29,7 @@ examples/v24_showcase_demo/
 
 ## 快速开始
 
-在 VS Code 中直接打开 [soc_showcase_top.soc.yaml](soc_showcase_top.soc.yaml)（或右键选择 **Open with SoC Composer**），随后按下面 6 个实验逐项体验。
+在 VS Code 中直接打开 [soc_showcase_top.soc.yaml](soc_showcase_top.soc.yaml)（或右键选择 **Open with Chip Composer**），随后按下面 6 个实验逐项体验。
 
 ---
 
@@ -73,7 +73,7 @@ cp examples/v24_showcase_demo/rtl/uart_peri_v1_backup.sv examples/v24_showcase_d
 ### 实验 5：导入 IEEE 1685-2014 IP-XACT XML
 
 1. 在 VS Code 左侧资源管理器中展开 `examples/v24_showcase_demo/ipxact/`。
-2. 右键点击 `ext_timer_1685_2014.xml`，选择 **`SoC Composer: 导入 IP-XACT XML (IEEE 1685)`**。
+2. 右键点击 `ext_timer_1685_2014.xml`，选择 **`Chip Composer: 导入 IP-XACT XML (IEEE 1685)`**。
 3. 观察组件 `acme.soc:peri:ext_timer:1.0`（含 APB Slave `busInterface` 8 路 `portMaps` 及参数化 `CNT_WIDTH=32`）被无损解析并添加到当前工程/画布。
 
 ### 实验 6：一键导出 Design Review Pack（评审包）

@@ -32,7 +32,7 @@ function setupVscode({ showQuickPick, showOpenDialog, showWarningMessage, isTrus
 }
 
 test("normalizeTargets preserves anchor, deduplicates symlinks, handles uppercase extensions, and skips invalid entries", async (t) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-targets-")));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-targets-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const subDir = join(root, "ip_dir");
   await mkdir(subDir);
@@ -78,7 +78,7 @@ test("normalizeTargets preserves anchor, deduplicates symlinks, handles uppercas
 });
 
 test("SmartOpen shows rich QuickPick on ambiguous choose intent and combines multi-selected RTL candidates", async (t) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-choose-")));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-choose-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const ipA = join(root, "mac.sv");
   const ipB = join(root, "pwm.sv");
@@ -151,7 +151,7 @@ test("SmartOpen shows rich QuickPick on ambiguous choose intent and combines mul
 });
 
 test("SmartOpen handles empty scan without creating YAML and retries with Select .f", async (t) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-empty-")));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-empty-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const flist = join(root, "rtl.f");
   await writeFile(flist, "top.sv\n");
@@ -206,7 +206,7 @@ test("SmartOpen handles empty scan without creating YAML and retries with Select
 });
 
 test("SmartOpen cancellation immediately disposes the scan client and untrusted workspaces are rejected", async (t) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-cancel-")));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-cancel-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const sv = join(root, "leaf.sv");
   await writeFile(sv, "module leaf; endmodule\n");

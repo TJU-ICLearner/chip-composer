@@ -239,7 +239,7 @@ export class CanvasPanel implements vscode.Disposable {
       timeoutMs: rpcProjectTimeout,
       log: (message: string) => this.output.append(message),
       allowFallback: async (_executable: string, error: string) => {
-        const choice = await vscode.window.showWarningMessage(`SoC Composer Python could not start. ${error}`,
+        const choice = await vscode.window.showWarningMessage(`Chip Composer Python could not start. ${error}`,
           "Try Auto-Discovery", "Open Settings");
         if (choice === "Open Settings") await vscode.commands.executeCommand("workbench.action.openSettings", "socComposer.pythonPath");
         return choice === "Try Auto-Discovery";
@@ -501,7 +501,7 @@ export class CanvasPanel implements vscode.Disposable {
       state = this.validateState(subProject, state, hierarchyContext);
       yamlText = response.yamlText ?? await readFile(backendPath, "utf8");
     } else if (state.protocolVersion !== 2) {
-      throw new Error("The SoC Composer backend must support canvas protocol version 2.");
+      throw new Error("The Chip Composer backend must support canvas protocol version 2.");
     }
     if (subProject && !subProject.state) await this.captureOutput(subProject, state, response.inputPaths);
     const editor = await this.showRtl(rtlFile, true, subProject, state);
@@ -606,7 +606,7 @@ export class CanvasPanel implements vscode.Disposable {
         }
       } catch (error) {
         if (layoutOnly && isMethodNotFound(error) && !expectedContext) {
-          this.output.appendLine(`[SoC Composer] ${method} failed with Method not found. Backend Python environment is outdated; reload window or point socComposer.pythonPath to an updated backend`);
+          this.output.appendLine(`[Chip Composer] ${method} failed with Method not found. Backend Python environment is outdated; reload window or point socComposer.pythonPath to an updated backend`);
           return;
         }
         throw error;
@@ -827,11 +827,11 @@ export class CanvasPanel implements vscode.Disposable {
       [
         {
           label: "Insert Starter Custom Bus Template & Team Header",
-          description: "Add CUSTOM_CMD bus template and team naming/header block to .soc.yaml",
+          description: "Add CUSTOM_CMD bus template and team naming/header block to .chip.yaml",
           action: "starter" as const,
         },
         {
-          label: "Open Spec YAML (.soc.yaml)",
+          label: "Open Spec YAML (.chip.yaml)",
           description: "Edit bus_templates and naming directly",
           action: "openYaml" as const,
         },
@@ -880,7 +880,7 @@ export class CanvasPanel implements vscode.Disposable {
     await this.mutate("project.saveTeamConventions", { busTemplates, naming }, project.uri.fsPath);
     const openYaml = "Open Spec YAML";
     const next = await vscode.window.showInformationMessage(
-      "Saved starter custom bus template and team naming conventions to .soc.yaml.",
+      "Saved starter custom bus template and team naming conventions to .chip.yaml.",
       openYaml,
     );
     if (next === openYaml) await this.openSpecYaml();
@@ -1002,7 +1002,7 @@ export class CanvasPanel implements vscode.Disposable {
   async showWrapperPreview(): Promise<void> {
     const project = this.activeProject;
     const state = this.activeState;
-    if (!project || !state) throw new Error("Open a SoC Composer canvas to preview its RTL wrapper.");
+    if (!project || !state) throw new Error("Open a Chip Composer canvas to preview its RTL wrapper.");
     const code = project.mode === "inspect" && project.yamlText
       ? (await project.rpc.request("project.load", this.doc(project))).state : state;
     const uri = this.previews.update(project.id, code.wrapperPath, code.wrapperCode);
@@ -1011,11 +1011,11 @@ export class CanvasPanel implements vscode.Disposable {
 
   async saveDraft(expectedContext = this.context): Promise<void> {
     const project = this.requireActiveProject(this.activeProject?.uri.fsPath);
-    if (project.mode === "existing" || !project.yamlText) throw new Error("Open a serializable draft to save it as .soc.yaml.");
+    if (project.mode === "existing" || !project.yamlText) throw new Error("Open a serializable draft to save it as .chip.yaml.");
     const destination = await vscode.window.showSaveDialog({
-      title: "Save Draft as .soc.yaml",
-      defaultUri: vscode.Uri.file(join(dirname(project.uri.fsPath), `${this.requireState(project).topModule}.soc.yaml`)),
-      filters: { "SoC Composer YAML": ["yaml"] },
+      title: "Save Draft as .chip.yaml",
+      defaultUri: vscode.Uri.file(join(dirname(project.uri.fsPath), `${this.requireState(project).topModule}.chip.yaml`)),
+      filters: { "Chip Composer YAML": ["yaml"] },
     });
     if (!destination) return;
     await this.enqueue(async () => {
@@ -1084,7 +1084,7 @@ export class CanvasPanel implements vscode.Disposable {
       if (this.lintResult.passed) {
         void vscode.window.showInformationMessage(this.lintResult.message);
       } else {
-        void vscode.window.showWarningMessage(this.lintResult.message, "Show SoC Composer Output").then((choice) => {
+        void vscode.window.showWarningMessage(this.lintResult.message, "Show Chip Composer Output").then((choice) => {
           if (choice) {
             this.output.show(true);
           }
@@ -1129,7 +1129,7 @@ export class CanvasPanel implements vscode.Disposable {
   private enqueue<T>(operation: () => T | Promise<T>): Promise<T> {
     const result = this.pendingOperation.then(() => {
       if (this.disposed) {
-        throw new Error("SoC Composer was disposed.");
+        throw new Error("Chip Composer was disposed.");
       }
       return operation();
     });
@@ -1147,7 +1147,7 @@ export class CanvasPanel implements vscode.Disposable {
 
   private requireProject(): ActiveProject {
     if (!this.project) {
-      throw new Error("Open the SoC Composer project for this action.");
+      throw new Error("Open the Chip Composer project for this action.");
     }
     return this.project;
   }
@@ -1155,7 +1155,7 @@ export class CanvasPanel implements vscode.Disposable {
   private requireActiveProject(expectedPath?: string): ActiveProject {
     const project = this.activeProject;
     if (!project || project.uri.fsPath !== expectedPath) {
-      throw new Error("Open the matching SoC Composer canvas for this action.");
+      throw new Error("Open the matching Chip Composer canvas for this action.");
     }
     return project;
   }
@@ -1222,7 +1222,7 @@ export class CanvasPanel implements vscode.Disposable {
 
   private async sync(uri: vscode.Uri): Promise<ActiveProject> {
     const project = await this.loadProject(uri);
-    if (!project) throw new Error("SoC Composer could not load the project.");
+    if (!project) throw new Error("Chip Composer could not load the project.");
     return project;
   }
 
@@ -1303,11 +1303,11 @@ export class CanvasPanel implements vscode.Disposable {
   private validateState(project: ActiveProject, state: CanvasState,
     hierarchyContext = project === this.project ? state?.hierarchyContext : project.state?.hierarchyContext): CanvasState {
     if (state?.protocolVersion !== 2) {
-      throw new Error("The SoC Composer backend must support canvas protocol version 2.");
+      throw new Error("The Chip Composer backend must support canvas protocol version 2.");
     }
     const path = project.uri.fsPath;
     if (resolve(state.yamlPath) !== project.backendPath) {
-      throw new Error("The SoC Composer backend returned state for a different project.");
+      throw new Error("The Chip Composer backend returned state for a different project.");
     }
     return { ...state, hierarchyContext, yamlPath: path, wrapperPath: resolve(dirname(path), state.wrapperPath) };
   }
@@ -1358,7 +1358,7 @@ export class CanvasPanel implements vscode.Disposable {
     this.updateDiagnostics(state);
     const topModule = this.project?.state?.topModule;
     const title = [topModule, ...this.hierarchyPath].filter(Boolean).join(" › ");
-    this.view.setTitle(title ? `SoC Composer — ${title}` : "SoC Composer");
+    this.view.setTitle(title ? `Chip Composer — ${title}` : "Chip Composer");
     this.postState();
     this.updateCanAdd();
   }
@@ -1440,13 +1440,13 @@ export class CanvasPanel implements vscode.Disposable {
   }
 
   private requireState(project: ActiveProject): CanvasState {
-    if (!project.state) throw new Error("Load the SoC Composer project first.");
+    if (!project.state) throw new Error("Load the Chip Composer project first.");
     return project.state;
   }
 
   private snapshot(project: ActiveProject): ProjectSnapshot {
     const state = this.requireState(project);
-    if (project.yamlText === undefined) throw new Error("Load the SoC Composer project first.");
+    if (project.yamlText === undefined) throw new Error("Load the Chip Composer project first.");
     return { yamlText: project.yamlText, wrapperCode: state.wrapperCode, originalWrapperText: project.originalWrapperText };
   }
 
@@ -1648,7 +1648,7 @@ export class CanvasPanel implements vscode.Disposable {
       if (!current()) return;
       project.wrapperSyncStatus = error instanceof RpcError && error.code === -32012 ? "conflict" : "failed";
       this.output.appendLine(`Could not sync ${basename(save.path)} to the canvas. ${errorMessage(error)}`);
-      vscode.window.setStatusBarMessage("Check the SoC Composer output, then fix and save the wrapper again.", 8000);
+      vscode.window.setStatusBarMessage("Check the Chip Composer output, then fix and save the wrapper again.", 8000);
     } finally {
       if (project.pendingWrapperSave === save) {
         project.pendingWrapperSave = undefined;

@@ -89,7 +89,7 @@ def filter_hierarchy_dict(
     children = []
     filtered_count = 0
     for child in node["children"]:
-        if should_filter_primitive(child.get("module_name", ""), config):
+        if should_filter_primitive(child.get("module_name", child.get("module", "")), config):
             filtered_count += _subtree_size(child)
         else:
             pruned_child, child_count = filter_hierarchy_dict(child, config)

@@ -29,6 +29,7 @@ from .models import (
     parse_endpoint_ref,
 )
 from .naming import is_scope_name_available, suggest_instance_name
+from rtl_studio.parser.primitive_filter import PrimitiveFilterConfig
 
 INTENTIONAL_NC_REASON = "Intentional NC"
 
@@ -39,6 +40,7 @@ class Project:
     _EDITABLE = (
         "instances", "top_ports", "nets", "connections", "waivers", "tie_offs", "concats", "instance_packages",
         "floating_outputs", "top_parameters", "interface_bindings", "bus_templates", "naming_convention",
+        "primitive_filter",
     )
     _COLLECTIONS = {
         "modules": (ModuleDefinition, "module_name"),
@@ -75,6 +77,7 @@ class Project:
         self.instance_packages: dict[str, str] = {}
         self.bus_templates: list[BusProtocolTemplate] = []
         self.naming_convention: NamingConvention | None = None
+        self.primitive_filter: PrimitiveFilterConfig | None = None
         self.logs = deque(maxlen=2000)
         self.dirty = False
         self._undo_stack = deque(maxlen=200)
@@ -667,6 +670,8 @@ class Project:
             data["bus_templates"] = [tpl.to_dict() for tpl in self.bus_templates]
         if self.naming_convention is not None:
             data["naming_convention"] = self.naming_convention.to_dict()
+        if self.primitive_filter is not None:
+            data["primitive_filter"] = self.primitive_filter.to_dict()
         return data
 
     def save(self, path=None):
@@ -726,6 +731,8 @@ class Project:
             BusProtocolTemplate.from_dict(item) for item in data.get("bus_templates", [])
         ]
         raw_naming = data.get("naming_convention")
+        if (primitive_filter := data.get("primitive_filter")) is not None:
+            project.primitive_filter = PrimitiveFilterConfig.from_dict(primitive_filter)
         if raw_naming is None:
             raw_naming = data.get("naming")
         project.naming_convention = (

@@ -30,12 +30,12 @@ test("PreviewStore serves virtual documents and fires onDidChange only when text
 });
 
 test("sameContext compares sessionId, revision, and instancePath and logicalDraftPath does not touch disk", async (t) => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-store-")));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-store-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const draft1 = logicalDraftPath(dir);
   const draft2 = logicalDraftPath(dir);
   assert.notEqual(draft1, draft2);
-  assert.match(draft1, /\.soc\.yaml$/);
+  assert.match(draft1, /\.chip\.yaml$/);
   assert.deepEqual(await readdir(dir), []);
 
   const a = { sessionId: "s1", revision: 2, instancePath: ["u_sub", "u_dma"] };
@@ -46,8 +46,8 @@ test("sameContext compares sessionId, revision, and instancePath and logicalDraf
   assert.equal(sameContext(a, undefined), false);
 });
 
-test("saveDraftAs publishes only the chosen .soc.yaml and refuses overwriting existing files or RTL inputs", async (t) => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-saveas-")));
+test("saveDraftAs publishes only the chosen project manifest and refuses overwriting existing files or RTL inputs", async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-saveas-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const inputRtl = join(dir, "leaf.sv");
   const existingYaml = join(dir, "existing.soc.yaml");
@@ -72,10 +72,10 @@ test("saveDraftAs publishes only the chosen .soc.yaml and refuses overwriting ex
     },
   });
 
-  // Rejects non-.soc.yaml filename
+  // Rejects unsupported project suffixes
   await assert.rejects(
     saveDraftAs(vscode.Uri.file(join(dir, "bad.sv")), doc, makePrepare(join(dir, "soc_top.generated.sv"))),
-    /ending in \.soc\.yaml/,
+    /\.chip\.yaml/,
   );
 
   // Rejects existing destination file
@@ -97,7 +97,7 @@ test("saveDraftAs publishes only the chosen .soc.yaml and refuses overwriting ex
   );
 
   // Succeeds on clean destination and writes ONLY the chosen YAML
-  const cleanDest = join(dir, "my_soc.soc.yaml");
+  const cleanDest = join(dir, "my_chip.chip.yaml");
   const cleanOut = join(dir, "soc_top.generated.sv");
   const saved = await saveDraftAs(vscode.Uri.file(cleanDest), doc, makePrepare(cleanOut));
   assert.equal(saved.destination, cleanDest);
@@ -107,7 +107,7 @@ test("saveDraftAs publishes only the chosen .soc.yaml and refuses overwriting ex
 });
 
 test("readOutput and assertManagedOutput reject symlinks, hardlinks, and external edits", async (t) => {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-managed-")));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-managed-")));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const managedPath = join(dir, "top.sv");
   const symPath = join(dir, "sym.sv");
@@ -121,7 +121,7 @@ test("readOutput and assertManagedOutput reject symlinks, hardlinks, and externa
 
   // External text change detected
   await writeFile(managedPath, "module top; /* edited */ endmodule\n");
-  await assert.rejects(assertManagedOutput(snapshot), /changed outside SoC Composer/);
+  await assert.rejects(assertManagedOutput(snapshot), /changed outside Chip Composer/);
 
   // Hardlink (nlink > 1) rejected
   await link(managedPath, hardPath);

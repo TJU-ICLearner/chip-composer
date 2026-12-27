@@ -19,9 +19,12 @@ from rtl_studio.server.yaml_spec import dump_stitch_yaml, load_stitch_yaml, rend
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 REFERENCES = (
-    ("acceptance_example/soc_top.stitch.yaml", False),
-    ("subsys_demo/peri_subsys_top.stitch.yaml", True),
-    ("multi_ip_import_demo/multi_ip_top.soc.yaml", True),
+    ("acceptance_example/soc_top.stitch.yaml", None, ()),
+    ("subsys_demo/peri_subsys_top.stitch.yaml", (), ()),
+    ("multi_ip_import_demo/multi_ip_top.soc.yaml", (), ()),
+    ("v30_chip_composer_demo/chip_core_top.chip.yaml", (
+        ("CDC_CROSSING", "u_uart.ext_err_in"), ("RDC_CROSSING", "u_uart.ext_err_in"),
+    ), ("-Wall",)),
 )
 STRICT_WARNINGS = ("-Werror-MODDUP", "-Werror-WIDTH", "-Werror-MULTIDRIVEN")
 SIMULATION_PASS = "Verified all transform outputs against 3 bit-exact vectors"
@@ -199,7 +202,7 @@ def verify_drc(project, *, no_warnings):
     return report
 
 
-def verify_reference(verilator, root, relative, no_warnings, lint_options):
+def verify_reference(verilator, root, relative, expected_warnings, reference_options, lint_options):
     original = EXAMPLES / relative
     directory = root / original.parent.name
     shutil.copytree(original.parent, directory)
@@ -207,7 +210,7 @@ def verify_reference(verilator, root, relative, no_warnings, lint_options):
     loaded = load_stitch_yaml(spec)
     require(loaded.lossless, "Reference project loaded as a partial model")
     project = loaded.project
-    report = verify_drc(project, no_warnings=no_warnings)
+    report = verify_reference_drc(project, expected_warnings)
     code = render_wrapper(project, report=report, preview=False)
 
     roundtrip = directory / "roundtrip.stitch.yaml"
@@ -215,7 +218,7 @@ def verify_reference(verilator, root, relative, no_warnings, lint_options):
     reloaded = load_stitch_yaml(roundtrip)
     require(reloaded.lossless, "Round-trip project loaded as a partial model")
     project = reloaded.project
-    roundtrip_report = verify_drc(project, no_warnings=no_warnings)
+    roundtrip_report = verify_reference_drc(project, expected_warnings)
     require(
         render_wrapper(project, report=roundtrip_report, preview=False) == code,
         "Round-trip YAML changed the generated wrapper",
@@ -233,9 +236,19 @@ def verify_reference(verilator, root, relative, no_warnings, lint_options):
         *(f"-I{path}" for path in includes),
         *(f"+define+{define.removeprefix('-D')}" for define in project.settings.defines),
     ]
-    result = lint(verilator, top, generated, [*sources, wrapper], options=[*lint_options, *source_options])
+    result = lint(verilator, top, generated, [*sources, wrapper],
+                  options=[*reference_options, *lint_options, *source_options])
     require_success(result, "Independent Verilator lint")
     return f"DRC {report.error_count} errors, {report.warning_count} warnings | YAML round-trip | RPC and independent lint"
+
+
+def verify_reference_drc(project, expected_warnings):
+    report = verify_drc(project, no_warnings=False)
+    if expected_warnings is not None:
+        actual = [(finding.rule_id, finding.endpoint) for finding in report.findings
+                  if finding.severity == DrcSeverity.WARNING]
+        require(sorted(actual) == sorted(expected_warnings), f"Unexpected DRC findings\n{report.format_table()}")
+    return report
 
 
 def verify_duplicate(verilator, directory, lint_options):
@@ -324,7 +337,7 @@ def main():
             passed += 1
             print(f"[PASS] {name} | {detail}", flush=True)
 
-    with TemporaryDirectory(prefix="soc-composer-verify-") as temp:
+    with TemporaryDirectory(prefix="chip-composer-verify-") as temp:
         root = Path(temp)
         verilator = shutil.which("verilator")
 
@@ -343,8 +356,8 @@ def main():
 
         check("Verilator version", check_version)
         if not failed:
-            for relative, no_warnings in REFERENCES:
-                check(relative, verify_reference, verilator, root, relative, no_warnings, lint_options)
+            for relative, warnings, options in REFERENCES:
+                check(relative, verify_reference, verilator, root, relative, warnings, options, lint_options)
             synthetic = root / "transforms"
             synthetic.mkdir()
             spec = synthetic / "transforms.stitch.yaml"

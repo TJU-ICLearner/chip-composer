@@ -9,7 +9,7 @@ version="$(node -p 'require(process.argv[1]).version' "$extension/package.json")
 name="$(node -p 'require(process.argv[1]).name' "$extension/package.json")"
 vsix="out/${name}-${version}.vsix"
 
-export NPM_CONFIG_CACHE="${NPM_CONFIG_CACHE:-/tmp/npm-cache-soc-composer}"
+export NPM_CONFIG_CACHE="${NPM_CONFIG_CACHE:-/tmp/npm-cache-chip-composer}"
 mkdir -p "$NPM_CONFIG_CACHE"
 
 cd "$canvas"
@@ -42,6 +42,9 @@ npx --yes @vscode/vsce package --out "$vsix" --no-dependencies </dev/null
 python3 -c 'import re, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
     names = archive.namelist()
-    wheels = [name for name in names if re.fullmatch(r"extension/resources/backend/rtl_studio-[^/]+\.whl", name)]
+    wheels = [name for name in names if re.fullmatch(r"extension/resources/backend/rtl_studio-[^/]+-py3-none-any\.whl", name)]
     if len(wheels) != 1 or "extension/resources/backend/requirements.txt" not in names:
-        sys.exit("The VSIX is missing its bundled backend wheel or requirements.txt.")' "$vsix"
+        sys.exit("The VSIX is missing its bundled pure-Python backend wheel or requirements.txt.")
+    for name in ("index.js", "index.css"):
+        if not archive.getinfo("extension/media/canvas-ui/assets/" + name).file_size:
+            sys.exit("The VSIX has an empty canvas asset: " + name)' "$vsix"

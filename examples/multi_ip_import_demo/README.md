@@ -1,6 +1,6 @@
 # Multi-IP Simultaneous Import Playground（多文件 / 复杂 Filelist 一次性导入体验）
 
-本目录用于快速体验 **SoC Composer v2.0.1** 的**同时多选导入多份 `.f` Filelist + 多份散落 `.v`/`.sv` 文件**以及复杂工业级 IP 特性：
+本目录用于快速体验 **Chip Composer v2.0.1** 的**同时多选导入多份 `.f` Filelist + 多份散落 `.v`/`.sv` 文件**以及复杂工业级 IP 特性：
 
 - `ip_a_mac/`：商业风格 IP，含嵌套 `-F sub/sub.f`、`+incdir+inc`、`+define+MAC_EN=1`、`package mac_pkg`（`DATA_W=16`），2 级层次（`mac_top` → `u_core: mac_core`）。
 - `ip_b_sensor/`：含 SystemVerilog `interface` / `modport`（`sensor_if.sv`），2 级层次（`sensor_hub` → `u_core: sensor_core`）。
@@ -11,7 +11,7 @@
 ## 方式 A：从空白工程亲手体验一次性多选导入
 
 1. 打开 `empty_soc.soc.yaml`，点击右上角 **Preview Canvas**（闪电图标）打开画布。
-2. 点击左侧 **IP & Hierarchy** 标题栏的 **`+`** 按钮（或在 VS Code 资源管理器中按住 `Cmd`/`Ctrl` 多选文件后右键 **`SoC Composer: Import Selected Files as IP`**）。
+2. 点击左侧 **IP & Hierarchy** 标题栏的 **`+`** 按钮（或在 VS Code 资源管理器中按住 `Cmd`/`Ctrl` 多选文件后右键 **`Chip Composer: Import Selected Files as IP`**）。
 3. **一次性多选**以下 5 个文件：
    - `ip_a_mac/filelist.f`
    - `ip_b_sensor/filelist.f`

@@ -11,7 +11,7 @@ const version = "2.2.0";
 const windows = process.platform === "win32";
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "soc-composer-bootstrap-"));
+  const root = await mkdtemp(join(tmpdir(), "chip-composer-bootstrap-"));
   t.after(() => rm(root, { force: true, recursive: true }));
   const extensionPath = join(root, "extension with spaces");
   const globalStoragePath = join(root, "storage");
@@ -140,10 +140,10 @@ test("kills the active installer on cancellation and keeps the previous venv", {
 test("repairs an existing managed Python that fails its capabilities check", { skip: windows }, async (t) => {
   const { options, pythonPath, venv } = await fixture(t);
   await mockBackend(pythonPath, { valid: false });
-  await writeFile(join(venv, ".soc-composer-installer"), "python3\n");
+  await writeFile(join(venv, ".chip-composer-installer"), "python3\n");
   const installer = fakeInstaller();
   assert.deepEqual(await bootstrapManagedBackend({ ...options, execFile: installer.execFile }), { pythonPath, installer: "uv" });
-  assert.equal(await readFile(join(venv, ".soc-composer-installer"), "utf8"), "uv\n");
+  assert.equal(await readFile(join(venv, ".chip-composer-installer"), "utf8"), "uv\n");
 });
 
 test("an incompatible replacement is cleaned up without replacing the existing venv", { skip: windows }, async (t) => {

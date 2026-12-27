@@ -1,6 +1,6 @@
-# SoC Composer v2.4.0 for VS Code user manual
+# Chip Composer v3.0.0 for VS Code user manual
 
-[Quickstart](SoC_Composer_Quickstart.md) · [Spec YAML](#spec-yaml) · [Team conventions & IP-XACT](#custom-bus-templates-ip-xact-and-design-review-pack) · [Canvas wiring](#canvas-wiring) · [Design rules](#design-rules-and-quick-fixes) · [Commands and shortcuts](#commands-and-shortcuts) · [Troubleshooting](#troubleshooting)
+[Repository](https://github.com/TJU-ICLearner/chip-composer) · [Quickstart](SoC_Composer_Quickstart.md) · [Spec YAML](#spec-yaml) · [Domain analysis and FSMs](#domain-analysis-and-fsms) · [Team conventions & IP-XACT](#custom-bus-templates-ip-xact-and-design-review-pack) · [Canvas wiring](#canvas-wiring) · [Design rules](#design-rules-and-quick-fixes) · [Commands and shortcuts](#commands-and-shortcuts) · [Troubleshooting](#troubleshooting)
 
 ## Workbench architecture
 
@@ -9,13 +9,13 @@
 | **Left · IP & Hierarchy** | Expand the wrapper, top ports, placed IP, and nested RTL instances. Use **IP Library** to find imported IP and place its top module. Selecting a tree row reveals the associated RTL. |
 | **Middle · RTL-first wrapper editor** | Read and edit the generated `.v` or `.sv` wrapper. Saving supported structural edits reverse-syncs the canvas and spec. When starting from an existing design, use **Reverse-Import Existing Top Wrapper...** and supply its RTL sources. |
 | **Right · IP Canvas** | Inspect and edit wiring, promote IP pins to wrapper ports, and drill into nested modules. React Flow renders the diagram and ELK computes node placement and wire routing. **Fold Buses** switches between protocol bundles and their individual pins. |
-| **Background · Spec and Python backend** | The `.soc.yaml` or `.stitch.yaml` spec is the single source of truth after synchronization. Open it with **YAML** or **Open Spec YAML**. Canvas edits update the spec and wrapper. The extension uses JSON-RPC to call the Python backend, which uses `pyslang` to elaborate RTL, runs integration DRC, generates the wrapper, and invokes Verilator for lint. |
+| **Background · Spec and Python backend** | The project manifest is the single source of truth after synchronization. Open it with **YAML** or **Open Spec YAML**. Canvas edits update the spec and wrapper. The extension uses JSON-RPC to call the Python backend, which uses `pyslang` to elaborate RTL, runs integration DRC, generates the wrapper, and invokes Verilator for lint. |
 
 Use the canvas or spec for changes to integration intent. To edit the wrapper directly, keep changes structural and inspect the resulting spec diff after saving. For a nested instance with no spec, **↳ Enter** opens a read-only view of its RTL. **Make Editable** creates a sub-spec after reverse import. The breadcrumb shows the active hierarchy level.
 
 ## Spec YAML
 
-`.soc.yaml` and `.stitch.yaml` use the same line-addressable YAML dialect. Use spaces for indentation, preserve HDL spelling in parameter and literal values, and quote strings with YAML punctuation where needed. Relative source and output paths are resolved against the spec directory. Endpoint references are case-sensitive and use `instance.port` for IP pins and `TOP:port` for wrapper pins.
+`.chip.yaml` is the default project filename suffix. Existing `.soc.yaml` and `.stitch.yaml` manifests use the same line-addressable YAML dialect and remain editable. Use spaces for indentation, preserve HDL spelling in parameter and literal values, and quote strings with YAML punctuation where needed. Relative source and output paths resolve against the spec directory. Endpoint references are case-sensitive and use `instance.port` for IP pins and `TOP:port` for wrapper pins.
 
 ### Wrapper, catalog, and ports
 
@@ -99,11 +99,42 @@ waivers:
   - {rule: FLOATING_OUTPUT, instance: u_uart, port: rx_overrun, reason: "Intentional NC"}
 ```
 
+## Domain analysis and FSMs
+
+Chip Composer reads IEEE 1800 attributes on SystemVerilog modules and ports. Set `chip_clk` and `chip_rstn` to the associated local clock and active-low reset ports. Mark an asynchronous input with `chip_clk = "async"` when a synchronizer handles the signal inside the receiving IP.
+
+```systemverilog
+(* chip_cdc = "async_fifo" *)
+module bridge (
+    input logic wr_clk, wr_rst_n, rd_clk, rd_rst_n,
+    (* chip_clk = "wr_clk", chip_rstn = "wr_rst_n" *) input logic wr_data,
+    (* chip_clk = "rd_clk", chip_rstn = "rd_rst_n" *) output logic rd_data
+);
+    // Implement the asynchronous FIFO here.
+endmodule
+```
+
+- **Planned CDC** shows a green solid wire with `CDC ✓` and an informational DRC finding. On an annotated dual-clock FIFO, resolved port clock and reset attributes identify the two boundaries of the internal crossing.
+- **Unplanned CDC and RDC** appear as warnings on direct links between different clocks or resets. The same wire can have both findings. Record endpoint-specific waivers in the manifest when the design accounts for the crossing.
+- **Canvas color modes** switch among signal function, clock domain, and reset domain. Pan and zoom are restored separately at each hierarchy level. Tie values and intentionally unconnected outputs appear as external socket stubs.
+- **FSM static linter** opens from the FSM badge on an instance. It shows reset states and transitions, plus `FSM_MISSING_RESET`, `FSM_UNREACHABLE_STATE`, and `FSM_DEADLOCK_STATE` findings when applicable.
+
+Use `primitive_filter` to hide matching ASIC primitives from the hierarchy. Enabled filters accept the presets `icg`, `stdcell_buf`, `stdcell_ff`, and `io_pad`, plus custom module-name globs. Use `exclude_patterns` for exceptions and `case_sensitive: true` to match exact letter case.
+
+```yaml
+primitive_filter:
+  presets: [icg, stdcell_buf]
+  patterns: [fifo_sync_bits]
+  exclude_patterns: [BUFFD_debug*]
+```
+
+Open the [digital IC showcase](../examples/v30_chip_composer_demo/README.md) to compare the planned FIFO and async input against the direct `raw_status_err` crossing, inspect the controller FSM, and try the UART upgrade.
+
 ## Custom Bus Templates, IP-XACT, and Design Review Pack
 
 ### Custom Bus Templates & Team Naming (`bus_templates` / `naming`)
 
-Use **SoC Composer: Configure Custom Bus Templates & Team Naming** (`socComposer.configureBusTemplates`) to insert a starter custom bus protocol and team file-header block into `.soc.yaml`, or edit the `bus_templates` and `naming` sections directly:
+Use **Chip Composer: Configure Custom Bus Templates & Team Naming** (`socComposer.configureBusTemplates`) to insert a starter custom bus protocol and team file-header block into the project manifest. You can also edit the `bus_templates` and `naming` sections directly.
 
 ```yaml
 bus_templates:
@@ -146,7 +177,7 @@ Supported placeholders for `net_template`: `{src_inst}`, `{src_port}`, `{dst_ins
 Click **📋 Review** (**📋 评审包**) in the Canvas toolbar or run **Export Design Review Pack (MD / HTML / SVG)...** (`socComposer.exportReviewPack`) to generate three synchronized artifacts in `review_pack/`:
 
 - `<top>_review_pack.md` — GitHub-Flavored Markdown report
-- `<top>_review_pack.html` — Self-contained, print-ready HTML sign-off report with embedded solid-wire SVG, KPI cards, Top-Level Pinout, IP Hierarchy, SV Interfaces, Tie Values (`Tie 值`), Intentional NC (`⊘ NC`), DRC/CDC sign-off audit, and unconnected port checklist
+- `<top>_review_pack.html` — Self-contained HTML with an embedded solid-wire SVG, pinout, hierarchy, SV interfaces, Tie Values (`Tie 值`), Intentional NC (`⊘ NC`), DRC/CDC/RDC sign-off, and an FSM static audit
 - `<top>_architecture.svg` — Standalone solid-wire schematic SVG (captured directly from the live Canvas when exported from the toolbar)
 
 ## Canvas wiring
@@ -218,7 +249,7 @@ Focus the IP Canvas for canvas keyboard shortcuts.
 | `Esc` / `Alt+←` | Return to the parent view when drilled in. `Esc` first dismisses an open editor or popover. |
 | `⌘⇧P` / `Ctrl+Shift+P` | Open the VS Code Command Palette. |
 
-Filter the Command Palette by **SoC Composer**.
+Filter the Command Palette by **Chip Composer**.
 
 | Command | Action |
 | --- | --- |
@@ -233,7 +264,7 @@ Filter the Command Palette by **SoC Composer**.
 | **Export Schematic as SVG** · **Export Schematic as PNG** | Export the diagram as a vector or raster image. |
 | **Export Design Review Pack (MD / HTML / SVG)...** | Generate Markdown, standalone HTML, and solid-wire SVG sign-off documentation (also available via the Canvas toolbar). |
 | **Import IEEE 1685 IP-XACT XML...** · **Export IEEE 1685 IP-XACT XML...** | Import IEEE 1685-2009/2014 IP-XACT components (also via `.xml` Explorer context menu) or export the top wrapper as IP-XACT XML. |
-| **Configure Custom Bus Templates & Team Naming** | Insert a starter custom bus template and team RTL header convention into `.soc.yaml` or open the spec directly. |
+| **Configure Custom Bus Templates & Team Naming** | Insert a starter custom bus template and team RTL header convention into the project manifest or open the spec directly. |
 | **Export Connection Table (CSV / YAML / JSON)** · **Import Connection Table (CSV / YAML / JSON)** | Exchange wiring data with a review or automation workflow. Review the spec diff after importing. |
 | **Toggle Language (EN / 中文)** · **Toggle Canvas Theme (Light / Dark)** | Change the presentation of the workbench. |
 | **Undo Canvas Edit** · **Redo Canvas Edit** | Revisit the current canvas's edit history. |
@@ -246,7 +277,7 @@ In the hierarchy tree, use the row actions for **Add IP Top to Canvas**, **Drill
 
 Run `uv sync` from the backend repository root and check the environment with `uv run rtl-studio doctor`. A VSIX installation still needs the matching Python backend. The optional `gui` extra is for the desktop workbench.
 
-Set **SoC Composer › Python Path** (`socComposer.pythonPath`) to the Python executable inside the backend's `.venv` if the HDL workspace is separate. Use `.venv/bin/python` on macOS/Linux or `.venv\Scripts\python.exe` on Windows, with the absolute path when the virtual environment is outside the HDL workspace. The autodetector searches for `.venv` from the project directory and workspace root, up to four parents, then tries `rtl-studio`, `uv`, and `python3`. The **SoC Composer** output channel shows backend diagnostics.
+Set **Chip Composer › Python Path** (`socComposer.pythonPath`) to the Python executable inside the backend's `.venv` if the HDL workspace is separate. Use `.venv/bin/python` on macOS/Linux or `.venv\Scripts\python.exe` on Windows, with the absolute path when the virtual environment is outside the HDL workspace. The autodetector searches for `.venv` from the project directory and workspace root, up to four parents, then tries `rtl-studio`, `uv`, and `python3`. The **Chip Composer** output channel shows backend diagnostics.
 
 ### Verilator is missing or lint fails
 

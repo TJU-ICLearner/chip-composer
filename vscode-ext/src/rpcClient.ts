@@ -50,7 +50,7 @@ export class RpcError extends Error {
 
 export class BackendSetupRequiredError extends Error {
   constructor() {
-    super("SoC Composer needs a compatible Python backend. Run Setup / Repair Python Backend to continue.");
+    super("Chip Composer needs a compatible Python backend. Run Setup / Repair Python Backend to continue.");
   }
 }
 
@@ -96,7 +96,7 @@ export class RpcClient {
     timeoutMs = this.options.timeoutMs ?? 30_000,
   ): Promise<RpcMethods[M]["result"]> {
     if (this.disposed) {
-      throw new Error("SoC Composer RPC is disposed.");
+      throw new Error("Chip Composer RPC is disposed.");
     }
     if (this.options.readOnlyScan && method !== "workspace.inspectTargets" && method !== "project.openSmart") {
       throw new Error("This backend connection is reserved for read-only Smart Open.");
@@ -108,16 +108,16 @@ export class RpcClient {
   private send<M extends keyof RpcMethods>(
     child: ChildProcessWithoutNullStreams, method: M, params: RpcMethods[M]["params"], timeoutMs: number,
   ): Promise<RpcMethods[M]["result"]> {
-    if (this.disposed) return Promise.reject(new Error("SoC Composer RPC was disposed."));
+    if (this.disposed) return Promise.reject(new Error("Chip Composer RPC was disposed."));
     if (child !== this.child) {
-      return Promise.reject(new Error("SoC Composer backend is disconnected."));
+      return Promise.reject(new Error("Chip Composer backend is disconnected."));
     }
     const id = this.nextId++;
     const request: RpcRequest<M> = { jsonrpc: "2.0", id, method, params };
     const line = JSON.stringify(request) + "\n";
     return new Promise<RpcMethods[M]["result"]>((resolveRequest, rejectRequest) => {
       const timer = setTimeout(() => {
-        this.stopChild(child, new Error(`SoC Composer backend timed out during ${method}.`));
+        this.stopChild(child, new Error(`Chip Composer backend timed out during ${method}.`));
       }, timeoutMs);
       this.pending.set(id, {
         method,
@@ -136,12 +136,12 @@ export class RpcClient {
   dispose(): void {
     this.disposed = true;
     if (this.child) {
-      this.stopChild(this.child, new Error("SoC Composer RPC was disposed."));
+      this.stopChild(this.child, new Error("Chip Composer RPC was disposed."));
     }
   }
 
   private getChild(): Promise<ChildProcessWithoutNullStreams> {
-    if (this.disposed) return Promise.reject(new Error("SoC Composer RPC is disposed."));
+    if (this.disposed) return Promise.reject(new Error("Chip Composer RPC is disposed."));
     if (this.starting) return this.starting;
     if (this.child) return Promise.resolve(this.child);
     this.starting ??= this.start().finally(() => {
@@ -166,7 +166,7 @@ export class RpcClient {
           if (info?.api !== 1 || info.canvas !== 2 || !info.pyslang || !info.backendVersion
             || !Array.isArray(info.methods) || info.methods.some((method) => typeof method !== "string")
             || !info.methods.includes("project.load")) {
-            throw new Error("Incompatible SoC Composer backend capabilities.");
+            throw new Error("Incompatible Chip Composer backend capabilities.");
           }
           methods = info.methods;
         } catch (error) {
@@ -177,9 +177,9 @@ export class RpcClient {
         if (requireMethods?.some((method) => !methods?.includes(method))) {
           throw new Error("Backend lacks the required Smart Open methods.");
         }
-        if (child !== this.child || this.disposed) throw new Error("SoC Composer RPC was disposed.");
+        if (child !== this.child || this.disposed) throw new Error("Chip Composer RPC was disposed.");
         this.launch = launch;
-        log?.(`[SoC Composer] Backend ready: ${launch.executable}\n`);
+        log?.(`[Chip Composer] Backend ready: ${launch.executable}\n`);
         return child;
       } catch (error) {
         const detail = stderr.trim() || (error instanceof Error ? error.message : String(error));
@@ -204,7 +204,7 @@ export class RpcClient {
       const child = await attempt(configured);
       if (child) return child;
       if (this.disposed || (!runtime && !await this.options.allowFallback?.(configured.executable, failed.at(-1) ?? ""))) {
-        throw new Error(`The configured SoC Composer Python failed: ${failed.at(-1)}`);
+        throw new Error(`The configured Chip Composer Python failed: ${failed.at(-1)}`);
       }
     }
     for await (const launch of backendCandidates(cwd, this.options.env, runtime)) {
@@ -213,7 +213,7 @@ export class RpcClient {
       const child = await attempt(launch);
       if (child) return child;
     }
-    if (this.disposed) throw new Error("SoC Composer RPC was disposed.");
+    if (this.disposed) throw new Error("Chip Composer RPC was disposed.");
     const preferred = this.launch ?? this.options.preferredLaunch;
     if (preferred && !attempted.has(preferred.executable)) {
       const child = await attempt(preferred);
@@ -224,14 +224,14 @@ export class RpcClient {
       if (this.disposed || !recovered) throw new BackendSetupRequiredError();
       const child = await tryLaunch(recovered);
       if (child) return child;
-      throw new Error(`SoC Composer could not start the selected backend. ${failed.at(-1)}`);
+      throw new Error(`Chip Composer could not start the selected backend. ${failed.at(-1)}`);
     }
-    throw new Error(["No compatible SoC Composer backend found. Install rtl-studio or set socComposer.pythonPath.",
+    throw new Error(["No compatible Chip Composer backend found. Install rtl-studio or set socComposer.pythonPath.",
       ...failed].join("\n"));
   }
 
   private spawn(launch: LaunchCommand, captureStderr?: (chunk: string) => void): ChildProcessWithoutNullStreams {
-    if (this.disposed) throw new Error("SoC Composer RPC was disposed.");
+    if (this.disposed) throw new Error("Chip Composer RPC was disposed.");
     const { PYTHONPATH, PYTHONHOME, ...env } = this.options.env ?? process.env;
     const child = spawn(launch.executable, launch.args, {
       cwd: this.options.cwd, env: { ...env, PYTHONUNBUFFERED: "1", PYTHONSAFEPATH: "1", PYTHONDONTWRITEBYTECODE: "1" },
@@ -253,7 +253,7 @@ export class RpcClient {
     child.on("error", (error) => this.stopChild(child, error));
     child.once("close", (code, signal) => {
       lines.close();
-      this.stopChild(child, new Error(`SoC Composer backend exited (${signal ?? code ?? "unknown status"}).`));
+      this.stopChild(child, new Error(`Chip Composer backend exited (${signal ?? code ?? "unknown status"}).`));
     });
     return child;
   }
@@ -266,7 +266,7 @@ export class RpcClient {
     try {
       response = JSON.parse(line);
     } catch {
-      this.options.log?.("SoC Composer backend sent an invalid JSON line.\n");
+      this.options.log?.("Chip Composer backend sent an invalid JSON line.\n");
       return;
     }
     if (!response || typeof response !== "object") return;
@@ -297,7 +297,7 @@ export class RpcClient {
         return;
       }
     }
-    pending.reject(new Error(`Invalid SoC Composer RPC response for ${pending.method}.`));
+    pending.reject(new Error(`Invalid Chip Composer RPC response for ${pending.method}.`));
   }
 
   private stopChild(child: ChildProcessWithoutNullStreams, error: Error): void {

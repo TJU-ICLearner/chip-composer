@@ -1,8 +1,8 @@
 {
   "command.setupBackend": "Setup / Repair Python Backend",
-  "command.openSmart": "Open with SoC Composer",
+  "command.openSmart": "Open with Chip Composer",
   "command.addTargets": "Add to Current Canvas",
-  "command.saveDraft": "Save Draft as .soc.yaml",
+  "command.saveDraft": "Save Draft as .chip.yaml",
   "command.previewWrapper": "Preview RTL Wrapper",
   "command.syncIpDiff": "Check IP Upgrade Diff",
   "command.importIpxact": "Import IEEE 1685 IP-XACT XML...",

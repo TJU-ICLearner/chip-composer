@@ -15,7 +15,7 @@ const domainField = { clock: 'clockDomain', reset: 'resetDomain' } as const;
 const nodeField = { clock: 'clockDomains', reset: 'resetDomains' } as const;
 
 export const crossingColors = {
-  planned: { light: '#087e9b', dark: '#35b8ca' },
+  planned: { light: '#087852', dark: '#4ade80' },
   unplanned: { light: '#bc2547', dark: '#fb617c' },
   cdcHalo: { light: '#be750e', dark: '#fbbf24' },
   rdc: { light: '#aa246e', dark: '#f460a8' },
@@ -48,8 +48,8 @@ export function buildDomainView(mode: DomainMode, theme: Theme, state: CanvasSta
     const rdc = member.rdcCrossing ?? wire.rdcCrossing;
     const from = mode === 'clock' ? cdc?.sourceDomain : rdc?.srcResetDomain;
     const to = mode === 'clock' ? cdc?.targetDomain : rdc?.dstResetDomain;
-    const source = from ?? a?.domain ?? explicit ?? singleDomain(a?.nodeId ?? wire.sourceNode);
-    const target = to ?? b?.domain ?? explicit ?? singleDomain(b?.nodeId ?? wire.targetNode);
+    const source = a?.domain ?? from ?? explicit ?? singleDomain(a?.nodeId ?? wire.sourceNode);
+    const target = b?.domain ?? to ?? explicit ?? singleDomain(b?.nodeId ?? wire.targetNode);
     const primary = explicit ?? source ?? target ?? fallback[mode];
     return { source: source ?? primary, target: target ?? primary, primary };
   }

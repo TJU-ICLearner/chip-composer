@@ -83,6 +83,10 @@ regions:
     label: Peripheral Domain Subsystem
     nodes: [u_uart]
 
+# Collapse the bit-level synchronizer helpers in hierarchy views.
+primitive_filter:
+  patterns: [fifo_sync_bits]
+
 bus_templates:
   - name: FIFO_LINK
     display_name: FIFO Link

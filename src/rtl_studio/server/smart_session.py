@@ -74,7 +74,7 @@ def file_digest(path):
         return None
 
 
-_PROJECT_SUFFIXES = (".soc.yaml", ".composer.yaml", ".stitch.yaml", ".rtlis", ".ldrit")
+_PROJECT_SUFFIXES = (".chip.yaml", ".soc.yaml", ".composer.yaml", ".stitch.yaml", ".rtlis", ".ldrit")
 _EXCLUDED = frozenset({".git", "node_modules", ".venv", "out", "build", "sim", "__pycache__"})
 _INTENTS = frozenset({"project", "wrapper", "composition", "leaf", "header"})
 _LIMITS = {"files": 10_000, "bytes": 256 * 1024**2, "depth": 64}

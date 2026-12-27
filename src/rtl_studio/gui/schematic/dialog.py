@@ -217,7 +217,7 @@ class SchematicPreviewWidget(QWidget):
         indicators = (
             ("●", "Input", palette.accent), ("●", "Output", palette.status_connected),
             ("●", "Inout", palette.status_inout), ("○", tr("Unconnected"), palette.text_secondary),
-            ("◆", "Tie-off", palette.status_warning), ("┄", "Stale", palette.status_stale),
+            ("◆", "Tie-off", palette.status_warning), ("━", "Stale", palette.status_stale),
             ("◎", tr("Selected"), palette.accent_hover), ("◎", tr("Peer"), palette.status_connected),
             ("━", "Bundle", palette.accent),
         )

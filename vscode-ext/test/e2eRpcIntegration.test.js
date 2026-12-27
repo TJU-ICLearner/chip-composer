@@ -15,7 +15,7 @@ const python = process.env.SOC_COMPOSER_TEST_PYTHON || process.env.RTL_STITCH_TE
   || (existsSync(defaultVenvPython) ? defaultVenvPython : undefined);
 
 async function subsystemProject(t) {
-  const workspace = await mkdtemp(join(tmpdir(), "soc-composer-v2-rpc-"));
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v2-rpc-"));
   const subsys = join(workspace, "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
@@ -42,7 +42,7 @@ async function generateAndLintSubsystem(request, text) {
 }
 
 test("the real Python backend loads, fixes, connects, generates and lints the acceptance design", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "soc-composer-rpc-"));
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-rpc-"));
   const example = join(workspace, "examples", "acceptance_example");
   const filePath = join(example, "soc_top.stitch.yaml");
   await cp(join(repo, "examples", "acceptance_example"), example, { recursive: true });
@@ -128,7 +128,7 @@ test("the real Python backend loads, fixes, connects, generates and lints the ac
 });
 
 test("the real Python backend loads subsys_demo hierarchy, lints with Verilator 5.050, and round-trips timer_ip + top ports + wrapper sync", { timeout: 90_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "soc-composer-subsys-"));
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-subsys-"));
   const subsys = join(workspace, "examples", "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   await cp(join(repo, "examples", "subsys_demo"), subsys, { recursive: true });
@@ -227,7 +227,7 @@ test("the real Python backend loads subsys_demo hierarchy, lints with Verilator 
 });
 
 test("the real Python backend edits subsystem tie-offs, intentional floats, and width mappings", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "soc-composer-wiring-"));
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-wiring-"));
   const subsys = join(workspace, "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
@@ -307,7 +307,7 @@ test("the real Python backend edits subsystem tie-offs, intentional floats, and 
 });
 
 test("the real Python backend classifies subsystem signals and inspects and promotes nested IP", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "soc-composer-hierarchy-"));
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-hierarchy-"));
   const subsys = join(workspace, "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
@@ -540,7 +540,7 @@ test("v2.1 cross-stack capabilities, zero-disk-pollution Smart Open, stitch plan
   const demo = join(repo, "examples", "multi_ip_import_demo");
   const targetDirs = ["ip_a_mac", "ip_b_sensor", "loose_rtl"].map((name) => join(demo, name));
   const beforeSnapshot = await snapshotFolders(targetDirs);
-  const scratch = await mkdtemp(join(tmpdir(), "soc-composer-v21-e2e-"));
+  const scratch = await mkdtemp(join(tmpdir(), "chip-composer-v21-e2e-"));
   let backendLog = "";
   const rpc = new RpcClient({ cwd: scratch, pythonPath: python, log: (line) => { backendLog += line; } });
   t.after(async () => {
@@ -680,7 +680,7 @@ test("v2.1 cross-stack capabilities, zero-disk-pollution Smart Open, stitch plan
 });
 
 test("v2.3.0 RPCs support SV interfaces, CDC/regions, IP sync diff migration, and surgical patch", { timeout: 90_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "soc-composer-v23-rpc-"));
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v23-rpc-"));
   let backendLog = "";
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => { backendLog += line; } });
   t.after(async () => {

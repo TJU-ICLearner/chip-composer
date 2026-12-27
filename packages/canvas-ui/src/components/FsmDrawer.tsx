@@ -77,7 +77,9 @@ function FsmDiagram({ fsm, language }: { fsm: CanvasFsmInfo; language: Language 
     </defs>
     {transitionPaths(fsm, positions).map(({ key, condition, path, labelX, labelY }) => <g key={key} className="fsm-transition">
       <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="none" markerEnd={`url(#${arrowId})`} />
-      {condition && <text x={labelX} y={labelY} dy="-4" textAnchor="middle"><title>{condition}</title>{condition}</text>}
+      {condition && <text x={labelX} y={labelY} dy="-4" textAnchor="middle">
+        <title>{condition}</title>{condition.length > 20 ? `${condition.slice(0, 19)}…` : condition}
+      </text>}
     </g>)}
     {[...positions].map(([state, { x, y }]) => {
       const flags = states.get(state);

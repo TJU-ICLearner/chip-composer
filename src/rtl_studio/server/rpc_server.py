@@ -1,4 +1,4 @@
-"""Newline-delimited JSON-RPC 2.0 service for SoC Composer editors."""
+"""Newline-delimited JSON-RPC 2.0 service for Chip Composer editors."""
 
 from __future__ import annotations
 
@@ -242,7 +242,7 @@ def _scan(workspaceRoot):
         for name in files:
             lower = name.lower()
             path = str(Path(directory) / name)
-            if lower.endswith((".soc.yaml", ".composer.yaml", ".stitch.yaml", ".rtlis", ".ldrit")) or lower == "soc_top.yaml":
+            if lower.endswith((".chip.yaml", ".soc.yaml", ".composer.yaml", ".stitch.yaml", ".rtlis", ".ldrit")) or lower == "soc_top.yaml":
                 projects.append(path)
             elif lower.endswith(".f"):
                 filelists.append(path)
@@ -356,7 +356,8 @@ def _promote_sub_project(filePath, instancePath, text=None, bundleBuses=True):
         target = breadcrumb[-1]
         source = Path(target["sourceFile"])
         module = target["module"]
-        sub_spec = source.with_name(f"{module}.soc.yaml")
+        suffix = ".chip.yaml" if root.yaml_path.name.lower().endswith(".chip.yaml") else ".soc.yaml"
+        sub_spec = source.with_name(f"{module}{suffix}")
         project, _ = reverse_import_top(inputs.files, module, **inputs.options)
         project.path = sub_spec
         output = wrapper_path(project)
@@ -790,7 +791,7 @@ def _surgical_patch(filePath, originalRtl, text=None, oldText=None, bundleBuses=
         output = wrapper_path(new_project)
         files = [path for path in new_project.ordered_rtl_files() if Path(path) != output]
         includes = list(dict.fromkeys([str(output.parent), str(new_project.path.parent), *new_project.settings.include_paths]))
-        with tempfile.TemporaryDirectory(prefix="soc-composer-patch-") as directory:
+        with tempfile.TemporaryDirectory(prefix="chip-composer-patch-") as directory:
             wrapper = Path(directory) / output.name
             wrapper.write_text(originalRtl, encoding="utf-8")
             old_project, _ = reverse_import_top(
@@ -1030,7 +1031,7 @@ def _sync_from_wrapper(filePath, wrapperText, text=None, bundleBuses=True):
         output = wrapper_path(project)
         files = [path for path in project.ordered_rtl_files() if Path(path) != output]
         includes = list(dict.fromkeys([str(output.parent), str(project.path.parent), *project.settings.include_paths]))
-        with tempfile.TemporaryDirectory(prefix="soc-composer-sync-") as directory:
+        with tempfile.TemporaryDirectory(prefix="chip-composer-sync-") as directory:
             wrapper = Path(directory) / output.name
             wrapper.write_text(wrapperText, encoding="utf-8")
             try:
@@ -1068,7 +1069,7 @@ def _quick_fix(filePath, action, endpoint, text=None, ruleId=None, reason=None, 
             if not ruleId:
                 raise ValueError("ruleId is required for a waiver")
             _, instance, port = parse_endpoint_ref(endpoint or "*.*")
-            project.add_waiver(ruleId, instance, port, "Waived in SoC Composer" if reason is None else reason)
+            project.add_waiver(ruleId, instance, port, "Waived in Chip Composer" if reason is None else reason)
         else:
             raise ValueError(f"Unknown quick-fix action {action!r}")
 
@@ -1407,7 +1408,7 @@ def _export_review_pack(
     else:
         out_dir = (base / "review_pack").resolve()
     effective_author = author or (project.naming_convention.author if project.naming_convention else "")
-    generated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    generated_at = datetime.now(timezone.utc).date().isoformat()
     options = ReviewPackOptions(
         lang="zh" if str(lang).lower().startswith("zh") else "en",
         title=title,

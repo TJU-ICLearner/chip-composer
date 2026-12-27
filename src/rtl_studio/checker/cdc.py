@@ -75,6 +75,7 @@ class RdcCrossing:
 
 @dataclass
 class DomainReport(CdcReport):
+    instance_cdc_kinds: dict[str, str] = field(default_factory=dict)
     instance_reset_domains: dict[str, list[ResetDomain]] = field(default_factory=dict)
     port_reset_domains: dict[str, ResetDomain] = field(default_factory=dict)
     rdc_crossings: list[RdcCrossing] = field(default_factory=list)
@@ -182,7 +183,7 @@ class _DomainAnalysis:
                     self.markers[owner] = module.cdc_kind
             if _BRIDGE.search(instance.module_name):
                 self.bridges.add(owner)
-        self.report = DomainReport(attr_diagnostics=[
+        self.report = DomainReport(instance_cdc_kinds=self.markers, attr_diagnostics=[
             diagnostic for module in attrs.values() for diagnostic in module.diagnostics
         ])
         self.links = list(_links(project, index))
@@ -351,19 +352,29 @@ class _DomainAnalysis:
                 target = "async"
             if special == "async" and source_owner == "TOP" and source is None:
                 source = "async"
+        source_marker, target_marker = self.markers.get(source_owner), self.markers.get(target_owner)
+        if source is not None and source == target:
+            # The local side of a dual-clock FIFO matches its neighbor. Use an
+            # explicit, resolved clock/reset pair to identify each FIFO boundary.
+            far_source = _single(set(self.report.instance_domains.get(source_owner, ())) - {source})
+            far_target = _single(set(self.report.instance_domains.get(target_owner, ())) - {target})
+            if source_marker == "async_fifo" and far_source is not None and self._fifo_side(link.source):
+                source = far_source
+            elif target_marker == "async_fifo" and far_target is not None and self._fifo_side(link.target):
+                target = far_target
         if (source is None or target is None or source == target
                 or source in {"static", "combinational"} or target == "combinational"):
             return
         if source_owner == "TOP" and special != "async":
             return
 
-        kind = self.markers.get(target_owner) or self.markers.get(source_owner)
+        kind = target_marker or source_marker
         reason = ""
-        if kind:
-            reason = f"Crossing uses a module annotated as {kind}"
-        elif special:
+        if special:
             kind = "async_port" if special == "async" else "static_port"
             reason = f"Sink port is explicitly annotated {special}"
+        elif kind:
+            reason = f"Crossing uses a module annotated as {kind}"
         else:
             explicit_clock = any(
                 ref in self.attrs and self.attrs[ref].clock is not None for ref in (link.source, link.target)
@@ -384,9 +395,15 @@ class _DomainAnalysis:
             classification="planned" if kind else "unplanned", cdc_kind=kind, reason=reason,
         ))
 
+    def _fifo_side(self, endpoint):
+        attr = self.attrs.get(endpoint)
+        return bool(attr and attr.clock and attr.reset and
+                    isinstance(self.report.port_reset_domains.get(endpoint), ResetDomainInfo))
+
     def _inspect_rdc(self, link, source_owner, target_owner):
         clock = self.report.port_clock_domains.get(link.source)
-        if clock is None or clock in _UNTIMED_DOMAINS or clock != self.report.port_clock_domains.get(link.target):
+        target_clock = self.report.port_clock_domains.get(link.target)
+        if clock is None or target_clock is None or {clock, target_clock} & _UNTIMED_DOMAINS:
             return
         source = self.report.port_reset_domains.get(link.source)
         target = self.report.port_reset_domains.get(link.target)
@@ -401,9 +418,10 @@ class _DomainAnalysis:
         elif waiver:
             reason = "Crossing has an RDC waiver"
         else:
-            reason = "Source and sink use different resets on the same clock"
+            reason = "Source and sink use different reset domains"
         self.report.rdc_crossings.append(RdcCrossing(
-            link.net.net_name if link.net else "", link.source, link.target, source, target, clock,
+            link.net.net_name if link.net else "", link.source, link.target, source, target,
+            clock if clock == target_clock else f"{clock} -> {target_clock}",
             "planned" if reset_sync or waiver else "unplanned", reason, bool(waiver),
             waiver.reason if waiver else "", link.net.net_id if link.net else "",
         ))
@@ -439,5 +457,5 @@ def analyze_domains(project: Project, *, explicit_domains: Mapping[str, str] | N
 
 
 def analyze_rdc(project: Project, *, explicit_domains: Mapping[str, str] | None = None) -> list[RdcCrossing]:
-    """Report synchronous crossings between different reset domains."""
+    """Report crossings between different reset domains."""
     return analyze_domains(project, explicit_domains=explicit_domains).rdc_crossings

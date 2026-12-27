@@ -22,7 +22,7 @@ function asUri(value: unknown): vscode.Uri | undefined {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-  const output = vscode.window.createOutputChannel("SoC Composer");
+  const output = vscode.window.createOutputChannel("Chip Composer");
   const tree = new IpTreeProvider();
   const diagnostics = new DrcDiagnosticsManager();
   const view = vscode.window.createTreeView("socComposer.ipHierarchy", { treeDataProvider: tree });
@@ -32,7 +32,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const smart = new SmartOpen(canvas);
   canvas.setOpenCanceller((id) => smart.cancel(id));
   const selector: vscode.DocumentSelector = [
-    { scheme: "soc-composer-preview" },
+    { scheme: "chip-composer-preview" },
     { scheme: "file", pattern: PROJECT_GLOB },
     { scheme: "file", pattern: "**/*.{v,sv,vh,svh}" },
   ];
@@ -62,18 +62,18 @@ export function activate(context: vscode.ExtensionContext): void {
   let installing: Promise<string | undefined> | undefined;
   register("socComposer.setupBackend", (forceReinstall: boolean = true) => {
     installing ??= Promise.resolve(vscode.window.withProgress({
-      location: vscode.ProgressLocation.Notification, title: "Setting up SoC Composer Python backend", cancellable: true,
+      location: vscode.ProgressLocation.Notification, title: "Setting up Chip Composer Python backend", cancellable: true,
     }, async (progress, token) => {
       progress.report({ message: "Installing and verifying backend dependencies" });
       try {
         const { pythonPath } = await bootstrapManagedBackend({ extensionPath, ...runtime, forceReinstall, output, token });
-        if (forceReinstall) void vscode.window.showInformationMessage("SoC Composer Python backend is ready.");
+        if (forceReinstall) void vscode.window.showInformationMessage("Chip Composer Python backend is ready.");
         return pythonPath;
       } catch (error) {
         if (token.isCancellationRequested) return;
         const message = errorMessage(error);
         output.appendLine(message);
-        void Promise.resolve(vscode.window.showErrorMessage(`SoC Composer backend setup failed. ${message}`, showOutput))
+        void Promise.resolve(vscode.window.showErrorMessage(`Chip Composer backend setup failed. ${message}`, showOutput))
           .then((choice) => { if (choice === showOutput) output.show(true); });
       }
     })).finally(() => { installing = undefined; });
@@ -81,7 +81,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   const recoverBackend = async (configuredPathBase: string): Promise<LaunchCommand | undefined> => {
-    const choice = await vscode.window.showErrorMessage("SoC Composer could not find a compatible Python backend.",
+    const choice = await vscode.window.showErrorMessage("Chip Composer could not find a compatible Python backend.",
       automatic, selectPython, showOutput);
     if (choice === automatic) {
       const pythonPath = await vscode.commands.executeCommand<string>("socComposer.setupBackend", false);
@@ -172,7 +172,7 @@ export function activate(context: vscode.ExtensionContext): void {
       { label: "$(folder) Browse for Project File...", action: "browse" },
       { label: "$(new-file) Create New Project...", action: "create" },
     );
-    const choice = await vscode.window.showQuickPick(items, { title: "Switch SoC Composer Project" });
+    const choice = await vscode.window.showQuickPick(items, { title: "Switch Chip Composer Project" });
     if (!choice) return;
 
     let project: vscode.Uri | undefined;
@@ -182,7 +182,7 @@ export function activate(context: vscode.ExtensionContext): void {
       const files = await vscode.window.showOpenDialog({
         title: "Browse for Project File",
         canSelectMany: false,
-        filters: { "SoC Composer Projects": ["yaml", "rtlis", "ldrit"] },
+        filters: { "Chip Composer Projects": ["yaml", "rtlis", "ldrit"] },
       });
       project = asUri(files?.[0]);
     } else {
@@ -344,11 +344,11 @@ async function chooseProject(): Promise<vscode.Uri | undefined> {
   const projects = (await vscode.workspace.findFiles(PROJECT_GLOB, EXCLUDE)).filter(isProjectUri);
   if (projects.length === 1) return projects[0];
   if (!projects.length) {
-    void vscode.window.showInformationMessage("Use Open with SoC Composer to scan a folder, RTL source, or filelist.");
+    void vscode.window.showInformationMessage("Use Open with Chip Composer to scan a folder, RTL source, or filelist.");
     return;
   }
   const options = projects.map((uri) => ({ label: basename(uri.fsPath), detail: uri.fsPath, uri }));
-  const choice = await vscode.window.showQuickPick(options, { title: "Open SoC Composer Project" });
+  const choice = await vscode.window.showQuickPick(options, { title: "Open Chip Composer Project" });
   return choice?.uri;
 }
 
@@ -358,12 +358,12 @@ async function createProject(source?: vscode.Uri): Promise<vscode.Uri | undefine
     return;
   }
   const name = basename(uri.fsPath);
-  const top = basename(name, extname(name)).replace(/\.(?:soc|composer|stitch)$/, "");
+  const top = basename(name, extname(name)).replace(/\.(?:chip|soc|composer|stitch)$/, "");
   const topName = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(top) ? top : "soc_top";
   const edit = new vscode.WorkspaceEdit();
   edit.createFile(uri, { contents: Buffer.from(`top: ${topName}\n`, "utf8"), overwrite: false, ignoreIfExists: false });
   if (!await vscode.workspace.applyEdit(edit)) {
-    throw new Error("VS Code could not create the SoC Composer project.");
+    throw new Error("VS Code could not create the Chip Composer project.");
   }
   return uri;
 }
@@ -371,16 +371,16 @@ async function createProject(source?: vscode.Uri): Promise<vscode.Uri | undefine
 async function chooseProjectDestination(source?: vscode.Uri): Promise<vscode.Uri | undefined> {
   const folder = source ? vscode.Uri.file(dirname(source.fsPath)) : vscode.workspace.workspaceFolders?.[0]?.uri;
   const uri = await vscode.window.showSaveDialog({
-    title: "Create SoC Composer Project",
-    defaultUri: folder && vscode.Uri.joinPath(folder, "soc_top.soc.yaml"),
-    filters: { "SoC Composer YAML": ["yaml"] },
+    title: "Create Chip Composer Project",
+    defaultUri: folder && vscode.Uri.joinPath(folder, "chip_top.chip.yaml"),
+    filters: { "Chip Composer YAML": ["yaml"] },
   });
   if (!uri) {
     return;
   }
   const name = basename(uri.fsPath);
-  if (uri.scheme !== "file" || (name !== "soc_top.yaml" && !/\.(?:soc|composer|stitch)\.yaml$/.test(name))) {
-    throw new Error("Use soc_top.yaml or a filename ending in .soc.yaml, .composer.yaml, or .stitch.yaml.");
+  if (uri.scheme !== "file" || (name !== "soc_top.yaml" && !/\.(?:chip|soc|composer|stitch)\.yaml$/.test(name))) {
+    throw new Error("Use a filename ending in .chip.yaml, .soc.yaml, .composer.yaml, or .stitch.yaml.");
   }
   return uri;
 }

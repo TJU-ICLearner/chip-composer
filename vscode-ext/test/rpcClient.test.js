@@ -85,7 +85,7 @@ test("rejects requests on child exit and on disposal", async (t) => {
 });
 
 test("resolves a configured path without shell parsing and enumerates candidates in priority order", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "soc-composer-python-"));
+  const root = await mkdtemp(join(tmpdir(), "chip-composer-python-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   assert.deepEqual(configuredBackend("env with spaces/bin/python", root), {
     executable: join(root, "env with spaces/bin/python"), args: ["-m", "rtl_studio.server.rpc_server"],
@@ -127,7 +127,7 @@ test("resolves a configured path without shell parsing and enumerates candidates
 
 test("extension RPC chooses explicit Python before the managed runtime and retries the same request after setup", async (t) => {
   if (process.platform === "win32") return;
-  const root = await mkdtemp(join(tmpdir(), "soc-composer-recover-rpc-"));
+  const root = await mkdtemp(join(tmpdir(), "chip-composer-recover-rpc-"));
   t.after(() => rm(root, { force: true, recursive: true }));
   const location = { globalStoragePath: join(root, "storage"), extVersion: "2.2.0" };
   const managedPython = managedPythonPath(location.globalStoragePath, location.extVersion);
@@ -168,7 +168,7 @@ lines.on("line", (line) => {
 
 test("capability handshake skips broken Python candidates, falls back to legacy ping, and enforces readOnlyScan", async (t) => {
   if (process.platform === "win32") return;
-  const root = await mkdtemp(join(tmpdir(), "soc-composer-handshake-"));
+  const root = await mkdtemp(join(tmpdir(), "chip-composer-handshake-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const bin = join(root, "bin");
   await mkdir(bin, { recursive: true });

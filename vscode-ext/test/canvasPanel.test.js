@@ -102,7 +102,7 @@ function mockWorkbench() {
 }
 
 test("syncs the RTL-first workbench through canvas edits, history, and manual saves", async (t) => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-panel-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-panel-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const yamlPath = join(directory, "project.stitch.yaml");
   const wrapperPath = join(directory, "top.sv");
@@ -151,7 +151,7 @@ test("syncs the RTL-first workbench through canvas edits, history, and manual sa
   assert.deepEqual(opened, [[wrapperPath, vscode.ViewColumn.One]]);
   assert.equal(await readFile(wrapperPath, "utf8"), wrapperCode(original));
   assert.equal(posts.find((message) => message.type === "state").theme, "light");
-  assert.equal(titles.at(-1), "SoC Composer — top");
+  assert.equal(titles.at(-1), "Chip Composer — top");
   assert.deepEqual(posts.at(-1), { type: "cursorChanged", fileKind: "verilog", line: 1 });
 
   const change = { type: "renameTopPort", oldName: "clk", newName: "clock_in" };
@@ -217,7 +217,7 @@ test("syncs the RTL-first workbench through canvas edits, history, and manual sa
 });
 
 async function mutationWorkbench(t, suffix, original, respond, { output = true } = {}) {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-mutation-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-mutation-")));
   const yamlPath = join(directory, `top.${suffix}.yaml`);
   const wrapperPath = join(directory, "top.sv");
   await writeFile(yamlPath, original);
@@ -619,7 +619,7 @@ test("table exports pass live spec text and format, and table import immediately
 });
 
 async function hierarchyWorkbench(t) {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-hierarchy-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-hierarchy-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const rootPath = join(directory, "peri_subsys_top.soc.yaml");
   const rootText = "top: peri_subsys_top\n";
@@ -703,7 +703,7 @@ test("drills into read-only RTL and syncs the cursor in both directions", async 
   assert.deepEqual(calls.at(-1), ["project.inspectHierarchy", {
     filePath: rootPath, text: rootDocument.getText(), instancePath: ["u_dma"], bundleBuses: true,
   }]);
-  assert.equal(titles.at(-1), "SoC Composer — peri_subsys_top › u_dma");
+  assert.equal(titles.at(-1), "Chip Composer — peri_subsys_top › u_dma");
   assert.equal(lastState().topModule, "dma_top");
   assert.equal(lastState().hierarchyContext.mode, "readonly_rtl");
   const { editor, options } = shown.at(-1);
@@ -770,14 +770,14 @@ test("navigates three levels through breadcrumbs and direct TreeView paths", asy
   await panel.handleMessage({ type: "drillDown", instance: "u_dma", module: "dma_top" });
   await panel.handleMessage({ type: "drillDown", instance: "u_fifo", module: "dma_fifo" });
   assert.deepEqual(calls.at(-1)[1].instancePath, ["u_dma", "u_fifo"]);
-  assert.equal(titles.at(-1), "SoC Composer — peri_subsys_top › u_dma › u_fifo");
+  assert.equal(titles.at(-1), "Chip Composer — peri_subsys_top › u_dma › u_fifo");
   assert.equal(lastState().hierarchyContext.breadcrumb.length, 3);
   assert.deepEqual(opened.at(-1), [fifoRtl, vscode.ViewColumn.One]);
   await panel.handleMessage({ type: "navigateBreadcrumb", depth: 1 });
   assert.deepEqual(calls.at(-1)[1].instancePath, ["u_dma"]);
   assert.deepEqual(opened.at(-1), [dmaRtl, vscode.ViewColumn.One]);
   await panel.handleMessage({ type: "navigateBreadcrumb", depth: 0 });
-  assert.equal(titles.at(-1), "SoC Composer — peri_subsys_top");
+  assert.equal(titles.at(-1), "Chip Composer — peri_subsys_top");
   assert.equal(lastState().yamlPath, rootPath);
   assert.deepEqual(opened.at(-1), [rootRtl, vscode.ViewColumn.One]);
 
@@ -838,7 +838,7 @@ test("promotes read-only RTL and edits the new spec and wrapper with separate un
 });
 
 test("Smart Open draft edits stay in memory with virtual RTL preview and Save As writes only the chosen YAML", async (t) => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-draft-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-draft-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const ipFile = join(directory, "ip_a.sv");
   await writeFile(ipFile, "module ip_a(input clk); endmodule\n");
@@ -1021,7 +1021,7 @@ test("v2.1 Webview IPC handles planStitch, applyStitch, previewInstance, cancelO
 });
 
 test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV interface connect cleanly", async (t) => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-v23-panel-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-v23-panel-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const yamlPath = join(directory, "top.soc.yaml");
   const wrapperPath = join(directory, "top.sv");
@@ -1151,7 +1151,7 @@ test("v2.3.0 webview messages route syncDiff, saveRegions (layout-only), and SV 
 });
 
 test("v2.4 CanvasPanel handles exportReviewPack IPC, IP-XACT import/export, and configureBusTemplates", async (t) => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "soc-composer-v24-panel-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-v24-panel-")));
   const yamlPath = join(directory, "soc_top.soc.yaml");
   const wrapperPath = join(directory, "soc_top.sv");
   const xmlPath = join(directory, "peri_ip.xml");

@@ -7,7 +7,7 @@ import type { Candidate, Doc, Intent, ScanProgress, ScanResult, SessionContext, 
 import type { RpcClient } from "./rpcClient";
 import type { LaunchCommand } from "./backendResolver";
 
-const supported = /(?:\.(?:v|sv|vh|svh|f|rtlis|ldrit)|\.(?:soc|composer|stitch)\.yaml|^soc_top\.yaml)$/i;
+const supported = /(?:\.(?:v|sv|vh|svh|f|rtlis|ldrit)|\.(?:chip|soc|composer|stitch)\.yaml|^soc_top\.yaml)$/i;
 const canAddFile = /\.(?:v|sv|vh|svh|f)$/i;
 const limits = { files: 10_000, bytes: 256 * 1024 * 1024, depth: 64 };
 
@@ -85,15 +85,15 @@ export class SmartOpen implements vscode.Disposable {
   }
 
   async open(clicked?: vscode.Uri, selected?: vscode.Uri[], adding = false): Promise<void> {
-    if (vscode.workspace.isTrusted === false) throw new Error("Trust the workspace to scan RTL with SoC Composer.");
+    if (vscode.workspace.isTrusted === false) throw new Error("Trust the workspace to scan RTL with Chip Composer.");
     let add = this.host.getAddTarget();
-    if (adding && !add) throw new Error("Open an editable SoC Composer canvas to add targets.");
+    if (adding && !add) throw new Error("Open an editable Chip Composer canvas to add targets.");
     if (!clicked && !selected?.length) {
       const uri = vscode.window.activeTextEditor?.document.uri;
       if (!adding && uri?.scheme === "file" && supported.test(basename(uri.fsPath))) {
         clicked = uri;
       } else {
-        const choice = await vscode.window.showQuickPick(["Select Files", "Select Folders"], { title: "Open with SoC Composer" });
+        const choice = await vscode.window.showQuickPick(["Select Files", "Select Folders"], { title: "Open with Chip Composer" });
         if (!choice) return;
         selected = await this.pickTargets(choice === "Select Folders");
         if (!selected?.length) return;
@@ -109,7 +109,7 @@ export class SmartOpen implements vscode.Disposable {
     let baseUri: vscode.Uri | undefined;
     try {
       await vscode.window.withProgress({
-        location: vscode.ProgressLocation.Notification, title: "SoC Composer", cancellable: true,
+        location: vscode.ProgressLocation.Notification, title: "Chip Composer", cancellable: true,
       }, async (progress, token) => {
         const bridge = token.onCancellationRequested(() => cancel.cancel());
         if (token.isCancellationRequested) cancel.cancel();
@@ -204,7 +204,7 @@ export class SmartOpen implements vscode.Disposable {
     }
     if (!scan.candidates.length) throw new Error("The scan did not find a complete candidate. Select a .f or a smaller folder.");
     const chosen = await vscode.window.showQuickPick(candidateItems(scan.candidates), {
-      title: scan.truncated ? "Scan reached its limit · Select a candidate" : "Select a SoC Composer design",
+      title: scan.truncated ? "Scan reached its limit · Select a candidate" : "Select a Chip Composer design",
       placeHolder: "Choose a design, or select compatible RTL candidates to combine",
       canPickMany: true, matchOnDescription: true, matchOnDetail: true,
     }, token);
@@ -241,7 +241,7 @@ export class SmartOpen implements vscode.Disposable {
 
   private pickTargets(folders: boolean, defaultUri?: vscode.Uri, filelistOnly = false): Thenable<vscode.Uri[] | undefined> {
     return vscode.window.showOpenDialog({
-      title: folders ? "Select RTL Folders" : "Select SoC Composer Inputs", defaultUri,
+      title: folders ? "Select RTL Folders" : "Select Chip Composer Inputs", defaultUri,
       canSelectFiles: !folders, canSelectFolders: folders, canSelectMany: true,
       filters: filelistOnly ? { Filelists: ["f"] } : { "RTL and Projects": ["v", "sv", "vh", "svh", "f", "yaml", "rtlis", "ldrit"] },
     });

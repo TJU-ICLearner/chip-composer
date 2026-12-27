@@ -133,11 +133,13 @@ test("IP import aliases delegate to SmartOpen and honor active add target withou
   assert.deepEqual(addCalls, [{ clicked: source.fsPath, selected: undefined, adding: true }]);
 });
 
-test("contributes localized Open with SoC Composer and Add to Current Canvas menus in explorer/context", () => {
+test("contributes localized Open with Chip Composer and Add to Current Canvas menus in explorer/context", () => {
   const pkg = require("../package.json");
   const nlsEn = require("../package.nls.json");
   const nlsZh = require("../package.nls.zh-cn.json");
-  assert.equal(pkg.version, "2.4.0");
+  assert.equal(pkg.version, "3.0.0");
+  assert.equal(pkg.name, "chip-composer");
+  assert.ok(pkg.activationEvents.includes("workspaceContains:**/*.chip.yaml"));
   assert.equal(pkg.contributes.commands.find(({ command }) => command === "socComposer.setupBackend").title, "%command.setupBackend%");
   assert.equal(pkg.contributes.commands.find(({ command }) => command === "socComposer.syncIpDiff").title, "%command.syncIpDiff%");
   assert.equal(pkg.contributes.commands.find(({ command }) => command === "socComposer.importIpxact").title, "%command.importIpxact%");
@@ -148,9 +150,9 @@ test("contributes localized Open with SoC Composer and Add to Current Canvas men
   assert.equal(nlsZh["command.setupBackend"], "安装 / 修复 Python 后端");
   assert.equal(nlsEn["command.syncIpDiff"], "Check IP Upgrade Diff");
   assert.equal(nlsZh["command.syncIpDiff"], "检查 IP 升级差异");
-  assert.equal(nlsEn["command.openSmart"], "Open with SoC Composer");
+  assert.equal(nlsEn["command.openSmart"], "Open with Chip Composer");
   assert.equal(nlsEn["command.addTargets"], "Add to Current Canvas");
-  assert.equal(nlsZh["command.openSmart"], "用 SoC Composer 打开");
+  assert.equal(nlsZh["command.openSmart"], "用 Chip Composer 打开");
   assert.equal(nlsZh["command.addTargets"], "添加到当前画布");
   assert.ok(nlsEn["command.importIpxact"] && nlsZh["command.importIpxact"]);
   assert.ok(nlsEn["command.exportIpxact"] && nlsZh["command.exportIpxact"]);
@@ -172,7 +174,7 @@ test("contributes localized Open with SoC Composer and Add to Current Canvas men
 });
 
 test("automatic recovery invokes the setup command with cancellable progress and the extension's runtime paths", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "soc-composer-recovery-"));
+  const root = await mkdtemp(join(tmpdir(), "chip-composer-recovery-"));
   t.after(() => rm(root, { force: true, recursive: true }));
   const cancellation = new vscode.CancellationTokenSource();
   t.after(() => cancellation.dispose());
@@ -195,13 +197,13 @@ test("automatic recovery invokes the setup command with cancellable progress and
   const [options] = setup.mock.calls[0].arguments;
   assert.equal(options.extensionPath, context.extensionUri.fsPath);
   assert.equal(options.globalStoragePath, context.globalStorageUri.fsPath);
-  assert.equal(options.extVersion, "2.4.0");
+  assert.equal(options.extVersion, require("../package.json").version);
   assert.equal(options.forceReinstall, false);
   assert.equal(options.token, cancellation.token);
 });
 
 test("backend recovery can show the output and select a Python interpreter in the effective settings scope", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "soc-composer-actions-"));
+  const root = await mkdtemp(join(tmpdir(), "chip-composer-actions-"));
   t.after(() => rm(root, { force: true, recursive: true }));
   const missingPython = join(root, "selected-python");
   let choice = "Show Output";
@@ -223,7 +225,7 @@ test("backend recovery can show the output and select a Python interpreter in th
 
 test("Switch Project lists workspace projects in path order plus unsaved drafts and opens the selected project", async (t) => {
   const picker = t.mock.fn(async (items) => items[1]);
-  const draftUri = vscode.Uri.file(join(workspace.uri.fsPath, ".soc-composer-draft.soc.yaml"));
+  const draftUri = vscode.Uri.file(join(workspace.uri.fsPath, ".chip-composer-draft.soc.yaml"));
   const { handlers, opened, searches } = activateCommands(t, {
     projects: [subsystem, file("examples", "notes.yaml"), acceptance],
     loaded: acceptance,

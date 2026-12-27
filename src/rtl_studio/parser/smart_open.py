@@ -28,7 +28,7 @@ from .slang_parser import (
     source_fingerprint,
 )
 
-_PROJECT_SUFFIXES = (".soc.yaml", ".composer.yaml", ".stitch.yaml", ".rtlis", ".ldrit")
+_PROJECT_SUFFIXES = (".chip.yaml", ".soc.yaml", ".composer.yaml", ".stitch.yaml", ".rtlis", ".ldrit")
 _LIMITS = {"files": 10_000, "bytes": 256 * 1024**2, "depth": 64}
 _INCOMPLETE_FILELIST = {
     "missing_file", "missing_directory", "missing_argument", "filelist_cycle",

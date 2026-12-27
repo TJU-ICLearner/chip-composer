@@ -2,7 +2,7 @@ import { dirname, resolve } from "node:path";
 import * as vscode from "vscode";
 import type { CanvasState, DrcFinding, QuickFix, SessionContext } from "./types";
 
-const SOURCE = "SoC Composer";
+const SOURCE = "Chip Composer";
 export const APPLY_QUICK_FIX = "socComposer.applyQuickFix";
 
 export interface QuickFixRequest {

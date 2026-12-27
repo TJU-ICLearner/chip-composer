@@ -52,12 +52,12 @@ jobs:
           from zipfile import ZipFile
 
           version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
-          path = Path(f"vscode-ext/out/soc-composer-{version}.vsix")
+          path = Path(f"vscode-ext/out/chip-composer-{version}.vsix")
           with ZipFile(path) as archive:
               if bad_member := archive.testzip():
                   raise SystemExit(f"Corrupt VSIX member: {bad_member}")
               manifest = json.loads(archive.read("extension/package.json"))
-              if manifest["name"] != "soc-composer" or manifest["version"] != version:
+              if manifest["name"] != "chip-composer" or manifest["version"] != version:
                   raise SystemExit(f"Unexpected extension name or version in {path.name}")
               for member in (
                   "extension.vsixmanifest",
@@ -73,5 +73,5 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: vscode-ext/out/soc-composer-*.vsix
+          files: vscode-ext/out/chip-composer-*.vsix
           fail_on_unmatched_files: true

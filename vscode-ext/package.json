@@ -1,8 +1,8 @@
 {
-  "name": "soc-composer",
-  "displayName": "SoC Composer",
-  "description": "Visual IP/SoC Integration & RTL Co-Debugging Workbench for VS Code",
-  "version": "2.4.0",
+  "name": "chip-composer",
+  "displayName": "Chip Composer",
+  "description": "Digital IC and ASIC RTL integration workbench for VS Code",
+  "version": "3.0.0",
   "publisher": "tju-iclearner",
   "license": "MIT",
   "engines": {
@@ -19,10 +19,11 @@
   "main": "./out/extension.js",
   "repository": {
     "type": "git",
-    "url": "https://github.com/TJU-ICLearner/soc-composer.git",
+    "url": "https://github.com/TJU-ICLearner/chip-composer",
     "directory": "vscode-ext"
   },
   "activationEvents": [
+    "workspaceContains:**/*.chip.yaml",
     "workspaceContains:**/*.soc.yaml",
     "workspaceContains:**/*.composer.yaml",
     "workspaceContains:**/*.stitch.yaml",
@@ -35,7 +36,7 @@
   "contributes": {
     "viewsContainers": {
       "activitybar": [
-        { "id": "socComposer", "title": "SoC Composer", "icon": "media/icon.svg" }
+        { "id": "socComposer", "title": "Chip Composer", "icon": "media/icon.svg" }
       ]
     },
     "views": {
@@ -47,42 +48,42 @@
       { "view": "socComposer.ipHierarchy", "contents": "[Import IP Filelists & RTL Files...](command:socComposer.importIpFilelist)\n[Open IP Canvas](command:socComposer.openCanvas)" }
     ],
     "commands": [
-      { "command": "socComposer.setupBackend", "title": "%command.setupBackend%", "category": "SoC Composer" },
-      { "command": "socComposer.openCanvas", "title": "Preview Canvas", "category": "SoC Composer", "icon": "$(zap)" },
-      { "command": "socComposer.importIpFilelist", "title": "Import IP Filelists & RTL Files (Multi-Select)", "category": "SoC Composer", "icon": "$(file-add)" },
-      { "command": "socComposer.openSmart", "title": "%command.openSmart%", "category": "SoC Composer" },
-      { "command": "socComposer.addTargets", "title": "%command.addTargets%", "category": "SoC Composer" },
-      { "command": "socComposer.saveDraft", "title": "%command.saveDraft%", "category": "SoC Composer" },
-      { "command": "socComposer.previewWrapper", "title": "%command.previewWrapper%", "category": "SoC Composer" },
-      { "command": "socComposer.importSelectedFiles", "title": "SoC Composer: Import Selected Files as IP" },
-      { "command": "socComposer.switchProject", "title": "Switch Project", "category": "SoC Composer", "icon": "$(folder-opened)" },
-      { "command": "socComposer.refreshTree", "title": "Refresh IP & Hierarchy", "category": "SoC Composer", "icon": "$(refresh)" },
-      { "command": "socComposer.addIpToCanvas", "title": "Add IP Top to Canvas", "category": "SoC Composer", "icon": "$(add)" },
-      { "command": "socComposer.renameInstance", "title": "Rename Instance...", "category": "SoC Composer" },
-      { "command": "socComposer.duplicateInstance", "title": "Duplicate Instance", "category": "SoC Composer" },
-      { "command": "socComposer.removeInstance", "title": "Remove Instance from Canvas", "category": "SoC Composer" },
-      { "command": "socComposer.drillIntoInstance", "title": "Drill Into IP Canvas", "category": "SoC Composer", "icon": "$(go-to-file)" },
-      { "command": "socComposer.popHierarchy", "title": "Return to Parent Level", "category": "SoC Composer", "icon": "$(arrow-left)" },
-      { "command": "socComposer.reverseImportTop", "title": "Reverse-Import Existing Top Wrapper...", "category": "SoC Composer" },
-      { "command": "socComposer.smartConnect", "title": "Smart Auto-Connect", "category": "SoC Composer" },
-      { "command": "socComposer.syncIpDiff", "title": "%command.syncIpDiff%", "category": "SoC Composer" },
-      { "command": "socComposer.exportTable", "title": "Export Connection Table (CSV / YAML / JSON)", "category": "SoC Composer" },
-      { "command": "socComposer.importTable", "title": "Import Connection Table (CSV / YAML / JSON)", "category": "SoC Composer" },
-      { "command": "socComposer.exportDiagramSvg", "title": "Export Schematic as SVG", "category": "SoC Composer" },
-      { "command": "socComposer.exportDiagramPng", "title": "Export Schematic as PNG", "category": "SoC Composer" },
-      { "command": "socComposer.importIpxact", "title": "%command.importIpxact%", "category": "SoC Composer" },
-      { "command": "socComposer.exportIpxact", "title": "%command.exportIpxact%", "category": "SoC Composer" },
-      { "command": "socComposer.exportReviewPack", "title": "%command.exportReviewPack%", "category": "SoC Composer" },
-      { "command": "socComposer.configureBusTemplates", "title": "%command.configureBusTemplates%", "category": "SoC Composer" },
-      { "command": "socComposer.searchCanvas", "title": "Search IP / Port / Net on Canvas", "category": "SoC Composer" },
-      { "command": "socComposer.generateWrapper", "title": "Generate Wrapper (.v/.sv)", "category": "SoC Composer" },
-      { "command": "socComposer.runVerilator", "title": "Run Verilator Lint", "category": "SoC Composer" },
-      { "command": "socComposer.switchLanguage", "title": "Toggle Language (EN / 中文)", "category": "SoC Composer" },
-      { "command": "socComposer.toggleTheme", "title": "Toggle Canvas Theme (Light / Dark)", "category": "SoC Composer" },
-      { "command": "socComposer.openSpecYaml", "title": "Open Spec YAML", "category": "SoC Composer" },
-      { "command": "socComposer.undoCanvas", "title": "Undo Canvas Edit", "category": "SoC Composer" },
-      { "command": "socComposer.redoCanvas", "title": "Redo Canvas Edit", "category": "SoC Composer" },
-      { "command": "socComposer.applyQuickFix", "title": "Apply DRC Quick Fix", "category": "SoC Composer" }
+      { "command": "socComposer.setupBackend", "title": "%command.setupBackend%", "category": "Chip Composer" },
+      { "command": "socComposer.openCanvas", "title": "Preview Canvas", "category": "Chip Composer", "icon": "$(zap)" },
+      { "command": "socComposer.importIpFilelist", "title": "Import IP Filelists & RTL Files (Multi-Select)", "category": "Chip Composer", "icon": "$(file-add)" },
+      { "command": "socComposer.openSmart", "title": "%command.openSmart%", "category": "Chip Composer" },
+      { "command": "socComposer.addTargets", "title": "%command.addTargets%", "category": "Chip Composer" },
+      { "command": "socComposer.saveDraft", "title": "%command.saveDraft%", "category": "Chip Composer" },
+      { "command": "socComposer.previewWrapper", "title": "%command.previewWrapper%", "category": "Chip Composer" },
+      { "command": "socComposer.importSelectedFiles", "title": "Chip Composer: Import Selected Files as IP" },
+      { "command": "socComposer.switchProject", "title": "Switch Project", "category": "Chip Composer", "icon": "$(folder-opened)" },
+      { "command": "socComposer.refreshTree", "title": "Refresh IP & Hierarchy", "category": "Chip Composer", "icon": "$(refresh)" },
+      { "command": "socComposer.addIpToCanvas", "title": "Add IP Top to Canvas", "category": "Chip Composer", "icon": "$(add)" },
+      { "command": "socComposer.renameInstance", "title": "Rename Instance...", "category": "Chip Composer" },
+      { "command": "socComposer.duplicateInstance", "title": "Duplicate Instance", "category": "Chip Composer" },
+      { "command": "socComposer.removeInstance", "title": "Remove Instance from Canvas", "category": "Chip Composer" },
+      { "command": "socComposer.drillIntoInstance", "title": "Drill Into IP Canvas", "category": "Chip Composer", "icon": "$(go-to-file)" },
+      { "command": "socComposer.popHierarchy", "title": "Return to Parent Level", "category": "Chip Composer", "icon": "$(arrow-left)" },
+      { "command": "socComposer.reverseImportTop", "title": "Reverse-Import Existing Top Wrapper...", "category": "Chip Composer" },
+      { "command": "socComposer.smartConnect", "title": "Smart Auto-Connect", "category": "Chip Composer" },
+      { "command": "socComposer.syncIpDiff", "title": "%command.syncIpDiff%", "category": "Chip Composer" },
+      { "command": "socComposer.exportTable", "title": "Export Connection Table (CSV / YAML / JSON)", "category": "Chip Composer" },
+      { "command": "socComposer.importTable", "title": "Import Connection Table (CSV / YAML / JSON)", "category": "Chip Composer" },
+      { "command": "socComposer.exportDiagramSvg", "title": "Export Schematic as SVG", "category": "Chip Composer" },
+      { "command": "socComposer.exportDiagramPng", "title": "Export Schematic as PNG", "category": "Chip Composer" },
+      { "command": "socComposer.importIpxact", "title": "%command.importIpxact%", "category": "Chip Composer" },
+      { "command": "socComposer.exportIpxact", "title": "%command.exportIpxact%", "category": "Chip Composer" },
+      { "command": "socComposer.exportReviewPack", "title": "%command.exportReviewPack%", "category": "Chip Composer" },
+      { "command": "socComposer.configureBusTemplates", "title": "%command.configureBusTemplates%", "category": "Chip Composer" },
+      { "command": "socComposer.searchCanvas", "title": "Search IP / Port / Net on Canvas", "category": "Chip Composer" },
+      { "command": "socComposer.generateWrapper", "title": "Generate Wrapper (.v/.sv)", "category": "Chip Composer" },
+      { "command": "socComposer.runVerilator", "title": "Run Verilator Lint", "category": "Chip Composer" },
+      { "command": "socComposer.switchLanguage", "title": "Toggle Language (EN / 中文)", "category": "Chip Composer" },
+      { "command": "socComposer.toggleTheme", "title": "Toggle Canvas Theme (Light / Dark)", "category": "Chip Composer" },
+      { "command": "socComposer.openSpecYaml", "title": "Open Spec YAML", "category": "Chip Composer" },
+      { "command": "socComposer.undoCanvas", "title": "Undo Canvas Edit", "category": "Chip Composer" },
+      { "command": "socComposer.redoCanvas", "title": "Redo Canvas Edit", "category": "Chip Composer" },
+      { "command": "socComposer.applyQuickFix", "title": "Apply DRC Quick Fix", "category": "Chip Composer" }
     ],
     "keybindings": [
       { "command": "socComposer.undoCanvas", "key": "ctrl+z", "mac": "cmd+z", "when": "activeWebviewPanelId == socComposer.canvas && !inputFocus && !inQuickOpen" },
@@ -90,10 +91,10 @@
     ],
     "menus": {
       "editor/title": [
-        { "command": "socComposer.openSmart", "when": "resourceScheme == file && resourceFilename =~ /(?:\\.(?:v|sv|vh|svh|f|rtlis|ldrit)|\\.(?:soc|composer|stitch)\\.yaml|^soc_top\\.yaml)$/i", "group": "navigation" }
+        { "command": "socComposer.openSmart", "when": "resourceScheme == file && resourceFilename =~ /(?:\\.(?:v|sv|vh|svh|f|rtlis|ldrit)|\\.(?:chip|soc|composer|stitch)\\.yaml|^soc_top\\.yaml)$/i", "group": "navigation" }
       ],
       "explorer/context": [
-        { "command": "socComposer.openSmart", "when": "resourceScheme == file && (explorerResourceIsFolder || resourceFilename =~ /(?:\\.(?:v|sv|vh|svh|f|rtlis|ldrit)|\\.(?:soc|composer|stitch)\\.yaml|^soc_top\\.yaml)$/i)", "group": "socComposer@1" },
+        { "command": "socComposer.openSmart", "when": "resourceScheme == file && (explorerResourceIsFolder || resourceFilename =~ /(?:\\.(?:v|sv|vh|svh|f|rtlis|ldrit)|\\.(?:chip|soc|composer|stitch)\\.yaml|^soc_top\\.yaml)$/i)", "group": "socComposer@1" },
         { "command": "socComposer.addTargets", "when": "resourceScheme == file && socComposer.canAdd && (explorerResourceIsFolder || resourceFilename =~ /\\.(?:v|sv|vh|svh|f)$/i)", "group": "socComposer@2" },
         { "command": "socComposer.importIpxact", "when": "resourceScheme == file && resourceExtname == .xml", "group": "socComposer@3" }
       ],
@@ -121,13 +122,13 @@
       ]
     },
     "configuration": {
-      "title": "SoC Composer",
+      "title": "Chip Composer",
       "properties": {
         "socComposer.pythonPath": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "Python executable for SoC Composer. Automatic discovery checks the managed backend, the extension repository’s .venv, the rtl-studio CLI, and Python installations."
+          "description": "Python executable for Chip Composer. Automatic discovery checks the managed backend, the extension repository’s .venv, the rtl-studio CLI, and Python installations."
         },
         "socComposer.language": {
           "type": "string",
