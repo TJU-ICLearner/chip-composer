@@ -1022,3 +1022,131 @@ button.port-stub:hover { border-color: currentColor; }
 @media (max-width: 480px) {
   .bit-slice-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* v3.3.0: Port Reordering, Wire Waypoints, Align Bar & Solid-Wire Git Arch Diff */
+.port-reorder {
+  display: inline-flex; align-items: center; gap: 1px; margin-inline-end: 2px;
+  opacity: 0; pointer-events: none; transition: opacity 120ms ease;
+}
+.group-row:hover .port-reorder, .group-row:focus-within .port-reorder,
+.pin-row:hover .port-reorder, .pin-row:focus-within .port-reorder {
+  opacity: 1; pointer-events: auto;
+}
+.port-reorder-btn {
+  width: 18px; height: 18px; padding: 0; display: grid; place-items: center;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--surface-raised);
+  color: var(--muted); font: 700 10px/1 var(--mono);
+}
+.port-reorder-btn:hover:not(:disabled) { color: var(--cyan); border-color: var(--cyan); background: var(--surface); }
+@media (hover: none) {
+  .port-reorder { opacity: 1; pointer-events: auto; }
+}
+
+.edge-waypoint-handle {
+  position: absolute; z-index: 6; width: 16px; height: 16px; padding: 0;
+  display: grid; place-items: center; pointer-events: auto; cursor: grab;
+  border: 1.5px solid var(--cyan); border-radius: 50%;
+  background: var(--surface); color: var(--cyan); font-size: 9px; line-height: 1;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+.edge-waypoint-handle:hover, .edge-waypoint-handle:focus-visible {
+  background: var(--cyan); color: var(--action-text);
+}
+.edge-waypoint-handle:active { cursor: grabbing; }
+
+.align-bar {
+  position: absolute; z-index: 26; bottom: 18px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 3px; padding: 4px 7px; max-width: calc(100% - 24px);
+  overflow-x: auto; border: 1px solid var(--border); border-radius: 11px;
+  background: var(--toolbar-bg); backdrop-filter: blur(12px); box-shadow: var(--toolbar-shadow);
+}
+.align-bar[data-raised='true'] { bottom: 132px; }
+.align-bar-count {
+  padding: 2px 7px; border-radius: 8px; background: color-mix(in srgb, var(--cyan) 14%, var(--surface));
+  color: var(--cyan); font: 700 11px var(--mono); white-space: nowrap;
+}
+.align-bar button {
+  flex: 0 0 auto; white-space: nowrap; height: 28px; padding: 0 8px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); font-size: 11px; font-weight: 600;
+}
+.align-bar button:hover:not(:disabled) { background: var(--surface-raised); color: var(--cyan); }
+.align-bar-sep { width: 1px; height: 16px; margin-inline: 2px; background: var(--border); }
+
+.ip-card[data-diff-status='added'] {
+  --diff-color: var(--green);
+  box-shadow: inset 0 0 0 2px var(--green), 0 0 14px color-mix(in srgb, var(--green) 26%, transparent), var(--card-shadow);
+}
+.ip-card[data-diff-status='removed'] {
+  --diff-color: var(--red);
+  box-shadow: inset 0 0 0 2px var(--red), 0 0 14px color-mix(in srgb, var(--red) 26%, transparent), var(--card-shadow);
+}
+.ip-card[data-diff-status='modified'] {
+  --diff-color: var(--amber);
+  box-shadow: inset 0 0 0 2px var(--amber), 0 0 14px color-mix(in srgb, var(--amber) 24%, transparent), var(--card-shadow);
+}
+.ip-card[data-diff-status] .ip-header {
+  border-color: color-mix(in srgb, var(--diff-color) 62%, var(--border));
+  background: color-mix(in srgb, var(--diff-color) 11%, var(--ip-header));
+}
+
+.diff-status-pill, .diff-summary-pill {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  padding: 2px 6px; border-radius: 8px; font: 700 10px/1.2 var(--mono); white-space: nowrap;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  background: color-mix(in srgb, currentColor 13%, var(--surface));
+}
+.diff-status-pill[data-diff='added'], .diff-summary-pill[data-diff='added'],
+.edge-badge.diff-badge[data-diff='added'] { color: var(--green); }
+.diff-status-pill[data-diff='removed'], .diff-summary-pill[data-diff='removed'],
+.edge-badge.diff-badge[data-diff='removed'] { color: var(--red); }
+.diff-status-pill[data-diff='modified'], .diff-summary-pill[data-diff='modified'],
+.edge-badge.diff-badge[data-diff='modified'] { color: var(--amber); }
+.edge-badge.diff-badge {
+  border-color: color-mix(in srgb, currentColor 60%, var(--surface));
+  background: color-mix(in srgb, currentColor 13%, var(--surface));
+  font-weight: 700;
+}
+.bus-edge.diff-wire { --wire-boost: 0.7px; }
+
+.diff-chip {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 8px;
+  padding: 4px 10px; border-radius: 20px; font: 600 11px var(--mono);
+  color: var(--amber); background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--amber) 55%, var(--border));
+  box-shadow: var(--toolbar-shadow);
+}
+.diff-chip button {
+  padding: 2px 7px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-raised); color: var(--text); font-size: 10px; font-weight: 700;
+}
+.diff-chip button:hover { border-color: var(--red); color: var(--red); }
+
+.arch-diff-controls {
+  display: flex; align-items: flex-end; gap: 8px; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); background: var(--surface);
+}
+.arch-diff-ref-field { display: grid; flex: 1 1 auto; min-width: 0; gap: 4px; font-size: 11px; color: var(--muted); }
+.arch-diff-ref-field select {
+  width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--canvas-bg); color: var(--text); font: 12px var(--mono);
+}
+.arch-diff-header-meta code { font: 600 11px var(--mono); color: var(--muted); }
+.arch-diff-summary { display: flex; flex-wrap: wrap; gap: 6px; }
+.arch-diff-section { display: grid; gap: 6px; }
+.arch-diff-section h3 { margin: 0; font-size: 12px; color: var(--muted); }
+.arch-diff-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+.arch-diff-item {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 7px 9px;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--canvas-bg);
+  color: var(--text); text-align: left;
+}
+.arch-diff-item:hover { border-color: var(--cyan); background: var(--surface-raised); }
+.arch-diff-item-main { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.arch-diff-item-main strong { font: 600 12px var(--mono); overflow-wrap: anywhere; }
+.arch-diff-item-main small { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.arch-diff-exit {
+  padding: 6px 12px; border: 1px solid color-mix(in srgb, var(--red) 45%, var(--border));
+  border-radius: 7px; background: color-mix(in srgb, var(--red) 10%, var(--surface));
+  color: var(--red); font-size: 12px; font-weight: 700;
+}
+.arch-diff-exit:hover { border-color: var(--red); }

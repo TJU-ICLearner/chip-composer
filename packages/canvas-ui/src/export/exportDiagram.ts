@@ -182,7 +182,7 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
     const railKind = card.getAttribute('data-kind');
     const railColor = signalColor(railKind === 'top_inputs' ? 'bus_ctrl' : railKind === 'top_outputs' ? 'irq' : 'bus_data');
     const border = rail ? paint(style.getPropertyValue('--rail-color'), railColor) :
-      paint(style.getPropertyValue('--power-domain').trim(), palette.border);
+      paint(style.getPropertyValue('--diff-color').trim() || style.getPropertyValue('--power-domain').trim(), palette.border);
     const surface = paint(style.backgroundColor, palette.surface);
     include(box);
     const group = add(cards, 'g', { 'data-kind': rail ? 'boundary-rail' : 'node' });
@@ -206,7 +206,7 @@ export function buildStandaloneSvg(canvasRoot: HTMLElement, options: { theme: Th
       line(content, area.x + 8, base, area.x + area.width - 8, base, palette.border);
     }
     const textParts = card.querySelectorAll(
-      '.ip-heading-text > :not(.ip-header-meta), .ip-header-meta > *, .ip-summary-badges > *, .ip-header > .ip-fsm, .region-header strong, .region-header span, ' +
+      '.ip-heading-text > :not(.ip-header-meta), .ip-header-meta > *, .ip-summary-badges > *, .ip-header > .ip-fsm, .ip-header > .diff-status-pill, .region-header strong, .region-header span, ' +
       '.group-reveal strong, .group-count, .pin-direction, .pin-name, .pin-range, .boundary-title, .boundary-chip strong, .boundary-detail',
     );
     for (const part of textParts) domLabel(content, part, !part.matches('.ip-heading-text strong'), part.matches('strong') ? 700 : 400);

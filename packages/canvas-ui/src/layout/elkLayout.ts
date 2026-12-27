@@ -6,6 +6,8 @@ import { CARD_WIDTH, LAYER_GAP, NODE_GAP, nodeGeometry, type OpenGroups, type Po
 export interface CanvasLayout {
   positions: Record<string, Point>;
   routes: Record<string, Point[]>;
+  portOrder?: Record<string, string[]>;
+  edgeWaypoints?: Record<string, Point[]>;
 }
 
 type RouteBox = { left: number; right: number; top: number; bottom: number };
