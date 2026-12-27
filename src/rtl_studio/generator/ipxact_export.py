@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
+from rtl_studio.core.address_map import AddressRegion
 from rtl_studio.core.models import (
     ModuleDefinition,
     ParameterInfo,
@@ -22,6 +24,7 @@ from rtl_studio.core.smart_wiring import detect_bus_groups
 from rtl_studio.parser.ipxact import (
     IPXACT_2009_NS,
     IPXACT_2014_NS,
+    IpxactAddressBlock,
     IpxactBusInterface,
     IpxactVlnv,
 )
@@ -46,6 +49,7 @@ _DIR_TO_IPXACT = {
     PortDirection.INOUT: "inout",
 }
 _RANGE_RE = re.compile(r"\[\s*([+-]?\d+)\s*:\s*([+-]?\d+)\s*\]")
+_REGION_ACCESS = {"rw": "read-write", "ro": "read-only", "wo": "write-only"}
 
 _PROTOCOL_VLNVS: dict[str, tuple[IpxactVlnv, IpxactVlnv]] = {
     "axi4": (
@@ -343,6 +347,46 @@ def _append_bus_interfaces(
             _append_port_maps(bi, ns, iface.port_maps)
 
 
+def _append_memory_maps(root: ET.Element, ns: str, regions: Sequence[Any]) -> None:
+    if not regions:
+        return
+    container = _sub(root, ns, "memoryMaps")
+    maps: dict[str, ET.Element] = {}
+    used_names: dict[str, set[str]] = defaultdict(set)
+    for region in regions:
+        if isinstance(region, Mapping):
+            region = AddressRegion.from_dict(region)
+        if isinstance(region, IpxactAddressBlock):
+            block, space, description = region, "sys_bus", ""
+        else:
+            space, description = region.addr_space, region.description
+            access = _REGION_ACCESS.get(str(region.access).lower(), str(region.access))
+            block = IpxactAddressBlock(
+                region.instance_name, region.base_addr, region.size_bytes, 32, "register",
+                access,
+            )
+        if block.base_address < 0 or block.range_bytes <= 0 or block.width < 0:
+            raise ValueError(f"Cannot export invalid IP-XACT address block {block.name!r}")
+
+        if space not in maps:
+            maps[space] = _sub(container, ns, "memoryMap")
+            _sub(maps[space], ns, "name", space)
+        node = _sub(maps[space], ns, "addressBlock")
+        _sub(node, ns, "name", _unique_name(block.name, used_names[space]))
+        if description:
+            _sub(node, ns, "description", description)
+        _sub(node, ns, "baseAddress", hex(block.base_address))
+        _sub(node, ns, "range", str(block.range_bytes))
+        _sub(node, ns, "width", str(block.width))
+        if block.usage:
+            _sub(node, ns, "usage", block.usage)
+        if block.access:
+            _sub(node, ns, "access", block.access)
+
+    for memory_map in maps.values():
+        _sub(memory_map, ns, "addressUnitBits", "8")
+
+
 def _build_component_xml(
     *,
     vlnv: IpxactVlnv,
@@ -354,6 +398,7 @@ def _build_component_xml(
     language: str,
     schema_version: Literal["1685-2014", "1685-2009"],
     description: str,
+    address_regions: Sequence[Any] = (),
 ) -> str:
     if schema_version not in _SCHEMA_NAMESPACES:
         raise ValueError(f"Unsupported IP-XACT schema_version: {schema_version!r}")
@@ -370,6 +415,7 @@ def _build_component_xml(
     _sub(root, ns, "version", vlnv.version)
 
     _append_bus_interfaces(root, ns, schema_version, bus_interfaces)
+    _append_memory_maps(root, ns, address_regions)
 
     ipxact_lang, env_id, _ = _language_metadata(language, rtl_files[0][0] if rtl_files else None)
     model = _sub(root, ns, "model")
@@ -466,6 +512,7 @@ def export_project_ipxact(
     schema_version: Literal["1685-2014", "1685-2009"] = "1685-2014",
     wrapper_file: str | None = None,
     description: str = "",
+    address_regions: list[Any] | None = None,
 ) -> str:
     """Export a Chip Composer Project top-level wrapper as IEEE 1685 IP-XACT XML."""
     top_name = getattr(project, "top_module_name", None) or project.settings.top_module_name
@@ -483,6 +530,8 @@ def export_project_ipxact(
     top_parameters = list(getattr(project, "top_parameters", []) or [])
     bus_interfaces = _infer_project_bus_interfaces(project)
     effective_desc = description or f"Chip Composer project {project.project_name} ({top_name})"
+    if address_regions is None:
+        address_regions = getattr(project, "address_map", None)
 
     return _build_component_xml(
         vlnv=IpxactVlnv(vendor=vendor, library=library, name=top_name, version=version),
@@ -494,6 +543,7 @@ def export_project_ipxact(
         language=language,
         schema_version=schema_version,
         description=effective_desc,
+        address_regions=address_regions or (),
     )
 
 
@@ -518,6 +568,7 @@ def export_module_ipxact(
     version: str = "1.0",
     schema_version: Literal["1685-2014", "1685-2009"] = "1685-2014",
     description: str = "",
+    address_regions: list[Any] | None = None,
 ) -> str:
     """Export a single rtl_studio ModuleDefinition as IEEE 1685 IP-XACT XML."""
     source_file = module.source_file or ""
@@ -538,4 +589,5 @@ def export_module_ipxact(
         language=language,
         schema_version=schema_version,
         description=description,
+        address_regions=address_regions or (),
     )
