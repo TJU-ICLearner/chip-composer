@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from rtl_studio.core.address_map import parse_address_quantity
 from rtl_studio.core.models import (
     IpPackage,
     ModuleDefinition,
@@ -84,6 +85,18 @@ class IpxactBusInterface:
 
 
 @dataclass
+class IpxactAddressBlock:
+    """A contiguous address block with byte-based address and range."""
+
+    name: str
+    base_address: int
+    range_bytes: int
+    width: int = 32
+    usage: str = "register"
+    access: str = "read-write"
+
+
+@dataclass
 class IpxactComponent:
     """Parsed IEEE 1685 IP-XACT component description."""
 
@@ -97,6 +110,7 @@ class IpxactComponent:
     rtl_files: list[str] = field(default_factory=list)
     source_path: str | None = None
     warnings: list[str] = field(default_factory=list)
+    memory_maps: list[IpxactAddressBlock] = field(default_factory=list)
 
 
 def _local_name(tag: str) -> str:
@@ -533,6 +547,52 @@ def _parse_bus_interfaces(root: ET.Element, warnings: list[str]) -> list[IpxactB
     return result
 
 
+def _memory_integer(value: str, parameters: dict[str, str], id_map: dict[str, str]) -> int | None:
+    try:
+        return parse_address_quantity(value)
+    except ValueError:
+        try:
+            return _eval_int_expr(value, parameters, id_map)
+        except ValueError:
+            return None
+
+
+def _parse_memory_maps(
+    root: ET.Element, parameters: dict[str, str], id_map: dict[str, str], warnings: list[str],
+) -> list[IpxactAddressBlock]:
+    blocks: list[IpxactAddressBlock] = []
+    for memory_map in _children(_child(root, "memoryMaps"), "memoryMap"):
+        unit_text = _text(memory_map, "addressUnitBits")
+        unit_bits = _memory_integer(unit_text, parameters, id_map) if unit_text else 8
+        if unit_bits is None or unit_bits <= 0:
+            warnings.append(f"Memory map {_text(memory_map, 'name')!r}: invalid <addressUnitBits>")
+            continue
+
+        for block in _children(memory_map, "addressBlock"):
+            name = _text(block, "name")
+            if not name:
+                warnings.append("Skipping unnamed <addressBlock>")
+                continue
+            base = _memory_integer(_text(block, "baseAddress"), parameters, id_map)
+            size = _memory_integer(_text(block, "range"), parameters, id_map)
+            width_text = _text(block, "width")
+            width = _memory_integer(width_text, parameters, id_map) if width_text else 32
+            if base is None or base < 0 or size is None or size <= 0 or width is None or width < 0:
+                warnings.append(f"Address block {name!r}: invalid <baseAddress>, <range>, or <width>")
+                continue
+
+            base_bytes, base_remainder = divmod(base * unit_bits, 8)
+            range_bytes, range_remainder = divmod(size * unit_bits, 8)
+            if base_remainder or range_remainder:
+                warnings.append(f"Address block {name!r}: base or range cannot be represented in whole bytes")
+                continue
+            blocks.append(IpxactAddressBlock(
+                name=name, base_address=base_bytes, range_bytes=range_bytes, width=width,
+                usage=_text(block, "usage"), access=_text(block, "access") or "read-write",
+            ))
+    return blocks
+
+
 def _parse_rtl_files(root: ET.Element, source_path: str | None) -> list[str]:
     base_dir = Path(source_path).resolve().parent if source_path else None
     rtl_files: list[str] = []
@@ -589,6 +649,7 @@ def parse_ipxact_xml(xml_text: str, source_path: str | None = None) -> IpxactCom
     model_name = _extract_model_name(root, fallback=vlnv.name)
     ports = _parse_ports(root, parameters, id_map, warnings)
     bus_interfaces = _parse_bus_interfaces(root, warnings)
+    memory_maps = _parse_memory_maps(root, parameters, id_map, warnings)
     rtl_files = _parse_rtl_files(root, source_path)
 
     return IpxactComponent(
@@ -602,6 +663,7 @@ def parse_ipxact_xml(xml_text: str, source_path: str | None = None) -> IpxactCom
         rtl_files=rtl_files,
         source_path=source_path,
         warnings=warnings,
+        memory_maps=memory_maps,
     )
 
 
