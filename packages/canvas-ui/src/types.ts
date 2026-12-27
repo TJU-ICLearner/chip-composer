@@ -3,7 +3,7 @@ export type Theme = 'light' | 'dark';
 export type FileKind = 'yaml' | 'verilog';
 export type DiagramFormat = 'svg' | 'png';
 export type SignalKind = 'clock' | 'reset' | 'bus_ctrl' | 'bus_data' | 'irq' | 'inout' | 'sv_interface' | 'signal';
-export type ColorMode = 'semantic' | 'clock' | 'reset';
+export type ColorMode = 'semantic' | 'clock' | 'reset' | 'power';
 export type SessionMode = 'existing' | 'draft' | 'inspect';
 export type CanvasContext = { sessionId: string; revision: number; instancePath: string[] };
 export type Issue = { code: string; severity: 'info' | 'warning' | 'error'; message: string;
@@ -143,6 +143,7 @@ type HostFsmInfo = Omit<CanvasFsmInfo, 'moduleName' | 'fsmName' | 'stateVar' | '
 export interface CanvasNode {
   clockDomains?: string[];
   resetDomains?: string[];
+  powerDomain?: string;
   cdcSyncKind?: string | null;
   fsms?: CanvasFsmInfo[];
   regionId?: string;
@@ -195,6 +196,8 @@ export interface CanvasEdge {
   rdcCrossing?: { srcResetDomain: string; dstResetDomain: string; classification?: 'planned' | 'unplanned'; waived?: boolean };
   clockDomain?: string;
   resetDomain?: string;
+  powerDomain?: string;
+  powerCrossing?: PowerCrossing;
   interfaceType?: string;
   concatTarget?: string;
   id: string;
@@ -236,7 +239,47 @@ type LegacyCanvasEdgeMember = Pick<CanvasEdge, 'yamlLine' | 'verilogLine' | 'wid
 export type CanvasEdgeMember = LegacyCanvasEdgeMember & {
   connId: string; netId: string; netName: string; sourceEndpoint: string; targetEndpoint: string;
   signalKind: SignalKind; sourceWidth: number | null; targetWidth: number | null; invert: boolean;
-} & Pick<CanvasEdge, 'clockDomain' | 'resetDomain' | 'cdcCrossing' | 'cdcClassification' | 'cdcKind' | 'rdcCrossing'>;
+} & Pick<CanvasEdge, 'clockDomain' | 'resetDomain' | 'cdcCrossing' | 'cdcClassification' | 'cdcKind' | 'rdcCrossing' |
+  'powerDomain' | 'powerCrossing'>;
+
+export type PowerCrossing = { srcDomain: string; dstDomain: string; needsIso: boolean; needsLs: boolean;
+  classification: 'protected' | 'unprotected'; protectedKind?: string };
+
+export type ResetPolarity = 'active_low' | 'active_high';
+export interface ClockResetTreeNode {
+  label: string;
+  nodeId?: string;
+  endpoint?: string;
+  polarity?: ResetPolarity;
+  children?: ClockResetTreeNode[];
+}
+export interface ClockResetTreeReport {
+  clockTrees: ClockResetTreeNode[];
+  resetTrees: ClockResetTreeNode[];
+  issues?: { code: string; message: string }[];
+}
+
+export type AddressValue = number | string;
+export interface AddressRegion {
+  id: string;
+  slave: string;
+  start: AddressValue;
+  end: AddressValue;
+  protocol?: string;
+}
+export interface AddressMapReport {
+  regions: AddressRegion[];
+  issues?: { code: string; message: string; regionIds?: string[] }[];
+  matrix?: { masters: string[]; slaves: string[]; links: { master: string; slave: string; protocol: string }[] };
+}
+
+export interface DftPinMatch {
+  signalKind: string;
+  endpoint: string;
+  connected?: boolean;
+  tieOff?: string | null;
+}
+export type DftBroadcast = { signalKind: string; topPortName?: string; targets?: string[] };
 
 export interface BreadcrumbEntry {
   instance: string;
@@ -256,6 +299,10 @@ export interface HierarchyContext {
 export interface CanvasState {
   protocolVersion: 2;
   domainSummary?: { clockDomains: string[]; resetDomains: string[]; filteredPrimitiveCount?: number };
+  clockResetTrees?: ClockResetTreeReport;
+  addressMap?: AddressMapReport;
+  powerSummary?: { domains: { name: string; voltage: number; alwaysOn: boolean }[]; unprotectedCount: number };
+  dftPins?: DftPinMatch[];
   topModule: string;
   language: string;
   yamlPath: string;
@@ -453,7 +500,8 @@ export type EditMessage = Extract<LegacyHostMessage, { type: 'connect' | 'discon
   'updateInstance' | 'removeInstance' | 'duplicateInstance' | 'renameNet' | 'saveLayout' | 'clearLayout' |
   'connectBus' | 'toggleInvert' | 'setConcat' | 'undo' | 'redo' }>
   | { type: 'insertSynchronizer'; payload: { netName: string; dstEndpoint?: string; syncKind: SyncKind } }
-  | { type: 'updateBitSlice'; payload: BitSliceUpdate };
+  | { type: 'updateBitSlice'; payload: BitSliceUpdate }
+  | { type: 'broadcastDft'; payload: DftBroadcast };
 
 export type HostMessage =
   | Exclude<LegacyHostMessage, EditMessage>

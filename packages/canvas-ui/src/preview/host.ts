@@ -1,6 +1,7 @@
 import { bitWidth, connectionSlice, formatBitRange, intersects, pinBitRange, pinCanDrive, pinCanReceive, sameSliceConnection, sliceInRange } from '../bitSlices';
-import type { BitSliceUpdate, BreadcrumbEntry, BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasState,
-  ConnectMessage, HostMessage, Issue, Language, PinPort, SmartConnectMismatch, StitchPlan, StitchRow, StitchScope, SyncKind, Theme } from '../types';
+import type { AddressMapReport, BitSliceUpdate, BreadcrumbEntry, BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasState,
+  ClockResetTreeReport, ConnectMessage, DftBroadcast, DftPinMatch, HostMessage, Issue, Language, PinPort, SmartConnectMismatch, StitchPlan,
+  StitchRow, StitchScope, SyncKind, Theme } from '../types';
 import { createPreviewLevel, createPreviewState } from '../standalone/previewState';
 import { tracePreviewLevels } from '../standalone/previewTrace';
 import { acceptanceSmartConnectEdges, acceptanceState, emptyRail, endpoints, fixtureEdge, input, leafPort, node, output } from './fixture';
@@ -22,6 +23,10 @@ interface PreviewProject {
   savedPositions?: CanvasState['savedPositions'];
   regions?: CanvasState['regions'];
   concats?: Record<string, string[]>;
+  clockResetTrees?: ClockResetTreeReport;
+  addressMap?: AddressMapReport;
+  powerSummary?: CanvasState['powerSummary'];
+  dftPins?: DftPinMatch[];
 }
 
 const identifier = /^[a-zA-Z_][\w$]*$/;
@@ -29,13 +34,14 @@ const busStem = (name: string) => name.toLowerCase().replace(/^(?:(?:m\d+|s\d*|a
 const edits = new Set<HostMessage['type']>(['promoteToTop', 'renameTopPort', 'removeTopPort', 'setTieOff', 'setFloating',
   'smartConnect', 'connect', 'disconnect', 'updateInstance', 'duplicateInstance', 'removeInstance', 'renameNet',
   'connectBus', 'toggleInvert', 'setConcat', 'saveLayout', 'clearLayout', 'saveRegions', 'applyStitch', 'quickAdd',
-  'insertSynchronizer', 'updateBitSlice']);
+  'insertSynchronizer', 'updateBitSlice', 'broadcastDft']);
 
 export function createPreviewHost(send: (message: CanvasMessage) => void): PreviewHost {
-  const { nodes, connections } = createPreviewState();
+  const { nodes, connections, clockResetTrees, addressMap, powerSummary, dftPins } = createPreviewState();
   const root: PreviewProject = {
     entry: { instance: 'acceptance_top', module: 'acceptance_top', specPath: 'acceptance_example.yaml' },
     nodes, connections, baseline: acceptanceSmartConnectEdges(connections),
+    clockResetTrees, addressMap, powerSummary, dftPins,
   };
   const projects = new Map<string, PreviewProject>([['', root]]);
   const histories = new WeakMap<PreviewProject, { undo: PreviewProject[]; redo: PreviewProject[] }>();
@@ -69,6 +75,10 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
     }, project.concats);
     snapshot.state.savedPositions = structuredClone(project.savedPositions);
     snapshot.state.regions = structuredClone(project.regions);
+    snapshot.state.clockResetTrees = structuredClone(project.clockResetTrees);
+    snapshot.state.addressMap = structuredClone(project.addressMap);
+    snapshot.state.powerSummary = structuredClone(project.powerSummary);
+    snapshot.state.dftPins = structuredClone(project.dftPins);
     snapshot.state.ipTree = library.map((item) => {
       const instances = nodes.filter((node) => node.kind === 'ip' && node.subtitle === item.subtitle).map(({ id }) => id);
       return { kind: 'ip_package', id: item.subtitle, label: item.subtitle, topModule: item.subtitle, sourcePath: item.sourceFile,
@@ -161,6 +171,44 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
         cdcClassification: existing.cdcClassification, cdcKind: existing.cdcKind, rdcCrossing: existing.rdcCrossing }),
       srcSlice: payload.srcSlice ? formatBitRange(src) : undefined, dstSlice: payload.dstSlice ? formatBitRange(dst) : undefined };
     project.connections = existing ? project.connections.map((item) => item === existing ? wire : item) : [...project.connections, wire];
+    publish();
+  }
+
+  function broadcastDft(payload: DftBroadcast) {
+    const portName = (payload.topPortName?.trim() || payload.signalKind).trim();
+    if (!payload.signalKind || !identifier.test(portName) || !project.dftPins?.length) return;
+    const requested = payload.targets ? new Set(payload.targets) : undefined;
+    const matches = project.dftPins.filter((pin) => pin.signalKind === payload.signalKind && !pin.connected &&
+      (!requested || requested.has(pin.endpoint)));
+    if (!matches.length) return;
+    const targetSet = new Set(matches.map(({ endpoint }) => endpoint));
+    const pins = endpoints(project.nodes);
+    const topEndpoint = `TOP:${portName}`;
+    const existingTop = pins.get(topEndpoint);
+    if (existingTop && existingTop.node.kind !== 'top_inputs') return;
+    const canvasTargets = matches.filter(({ endpoint }) => pins.has(endpoint));
+    if (canvasTargets.length) {
+      if (!existingTop) {
+        let rail = project.nodes.find((item) => item.kind === 'top_inputs');
+        if (!rail) { rail = emptyRail('top_inputs'); project.nodes.push(rail); }
+        rail.busGroups.push({
+          id: topEndpoint, label: portName, protocol: '', side: 'right', count: 1,
+          pins: [{ endpoint: topEndpoint, portName, direction: 'INPUT', width: 1, range: '', tieOff: '',
+            connected: true, stale: false, hasError: false, hasWarning: false, yamlLine: null, verilogLine: null }],
+        });
+      }
+      const nextPins = endpoints(project.nodes);
+      for (const { endpoint } of canvasTargets) {
+        const entry = nextPins.get(endpoint)!;
+        entry.pin.tieOff = '';
+        entry.pin.isFloating = false;
+        if (!project.connections.some((edge) => edge.targetEndpoint === endpoint)) {
+          project.connections.push({ ...fixtureEdge(`conn_${sequence++}`, topEndpoint, endpoint, 'FULL', {}, nextPins),
+            powerDomain: entry.node.powerDomain });
+        }
+      }
+    }
+    project.dftPins = project.dftPins.map((pin) => targetSet.has(pin.endpoint) ? { ...pin, connected: true, tieOff: null } : pin);
     publish();
   }
 
@@ -584,6 +632,7 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
         case 'revealSource': reveal(message); break;
         case 'insertSynchronizer': if (editable) insertSynchronizer(message.payload); break;
         case 'updateBitSlice': if (editable) updateBitSlice(message.payload); break;
+        case 'broadcastDft': if (editable) broadcastDft(message.payload); break;
         case 'traceCrossHierarchy':
           send({ type: 'crossHierarchyTraceResult', payload: tracePreviewLevels(message.payload, getLevel),
             ...(versioned && { ctx: context(), requestId: message.requestId }) });
@@ -674,7 +723,7 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
           if (history && snapshot) {
             history[message.type === 'undo' ? 'redo' : 'undo'].push(structuredClone(project));
             // Assign optional fields as well when an older snapshot predates their creation.
-            Object.assign(project, { savedPositions: undefined, concats: undefined, regions: undefined }, snapshot);
+            Object.assign(project, { savedPositions: undefined, concats: undefined, regions: undefined, dftPins: undefined }, snapshot);
             publish();
           }
           break;

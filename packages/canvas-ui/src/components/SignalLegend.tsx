@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { DomainMode } from '../domains';
+import { unassignedPower, type DomainLegendEntry, type DomainMode } from '../domains';
 import { signalKinds } from '../graph';
 import { strings } from '../i18n';
 import type { Language, SignalKind } from '../types';
@@ -13,7 +13,8 @@ type Props = { language: Language; markerPrefix: string } & ({
   onFilter: (kind: SignalKind | null) => void;
 } | {
   mode: DomainMode;
-  domains: { domain: string; color: string; count: number }[];
+  domains: DomainLegendEntry[];
+  unprotectedCount?: number;
   activeFilter: string | null;
   onFilter: (domain: string | null) => void;
 });
@@ -25,11 +26,14 @@ export function SignalLegend(props: Props) {
   const copy = strings(language);
   const domainMode = 'domains' in props;
   const title = domainMode ? copy.domainLegends[props.mode] : copy.signalLegend;
-  const rows = domainMode ? props.domains.map(({ domain, color, count }) => ({ id: domain, label: domain, color, count,
-    kind: undefined, onToggle: () => props.onFilter(activeFilter === domain ? null : domain),
-  })) : signalKinds.flatMap((kind) => {
+  const rows = domainMode ? props.domains.map(({ domain, color, count, voltage, alwaysOn }) => {
+    const name = domain === unassignedPower ? copy.unassignedPower : domain;
+    return { id: domain, label: voltage === undefined ? name : `${name} · ${voltage}V`, color, count,
+      title: alwaysOn ? copy.alwaysOn : undefined, kind: undefined,
+      onToggle: () => props.onFilter(activeFilter === domain ? null : domain) };
+  }) : signalKinds.flatMap((kind) => {
     const count = props.counts.get(kind);
-    return count ? [{ id: kind, label: copy.signalLabels[kind], kind, count, color: undefined,
+    return count ? [{ id: kind, label: copy.signalLabels[kind], kind, count, title: undefined, color: undefined,
       onToggle: () => props.onFilter(activeFilter === kind ? null : kind) }] : [];
   });
 
@@ -37,7 +41,7 @@ export function SignalLegend(props: Props) {
     <section className="signal-legend" aria-label={title} data-color-mode={props.mode ?? 'semantic'}>
       <header className="signal-legend-header">
         <h2>{title}</h2>
-        {activeFilter && <button type="button" className="signal-legend-clear" onClick={() => props.onFilter(null)}>
+        {activeFilter !== null && <button type="button" className="signal-legend-clear" onClick={() => props.onFilter(null)}>
           {copy.allSignals}
         </button>}
         <button type="button" className="signal-legend-toggle" aria-expanded={expanded} aria-controls={listId}
@@ -45,12 +49,12 @@ export function SignalLegend(props: Props) {
           onClick={() => setExpanded(!expanded)}>{expanded ? '▾' : '▸'}</button>
       </header>
       <ul id={listId} className="signal-legend-items" hidden={!expanded}>
-        {rows.map(({ id, kind, label, count, color, onToggle }) => (
+        {rows.map(({ id, kind, label, count, color, title, onToggle }) => (
             <li key={id}>
               <button type="button" className={`signal-legend-row ${kind ? `signal-${kind}` : 'domain-legend-row'}`}
                 style={color ? { '--signal-color': color } as CSSProperties : undefined}
                 data-domain={domainMode ? id : undefined} aria-pressed={activeFilter === id} aria-label={`${label} ${count}`}
-                onClick={onToggle}>
+                onClick={onToggle} title={title}>
                 <svg width="34" height="14" viewBox="0 0 34 14" aria-hidden="true">
                   <path className="signal-swatch" d="M1 7H33" strokeDasharray="none" {...(kind && signalMarkerProps(kind, markerPrefix))} />
                 </svg>
@@ -60,6 +64,8 @@ export function SignalLegend(props: Props) {
             </li>
         ))}
       </ul>
+      {domainMode && props.mode === 'power' && Boolean(props.unprotectedCount) && expanded &&
+        <p className="power-legend-alert">⚠ {copy.missingProtection(props.unprotectedCount!)}</p>}
     </section>
   );
 }

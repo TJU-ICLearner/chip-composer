@@ -10,9 +10,12 @@ const palette = [
   { light: '#80620a', dark: '#facc15' }, { light: '#a62e69', dark: '#f472b6' },
 ];
 const neutral = { light: '#52647d', dark: '#94a3b8' };
-const fallback = { clock: 'comb', reset: 'none' };
-const domainField = { clock: 'clockDomain', reset: 'resetDomain' } as const;
+export const unassignedPower = '';
+const fallback = { clock: 'comb', reset: 'none', power: unassignedPower };
+const domainField = { clock: 'clockDomain', reset: 'resetDomain', power: 'powerDomain' } as const;
 const nodeField = { clock: 'clockDomains', reset: 'resetDomains' } as const;
+
+export type DomainLegendEntry = { domain: string; color: string; count: number; voltage?: number; alwaysOn?: boolean };
 
 export const crossingColors = {
   planned: { light: '#087852', dark: '#4ade80' },
@@ -26,17 +29,21 @@ export function cdcStatus(wire: CanvasEdge) {
 }
 
 type WireDomains = { source: string; target: string; primary: string };
-type DomainMember = Pick<CanvasEdge, 'sourceEndpoint' | 'targetEndpoint' | 'clockDomain' | 'resetDomain' | 'cdcCrossing' | 'rdcCrossing'>;
+type DomainMember = Pick<CanvasEdge, 'sourceEndpoint' | 'targetEndpoint' | 'clockDomain' | 'resetDomain' | 'cdcCrossing' |
+  'rdcCrossing' | 'powerDomain' | 'powerCrossing'>;
 
 export function buildDomainView(mode: DomainMode, theme: Theme, state: CanvasState | undefined,
   nodes: CanvasNode[], wires: CanvasEdge[]) {
-  const byNode = new Map(nodes.map((node) => [node.id, node[nodeField[mode]] ?? []]));
+  const byNode = new Map(nodes.map((node) => [node.id, mode === 'power' ? [node.powerDomain ?? unassignedPower] : node[nodeField[mode]] ?? []]));
   const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const pinDomain = mode === 'power' ? () => undefined : (pin: CanvasNode['busGroups'][number]['pins'][number]) => pin[domainField[mode]];
   const pins = new Map(nodes.flatMap((node) => node.busGroups.flatMap((group) => group.pins.map((pin) =>
-    [pin.endpoint, { domain: pin[domainField[mode]], nodeId: node.id }] as const))));
-  const singleDomain = (id: string) => byNode.get(id)?.length === 1 ? byNode.get(id)?.[0] : undefined;
+    [pin.endpoint, { domain: pinDomain(pin), nodeId: node.id }] as const))));
+  const singleDomain = (id: string) => byNode.get(id)?.length === 1 ? byNode.get(id)?.[0] || undefined : undefined;
   const counts = new Map<string, number>();
-  const allDomains = new Set(state?.domainSummary?.[nodeField[mode]]);
+  const powerDomains = new Map(state?.powerSummary?.domains.map((domain) => [domain.name, domain]));
+  const declared = mode === 'power' ? [...powerDomains.keys()] : state?.domainSummary?.[nodeField[mode]] ?? [];
+  const allDomains = new Set(declared);
   const byWire = new Map<string, { primary: string; domains: Set<string> }>();
   const sockets = new Map<string, Map<string, Set<string>>>();
 
@@ -44,6 +51,13 @@ export function buildDomainView(mode: DomainMode, theme: Theme, state: CanvasSta
     const a = pins.get(member.sourceEndpoint);
     const b = pins.get(member.targetEndpoint);
     const explicit = member[domainField[mode]] ?? wire[domainField[mode]];
+    if (mode === 'power') {
+      const crossing = member.powerCrossing ?? wire.powerCrossing;
+      const source = crossing?.srcDomain ?? singleDomain(a?.nodeId ?? wire.sourceNode);
+      const target = crossing?.dstDomain ?? singleDomain(b?.nodeId ?? wire.targetNode);
+      const primary = explicit ?? source ?? target ?? unassignedPower;
+      return { source: source ?? primary, target: target ?? primary, primary };
+    }
     const cdc = member.cdcCrossing ?? wire.cdcCrossing;
     const rdc = member.rdcCrossing ?? wire.rdcCrossing;
     const from = mode === 'clock' ? cdc?.sourceDomain : rdc?.srcResetDomain;
@@ -96,7 +110,7 @@ export function buildDomainView(mode: DomainMode, theme: Theme, state: CanvasSta
     byWire.set(wire.id, { domains, primary: primaryDomains.size === 1 ? parts[0].primary : fallback[mode] });
   }
 
-  const isNeutral = (domain: string) => mode === 'clock' ? domain === 'static' || domain === 'comb' : domain === 'none';
+  const isNeutral = (domain: string) => domain === fallback[mode] || (mode === 'clock' && domain === 'static');
   const colors = new Map([...allDomains].filter((domain) => !isNeutral(domain)).sort().map((domain, index) => [domain,
     palette[index]?.[theme] ?? `hsl(${Math.round((index * 137.508) % 360)}, 73%, ${theme === 'light' ? 34 : 67}%)`,
   ]));
@@ -107,14 +121,17 @@ export function buildDomainView(mode: DomainMode, theme: Theme, state: CanvasSta
     ]));
     for (const group of nodesById.get(id)?.busGroups ?? []) {
       for (const pin of group.pins) {
-        if (!result.has(pin.endpoint)) result.set(pin.endpoint, color(pin[domainField[mode]] ?? singleDomain(id) ?? fallback[mode]));
+        if (!result.has(pin.endpoint)) result.set(pin.endpoint, color(pinDomain(pin) ?? singleDomain(id) ?? fallback[mode]));
       }
       const groupColors = new Set(group.pins.map((pin) => result.get(pin.endpoint)));
       if (!result.has(group.id)) result.set(group.id, groupColors.size === 1 ? [...groupColors][0]! : neutral[theme]);
     }
     return [id, result];
   }));
-  const legend = [...new Set([...counts.keys(), ...state?.domainSummary?.[nodeField[mode]] ?? []])].sort()
-    .map((domain) => ({ domain, color: color(domain), count: counts.get(domain) ?? 0 }));
+  const legendDomains = new Set([...counts.keys(), ...declared]);
+  if (mode === 'power') for (const node of nodes) if (node.powerDomain) legendDomains.add(node.powerDomain);
+  const legend: DomainLegendEntry[] = [...legendDomains].sort((a, b) => (a ? b ? a.localeCompare(b) : -1 : 1))
+    .map((domain) => ({ domain, color: color(domain), count: counts.get(domain) ?? 0,
+      voltage: powerDomains.get(domain)?.voltage, alwaysOn: powerDomains.get(domain)?.alwaysOn }));
   return { byWire, color, legend, socketColors, palette: [neutral[theme], ...colors.values()] };
 }

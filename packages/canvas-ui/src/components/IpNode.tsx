@@ -11,6 +11,8 @@ import { hiddenPinsLabel, PinFilter } from './PinFilter';
 export type IpFlowNode = Node<CanvasNodeData & {
   showClockDomains?: boolean;
   domainMode?: DomainMode;
+  powerColor?: string;
+  powerMatch?: boolean;
   cdcCount?: number;
   onOpenFsm?: () => void;
   onRevealRtl: (path: string, line: number) => void;
@@ -31,13 +33,17 @@ function DomainPills({ data, summary = false }: { data: IpFlowNode['data']; summ
   const { card, domainMode, language, showClockDomains } = data;
   const copy = strings(language);
   const reset = domainMode === 'reset';
+  const power = domainMode === 'power';
   const names = (reset ? card.resetDomains : card.clockDomains) ?? [];
   const label = reset ? copy.resetDomains : copy.clockDomains;
   const visible = summary || domainMode || showClockDomains;
   const domains = names.join(' · ');
   const useCount = names.length > 2 || Boolean(card.cdcSyncKind && names.length > 1);
   return <>
-    {visible && domains && <span className="clock-domain-pill" title={`${label} · ${domains}`}>
+    {power && card.powerDomain && <span className="power-domain-pill" title={`${copy.domainLegends.power} · ${card.powerDomain}`}>
+      {card.powerDomain}
+    </span>}
+    {!power && visible && domains && <span className="clock-domain-pill" title={`${label} · ${domains}`}>
       {useCount ? (reset ? copy.resetCount : copy.clockCount)(names.length) : domains}
     </span>}
     {card.cdcSyncKind && <span className="cdc-sync-pill" title={`${copy.cdcSync} · ${card.cdcSyncKind}`}>
@@ -145,6 +151,8 @@ const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps
       interfaces: interfaces.size, errors: errors || Number(card.hasError), warnings: warnings || Number(card.hasWarning) };
   }, [card, open]);
   return <article className="ip-card ip-summary" data-lod="summary" data-kind={card.kind} data-selected={selected}
+    data-power-colored={Boolean(data.powerColor) || undefined} data-power-match={data.powerMatch}
+    style={data.powerColor ? { '--power-domain': data.powerColor } as CSSProperties : undefined}
     data-synced={data.synced.has(id)} data-highlighted={data.highlighted?.has(id)} data-health={health(errors > 0, warnings + cdcCount > 0)}>
     <div className="ip-header" style={{ height: headerHeight }}>
       <button type="button" className="ip-heading nodrag" aria-label={`${card.title} ${card.subtitle}`} onClick={() => data.onReveal(card)}>
@@ -207,7 +215,7 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
     synced.has(group.id) || group.pins.some((pin) => synced.has(pin.endpoint)),
   );
   const parameters = Object.entries(card.params).map(([name, value]) => `${name}=${value}`);
-  const showDomains = data.domainMode === 'reset' ? card.resetDomains?.length :
+  const showDomains = data.domainMode === 'power' ? card.powerDomain : data.domainMode === 'reset' ? card.resetDomains?.length :
     (data.showClockDomains || data.domainMode === 'clock') && card.clockDomains?.length;
   const canDrillDown = card.kind === 'ip' && card.hasChildren === true;
   const revealTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -220,6 +228,8 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
     id={pin.endpoint} side={pinSide(card, group, pin)} label={pin.endpoint} readOnly proxy />;
   return (
     <article className="ip-card" data-kind={card.kind} data-selected={selected} data-synced={isSynced} data-highlighted={data.highlighted?.has(id)}
+      data-power-colored={Boolean(data.powerColor) || undefined} data-power-match={data.powerMatch}
+      style={data.powerColor ? { '--power-domain': data.powerColor } as CSSProperties : undefined}
       data-health={health(card.hasError, card.hasWarning)}>
       <div className="ip-header" onDoubleClick={canDrillDown ? (event) => {
         event.stopPropagation();
