@@ -1,6 +1,7 @@
 import type { BreadcrumbEntry, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasState, ConnectMessage,
   HostMessage, Issue, Language, SmartConnectMismatch, StitchPlan, StitchRow, StitchScope, Theme } from '../types';
-import { acceptanceEdges, acceptanceNodes, acceptanceSmartConnectEdges, acceptanceState, emptyRail, endpoints,
+import { createPreviewState } from '../standalone/previewState';
+import { acceptanceSmartConnectEdges, acceptanceState, emptyRail, endpoints,
   fixtureEdge, previewSubCanvas } from './fixture';
 
 export type RevealMessage = Extract<HostMessage, { type: 'revealSource' }>;
@@ -29,10 +30,10 @@ const edits = new Set<HostMessage['type']>(['promoteToTop', 'renameTopPort', 're
   'connectBus', 'toggleInvert', 'setConcat', 'saveLayout', 'clearLayout', 'saveRegions', 'applyStitch', 'quickAdd']);
 
 export function createPreviewHost(send: (message: CanvasMessage) => void): PreviewHost {
-  const connections = acceptanceEdges();
+  const { nodes, connections } = createPreviewState();
   const root: PreviewProject = {
     entry: { instance: 'acceptance_top', module: 'acceptance_top', specPath: 'acceptance_example.yaml' },
-    nodes: acceptanceNodes(), connections, baseline: acceptanceSmartConnectEdges(connections),
+    nodes, connections, baseline: acceptanceSmartConnectEdges(connections),
   };
   const projects = new Map<string, PreviewProject>([['', root]]);
   const histories = new WeakMap<PreviewProject, { undo: PreviewProject[]; redo: PreviewProject[] }>();
@@ -49,7 +50,7 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
   let widthPrompted = false;
   let plan: StitchPlan | undefined;
   let projectedEdit: { revision: number; key: string; valid: boolean } | undefined;
-  const library = [...new Map(acceptanceNodes().filter((node) => node.kind === 'ip')
+  const library = [...new Map(nodes.filter((node) => node.kind === 'ip')
     .map((node) => [node.subtitle, node])).values()];
   const revealListeners = new Set<(message: RevealMessage) => void>();
 

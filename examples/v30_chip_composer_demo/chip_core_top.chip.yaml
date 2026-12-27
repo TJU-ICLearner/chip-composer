@@ -1,0 +1,118 @@
+# Chip Composer digital IC showcase
+top: chip_core_top
+language: sv
+ansi: true
+output: chip_core_top.sv
+
+ips:
+  u_ctrl_fsm:
+    from: [rtl/chip_interfaces.sv, rtl/ctrl_fsm_ip.sv]
+    top: ctrl_fsm_ip
+  u_dma:
+    from: [rtl/chip_interfaces.sv, rtl/dma_core.sv]
+    top: dma_core
+  u_cdc_fifo:
+    from: rtl/cdc_sync_fifo.sv
+    top: cdc_sync_fifo
+  u_uart:
+    from: [rtl/chip_interfaces.sv, rtl/cdc_sync_fifo.sv, rtl/peri_uart.sv]
+    top: peri_uart
+
+top_ports:
+  - {name: clk_core, dir: INPUT, width: 1}
+  - {name: rst_core_n, dir: INPUT, width: 1}
+  - {name: clk_peri, dir: INPUT, width: 1}
+  - {name: rst_peri_n, dir: INPUT, width: 1}
+  - {name: dma_irq, dir: OUTPUT, width: 1}
+  - {name: uart_tx, dir: OUTPUT, width: 1}
+
+connect:
+  - clk: TOP:clk_core -> [u_ctrl_fsm.clk_core, u_dma.clk_core, u_cdc_fifo.wr_clk]
+  - rst: TOP:rst_core_n -> [u_ctrl_fsm.rst_core_n, u_dma.rst_core_n, u_cdc_fifo.wr_rst_n]
+  - clk: TOP:clk_peri -> [u_cdc_fifo.rd_clk, u_uart.clk_peri]
+  - rst: TOP:rst_peri_n -> [u_cdc_fifo.rd_rst_n, u_uart.rst_peri_n]
+  - pin: u_ctrl_fsm.fifo_tx_data -> u_cdc_fifo.wr_data
+  - pin: u_ctrl_fsm.fifo_tx_valid -> u_cdc_fifo.wr_valid
+  - pin: u_cdc_fifo.wr_ready -> u_ctrl_fsm.fifo_tx_ready
+  - pin: u_cdc_fifo.rd_data -> u_uart.fifo_rx_data
+  - pin: u_cdc_fifo.rd_valid -> u_uart.fifo_rx_valid
+  - pin: u_uart.fifo_rx_ready -> u_cdc_fifo.rd_ready
+  - pin: u_dma.dma_active -> u_uart.dma_active_async
+  # Deliberately exposes the direct clock and reset domain crossing.
+  - pin: u_ctrl_fsm.raw_status_err -> u_uart.ext_err_in
+  - pin: u_dma.dma_irq -> TOP:dma_irq
+  - pin: u_uart.uart_tx -> TOP:uart_tx
+  - tie: u_ctrl_fsm.scan_mode = 1'b0
+
+interfaces:
+  - type: apb_if
+    name: u_apb
+    source: u_ctrl_fsm.m_apb
+    destination: u_dma.s_apb
+    source_modport: master
+    destination_modport: slave
+  - type: axis_if
+    name: u_axis
+    source: u_dma.m_axis
+    destination: u_uart.s_axis
+    source_modport: master
+    destination_modport: slave
+
+float:
+  - u_uart.rx_ovf
+
+# The interface ports are fully connected by the modport bindings above.
+waivers:
+  - {rule: UNRESOLVED_TYPE, instance: u_ctrl_fsm, port: m_apb, reason: Bound via apb_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_ctrl_fsm, port: m_apb, reason: Bound via apb_if}
+  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: s_apb, reason: Bound via apb_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: s_apb, reason: Bound via apb_if}
+  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: m_axis, reason: Bound via axis_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: m_axis, reason: Bound via axis_if}
+  - {rule: UNRESOLVED_TYPE, instance: u_uart, port: s_axis, reason: Bound via axis_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_uart, port: s_axis, reason: Bound via axis_if}
+
+regions:
+  - id: core_domain
+    label: Core Domain Subsystem
+    nodes: [u_ctrl_fsm, u_dma]
+  - id: cdc_bridge
+    label: CDC Bridge
+    nodes: [u_cdc_fifo]
+  - id: peri_domain
+    label: Peripheral Domain Subsystem
+    nodes: [u_uart]
+
+bus_templates:
+  - name: FIFO_LINK
+    display_name: FIFO Link
+    signal_class: bus_data
+    color_hex: "#0F766E"
+    master_prefixes: [fifo_tx_, rd_]
+    slave_prefixes: [wr_, fifo_rx_]
+    min_match_members: 3
+    members:
+      - role: data
+        aliases: [data]
+        direction_from_master: out
+        required: true
+        width_hint: 8
+      - role: valid
+        aliases: [valid]
+        direction_from_master: out
+        required: true
+        width_hint: 1
+      - role: ready
+        aliases: [ready]
+        direction_from_master: in
+        required: true
+        width_hint: 1
+
+naming:
+  net_template: "{src_inst}_{src_port}"
+  header_template: "============================================================\n{company} | {author}\n{top_name} ({hdl_lang}) | Chip Composer\n============================================================\nverilator lint_off PINCONNECTEMPTY"
+  author: ASIC Integration Team
+  company: Chip Composer
+  indent_spaces: 2
+  port_align: true
+  signal_prefix: "w_"

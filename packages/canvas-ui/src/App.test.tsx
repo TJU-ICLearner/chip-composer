@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { HostBridge } from './bridge';
-import { acceptanceEdges, acceptanceNodes, acceptanceState } from './preview/fixture';
+import { acceptanceEdges, acceptanceNodes, acceptanceState, previewSubCanvas } from './preview/fixture';
+import { createPreviewState } from './standalone/previewState';
 import type { CanvasMessage, HierarchyContext, SmartConnectMismatch } from './types';
 
 afterEach(() => {
@@ -684,4 +685,136 @@ it('collapses TopToolbar secondary actions into More menu on narrow viewports (<
   });
   expect(summary.getAttribute('aria-label')).toBe('More actions');
   expect(container.querySelector('.toolbar-utilities')).toBeNull();
+});
+
+it('switches color overlays, isolates domains, and exports solid CDC and RDC in the active mode', async () => {
+  const { container, push, postMessage } = connectedCanvas();
+  const preview = createPreviewState();
+  const { state } = acceptanceState(preview.connections, false, preview.nodes);
+  push({ type: 'state', state, theme: 'light', bundleBuses: false });
+  await screen.findByText('CDC ✓ · async_fifo');
+  expect(screen.getByText('CDC · clk_core → clk_peri').parentElement?.textContent).toBe('⚠ CDC · clk_core → clk_peri');
+  expect(screen.getByText('⚠ RDC · rst_mem_n → rst_peri_n')).toBeTruthy();
+  expect(container.querySelectorAll('.cdc-halo')).toHaveLength(2);
+  expect(container.querySelectorAll('.rdc-halo')).toHaveLength(1);
+  const wire = (id: string) => container.querySelector<SVGPathElement>(`path[id="${id}"]`)!;
+  expect(wire('demo_planned').style.stroke).toBe('#087e9b');
+  expect(wire('demo_unplanned').style.stroke).toBe('#bc2547');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Clock' }));
+  const clockLegend = screen.getByRole('region', { name: 'Clock Domains' });
+  expect(wire('demo_wr_clk').style.stroke).not.toBe(wire('demo_rd_clk').style.stroke);
+  const socket = container.querySelector<HTMLElement>('[data-handleid="u_cdc_fifo.wr_clk"]');
+  expect(socket?.style.backgroundColor).toBe('rgb(0, 127, 134)');
+  expect(screen.getAllByText('clk_core · clk_peri').length).toBeGreaterThan(0);
+  expect(screen.getByText('CDC Sync · async_fifo')).toBeTruthy();
+  fireEvent.click(within(clockLegend).getByRole('button', { name: /^clk_core \d+$/ }));
+  expect(wire('demo_wr_clk').classList.contains('filtered-match')).toBe(true);
+  expect(wire('demo_rd_clk').classList.contains('dimmed')).toBe(true);
+  expect(wire('demo_unplanned').classList.contains('filtered-match')).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+  const resetLegend = screen.getByRole('region', { name: 'Reset Domains' });
+  expect(resetLegend.querySelector('.signal-legend-row[aria-pressed="true"]')).toBeNull();
+  fireEvent.click(within(resetLegend).getByRole('button', { name: /^rst_mem_n \d+$/ }));
+  expect(wire('demo_rdc').classList.contains('filtered-match')).toBe(true);
+  expect(wire('demo_rdc').style.stroke).toBe('#aa246e');
+  for (const path of container.querySelectorAll<SVGPathElement>('.bus-edge, .cdc-halo, .rdc-halo, .signal-swatch')) {
+    expect(path.getAttribute('stroke-dasharray') ?? path.style.strokeDasharray).toBe('none');
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Export SVG' }));
+  await waitFor(() => expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'exportDiagram' })));
+  const { content } = postMessage.mock.lastCall![0];
+  expect(content).toContain('Chip Composer');
+  expect(content).toContain('Reset Domains');
+  expect(content).toContain('#aa246e');
+  expect(content).toContain('#be750e');
+  expect(content).not.toContain('stroke-dasharray');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Switch language' }));
+  expect(screen.getByRole('button', { name: '复位域' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('region', { name: '复位域图例' })).toBeTruthy();
+  expect(container.querySelector('.port-stub-tie')?.getAttribute('title')).toContain('Tie 值');
+  expect(container.querySelector('.port-stub-float')?.textContent).toBe('⊘ NC');
+  expect(container.textContent).not.toContain('绑值');
+});
+
+it('remembers an independently panned and zoomed viewport at each hierarchy level', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1500);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900);
+  const { container, push, postMessage } = connectedCanvas();
+  const parent = { instance: 'acceptance_top', module: 'acceptance_top' };
+  const child = { instance: 'u_gpio', module: 'gpio_ctrl' };
+  const ctx = { sessionId: 'viewports', revision: 1, instancePath: [] };
+  const root = acceptanceState([], false, acceptanceNodes().filter(({ id }) => id === 'u_gpio'),
+    { mode: 'editable', canPromoteEditable: false, breadcrumb: [parent] }).state;
+  const sub = previewSubCanvas(child.module);
+  const nested = acceptanceState(sub.edges, false, sub.nodes,
+    { mode: 'readonly_rtl', canPromoteEditable: false, breadcrumb: [parent, child] }).state;
+  const showRoot = () => push({ type: 'state', state: root, ctx, bundleBuses: false });
+  const showChild = () => push({ type: 'state', state: nested, ctx: { ...ctx, instancePath: [child.instance] }, bundleBuses: false });
+  const transform = () => container.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+  const changeView = async (x: number, y: number, zoom: number) => {
+    const pane = container.querySelector('.react-flow__pane')!;
+    const before = transform();
+    fireEvent.wheel(pane, { clientX: 330, clientY: 270, deltaY: zoom });
+    await waitFor(() => expect(transform()).not.toBe(before));
+    const scaled = transform();
+    mouse(pane, 'mousedown', { clientX: 330, clientY: 270, button: 0, buttons: 1 });
+    mouse(window, 'mousemove', { clientX: x, clientY: y, button: 0, buttons: 1 });
+    mouse(window, 'mouseup', { clientX: x, clientY: y, button: 0 });
+    await waitFor(() => expect(transform()).not.toBe(scaled));
+    return transform();
+  };
+
+  showRoot();
+  await screen.findByRole('button', { name: '↳ Enter' });
+  await waitFor(() => expect(transform()).not.toBe('translate(0px,0px) scale(1)'));
+  const rootViewport = await changeView(369, 287, -80);
+  fireEvent.click(screen.getByRole('button', { name: '↳ Enter' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'drillDown', instance: 'u_gpio', module: 'gpio_ctrl' });
+  showChild();
+  await waitFor(() => expect(transform()).not.toBe(rootViewport));
+  const childViewport = await changeView(415, 312, -170);
+
+  fireEvent.click(screen.getByRole('button', { name: 'acceptance_top' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'navigateBreadcrumb', depth: 0 });
+  showRoot();
+  await waitFor(() => expect(transform()).toBe(rootViewport));
+  fireEvent.click(screen.getByRole('button', { name: '↳ Enter' }));
+  showChild();
+  await waitFor(() => expect(transform()).toBe(childViewport));
+
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'navigateBreadcrumb', depth: 0 });
+  showRoot();
+  await waitFor(() => expect(transform()).toBe(rootViewport));
+});
+
+it('opens backend FSM data with a reset state, solid transitions and a static lint checklist', async () => {
+  const { container, push, postMessage } = connectedCanvas();
+  const preview = createPreviewState();
+  const { state } = acceptanceState(preview.connections, true, preview.nodes);
+  const adaptedNodes = state.nodes.map(({ fsms, ...node }) => ({ ...node, fsms: fsms?.map(({ fsmName, stateVar, resetState, ...info }) =>
+    ({ fsm_name: fsmName, state_var: stateVar, reset_state: resetState, ...info })) }));
+  push({ type: 'state', state: { ...state, nodes: adaptedNodes } });
+  const button = await screen.findByRole('button', { name: 'FSM 2' });
+  expect(button.dataset.status).toBe('error');
+  button.focus();
+  fireEvent.click(button);
+  const drawer = screen.getByRole('dialog', { name: 'State Machines' });
+  expect(within(drawer).getByText('GPIO event controller')).toBeTruthy();
+  expect(within(drawer).getByText('FSM_UNREACHABLE_STATE')).toBeTruthy();
+  expect(within(drawer).getByText('FSM_DEADLOCK_STATE')).toBeTruthy();
+  expect(container.querySelectorAll('[data-state="IDLE"] circle')).toHaveLength(2);
+  expect(container.querySelector('[data-state="DIAG"]')?.getAttribute('data-unreachable')).toBe('true');
+  expect(container.querySelector('[data-state="DIAG"]')?.getAttribute('data-deadlock')).toBe('true');
+  expect(drawer.querySelectorAll('.fsm-transition path[stroke-dasharray="none"][marker-end]')).toHaveLength(4);
+  fireEvent.keyDown(within(drawer).getByRole('tab', { name: 'event_state' }), { key: 'ArrowRight' });
+  expect(within(drawer).getByRole('tab', { name: 'sample_state' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(drawer).getByText('✓ 0 FSM Issues')).toBeTruthy();
+  fireEvent.keyDown(drawer, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(button);
+  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'navigateBreadcrumb' }));
 });

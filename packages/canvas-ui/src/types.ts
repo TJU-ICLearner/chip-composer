@@ -3,6 +3,7 @@ export type Theme = 'light' | 'dark';
 export type FileKind = 'yaml' | 'verilog';
 export type DiagramFormat = 'svg' | 'png';
 export type SignalKind = 'clock' | 'reset' | 'bus_ctrl' | 'bus_data' | 'irq' | 'inout' | 'sv_interface' | 'signal';
+export type ColorMode = 'semantic' | 'clock' | 'reset';
 export type SessionMode = 'existing' | 'draft' | 'inspect';
 export type CanvasContext = { sessionId: string; revision: number; instancePath: string[] };
 export type Issue = { code: string; severity: 'info' | 'warning' | 'error'; message: string;
@@ -73,6 +74,8 @@ export type IpSyncDiffPayload = {
 
 export interface PinPort {
   signalKind?: SignalKind;
+  clockDomain?: string;
+  resetDomain?: string;
   endpoint: string;
   portName: string;
   direction: 'INPUT' | 'OUTPUT' | 'INOUT';
@@ -98,8 +101,50 @@ export interface BusGroup {
   pins: PinPort[];
 }
 
+export interface CanvasFsmState {
+  name: string;
+  isReset?: boolean;
+  isReachable?: boolean;
+  isDeadlock?: boolean;
+  is_reset?: boolean;
+  is_reachable?: boolean;
+  is_deadlock?: boolean;
+  line?: number | null;
+}
+
+type CanvasFsmTransition = ({ src: string; dst: string } | { fromState: string; toState: string }) & {
+  condition?: string | null;
+  line?: number | null;
+};
+
+export interface CanvasFsmInfo {
+  moduleName?: string;
+  fsmName: string;
+  stateVar: string;
+  nextStateVar?: string | null;
+  resetState?: string | null;
+  sourceFile?: string | null;
+  line?: number | null;
+  states: (string | CanvasFsmState)[];
+  transitions: CanvasFsmTransition[];
+  issues: { code: string; severity?: Issue['severity'] | Uppercase<Issue['severity']>; message?: string;
+    state?: string | null; line?: number | null }[];
+}
+
+type HostFsmInfo = Omit<CanvasFsmInfo, 'moduleName' | 'fsmName' | 'stateVar' | 'nextStateVar' | 'resetState' | 'sourceFile'> & {
+  module_name?: string;
+  fsm_name: string;
+  state_var: string;
+  next_state_var?: string | null;
+  reset_state?: string | null;
+  source_file?: string | null;
+};
+
 export interface CanvasNode {
   clockDomains?: string[];
+  resetDomains?: string[];
+  cdcSyncKind?: string;
+  fsms?: CanvasFsmInfo[];
   regionId?: string;
   hasChildren?: boolean;
   childCount?: number;
@@ -132,6 +177,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   language: Language;
   readOnly?: boolean;
   highlighted?: ReadonlySet<string>;
+  socketColors?: ReadonlyMap<string, string>;
   onTracePin?: (endpoint: string) => void;
   onConcat?: (pin: PinPort) => void;
   onPinFilter?: (filter: PinFilterState) => void;
@@ -142,6 +188,11 @@ export interface CanvasNodeData extends Record<string, unknown> {
 export interface CanvasEdge {
   signalKind?: SignalKind;
   cdcCrossing?: { sourceDomain: string; targetDomain: string; suggestion?: string };
+  cdcClassification?: 'planned' | 'unplanned';
+  cdcKind?: string;
+  rdcCrossing?: { srcResetDomain: string; dstResetDomain: string; classification?: 'planned' | 'unplanned'; waived?: boolean };
+  clockDomain?: string;
+  resetDomain?: string;
   interfaceType?: string;
   concatTarget?: string;
   id: string;
@@ -183,7 +234,7 @@ type LegacyCanvasEdgeMember = Pick<CanvasEdge, 'yamlLine' | 'verilogLine' | 'wid
 export type CanvasEdgeMember = LegacyCanvasEdgeMember & {
   connId: string; netId: string; netName: string; sourceEndpoint: string; targetEndpoint: string;
   signalKind: SignalKind; sourceWidth: number | null; targetWidth: number | null; invert: boolean;
-};
+} & Pick<CanvasEdge, 'clockDomain' | 'resetDomain' | 'cdcCrossing' | 'cdcClassification' | 'cdcKind' | 'rdcCrossing'>;
 
 export interface BreadcrumbEntry {
   instance: string;
@@ -202,6 +253,7 @@ export interface HierarchyContext {
 
 export interface CanvasState {
   protocolVersion: 2;
+  domainSummary?: { clockDomains: string[]; resetDomains: string[]; filteredPrimitiveCount?: number };
   topModule: string;
   language: string;
   yamlPath: string;
@@ -232,7 +284,10 @@ export interface CanvasState {
 }
 
 export type HostCanvasState = Omit<CanvasState, 'nodes'> & {
-  nodes: (Omit<CanvasNode, 'kind'> & { kind: CanvasNode['kind'] | 'top_input' | 'top_inout' | 'top_output' })[];
+  nodes: (Omit<CanvasNode, 'kind' | 'fsms'> & {
+    kind: CanvasNode['kind'] | 'top_input' | 'top_inout' | 'top_output';
+    fsms?: (CanvasFsmInfo | HostFsmInfo)[];
+  })[];
 };
 
 export interface IpTreeEntry {

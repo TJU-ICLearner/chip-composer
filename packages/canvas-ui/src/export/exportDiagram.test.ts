@@ -100,7 +100,7 @@ it('uses the requested theme and produces a valid empty schematic when nothing i
   expect(svg.querySelector('rect')?.getAttribute('fill')).toBe('#0d1117');
   expect(Number(svg.getAttribute('width'))).toBeGreaterThan(0);
   expect(Number(svg.getAttribute('height'))).toBeGreaterThan(0);
-  expect(svg.querySelector('title')?.textContent).toBe('SoC Schematic');
+  expect(svg.querySelector('title')?.textContent).toBe('Chip Composer');
   expect(svg.textContent).toContain('Signal Legend');
 });
 

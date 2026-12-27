@@ -3,13 +3,13 @@ import type { BusGroup, CanvasEdge, CanvasNode, CanvasState, HierarchyContext, P
 type PinSpec = [name: string, direction: PinPort['direction'], width?: number, tieOff?: string, signalKind?: SignalKind, isFloating?: boolean];
 type GroupSpec = [label: string, protocol: string, side: BusGroup['side'], pins: PinSpec[]];
 
-const input = (name: string, width = 1, tieOff = ''): PinSpec => [name, 'INPUT', width, tieOff];
-const output = (name: string, width = 1, signalKind?: SignalKind, isFloating?: boolean): PinSpec =>
+export const input = (name: string, width = 1, tieOff = ''): PinSpec => [name, 'INPUT', width, tieOff];
+export const output = (name: string, width = 1, signalKind?: SignalKind, isFloating?: boolean): PinSpec =>
   [name, 'OUTPUT', width, undefined, signalKind, isFloating];
 const clock = (clk = 'clk', rst = 'rst_n'): GroupSpec => ['CLK/RST', 'CLOCK', 'left', [input(clk), input(rst)]];
-const leafPort = (pin: PinSpec, side: BusGroup['side']): GroupSpec => [pin[0], '', side, [pin]];
+export const leafPort = (pin: PinSpec, side: BusGroup['side']): GroupSpec => [pin[0], '', side, [pin]];
 
-function node(id: string, subtitle: string, groups: GroupSpec[], kind: CanvasNode['kind'] = 'ip',
+export function node(id: string, subtitle: string, groups: GroupSpec[], kind: CanvasNode['kind'] = 'ip',
   params: Record<string, string> = {}): CanvasNode {
   const defaults: Record<string, string> = subtitle === 'fifo' ? { ADDR_WIDTH: '4', DATA_WIDTH: '32' } :
     subtitle === 'apb_slave' ? { ADDR_WIDTH: '8' } : {};
@@ -157,8 +157,9 @@ function bundle(edges: CanvasEdge[], pins: ReturnType<typeof endpoints>) {
   for (const edge of edges) {
     const left = pins.get(edge.sourceEndpoint)!;
     const right = pins.get(edge.targetEndpoint)!;
-    if (left.group.protocol === 'CLOCK' || right.group.protocol === 'CLOCK' || edge.mappingLabel || edge.isInout || edge.invert) continue;
-    const key = `${left.group.id}/${right.group.id}`;
+    if (left.group.protocol === 'CLOCK' || right.group.protocol === 'CLOCK' || edge.mappingLabel || edge.isInout || edge.invert ||
+      edge.cdcClassification || edge.cdcCrossing || edge.rdcCrossing) continue;
+    const key = JSON.stringify([left.group.id, right.group.id, edge.clockDomain, edge.resetDomain]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(edge);
   }
@@ -196,7 +197,7 @@ export function acceptanceState(connections: CanvasEdge[], folded: boolean, sour
   const yamlPath = hierarchyContext?.specPath ?? (topModule === 'acceptance_top' ? 'acceptance_example.yaml' : `${topModule}.yaml`);
   const yaml = [`top_module: ${topModule}`, 'rtl_files:', ...new Set(nodes.filter((node) => node.sourceFile)
     .map((node) => `  - ${node.sourceFile}`)), '', 'instances:'];
-  const wrapper = [`// SoC Composer · ${topModule}`, `module ${topModule} (`];
+  const wrapper = [`// Chip Composer · ${topModule}`, `module ${topModule} (`];
   const top = [...pins.values()].filter(({ node }) => node.kind !== 'ip');
   const assignLine = (file: keyof typeof lineIndex, line: number, ...ids: string[]) => {
     lineIndex[file][line] = [...new Set([...(lineIndex[file][line] ?? []), ...ids])];
@@ -312,6 +313,9 @@ export function acceptanceState(connections: CanvasEdge[], folded: boolean, sour
       connections: edges.length, topPorts: top.length, drcErrors: 0, drcWarnings: 0 },
     ipTree: [], nodes, edges: visibleEdges, concats: concatEdges, issues: [], drcFindings: [], lineIndex,
   };
+  const clockDomains = [...new Set(nodes.flatMap((node) => node.clockDomains ?? []))];
+  const resetDomains = [...new Set(nodes.flatMap((node) => node.resetDomains ?? []))];
+  if (clockDomains.length || resetDomains.length) state.domainSummary = { clockDomains, resetDomains };
   return { state, yaml: yaml.join('\n') };
 }
 

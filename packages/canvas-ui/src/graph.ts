@@ -56,8 +56,15 @@ function interfaceLabel(node: CanvasNode, group: BusGroup) {
 
 export function presentationState(state: HostCanvasState): CanvasState {
   const nodes = state.nodes.map((node) => {
+    const { fsms: hostFsms, ...fields } = node;
     const kind = nodeKinds[node.kind];
-    const card = { ...node, kind };
+    const fsms = hostFsms?.map((machine) => {
+      if ('fsmName' in machine) return machine;
+      const { module_name, fsm_name, state_var, next_state_var, reset_state, source_file, ...details } = machine;
+      return { ...details, moduleName: module_name, fsmName: fsm_name, stateVar: state_var, nextStateVar: next_state_var,
+        resetState: reset_state, sourceFile: source_file };
+    });
+    const card: CanvasNode = { ...fields, kind, ...(fsms && { fsms }) };
     const groups = new Map<string, BusGroup & { oppositeId?: string }>();
     for (const group of card.busGroups) {
       const key = group.id.includes('::bus:') ? group.id.replace(/:out$/, '') : group.id;
@@ -158,6 +165,12 @@ export function expandBundles(state: CanvasState, edges: CanvasEdge[], open: Ope
         netId: member.netId ?? (index === 0 ? edge.netId : ''),
         netName: member.netName ?? (index === 0 ? edge.netName : from.portName),
         signalKind,
+        clockDomain: member.clockDomain ?? edge.clockDomain,
+        resetDomain: member.resetDomain ?? edge.resetDomain,
+        cdcCrossing: member.cdcCrossing ?? edge.cdcCrossing,
+        cdcClassification: member.cdcClassification ?? edge.cdcClassification,
+        cdcKind: member.cdcKind ?? edge.cdcKind,
+        rdcCrossing: member.rdcCrossing ?? edge.rdcCrossing,
         widthMapping: member.widthMapping ?? edge.widthMapping,
         mappingLabel: member.mappingLabel ?? edge.mappingLabel,
         sourceWidth: member.sourceWidth === undefined ? from.width : member.sourceWidth,
