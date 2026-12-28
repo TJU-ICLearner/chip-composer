@@ -1067,6 +1067,91 @@ it('opens a folded bus to pulse the specific member of an active crossing', asyn
   expect(container.querySelectorAll('.canvas-wire-focus')).toHaveLength(1);
 });
 
+it('views a named port on a folded bus and reveals only its groups, pin, and solid wire', async () => {
+  const { container, push } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), true);
+  const bus = state.edges.find((wire) => wire.isBus && structuredMembers(wire).some((member) => member.targetEndpoint === 'u_apb.pwrite'))!;
+  const member = structuredMembers(bus).find((wire) => wire.targetEndpoint === 'u_apb.pwrite')!;
+  member.netName = 'write_strobe';
+  const boundaryGroup = state.nodes.find(({ id }) => id === bus.sourceNode)!.busGroups.find(({ label }) => label === 'APB')!;
+  const ipGroup = state.nodes.find(({ id }) => id === bus.targetNode)!.busGroups.find(({ label }) => label === 'APB_S')!;
+  const handle = (id: string) => container.querySelector(`[data-handleid="${id}"]`);
+  push({ type: 'state', state, bundleBuses: true, language: 'zh' });
+  await waitFor(() => expect(handle(boundaryGroup.id)).toBeTruthy());
+  expect(handle(ipGroup.id)).toBeTruthy();
+  expect(container.querySelector('[data-pin-endpoint="u_apb.pwrite"]')).toBeNull();
+
+  push({ type: 'viewSymbol', payload: { symbol: 'pwrite', kind: 'port', instanceName: 'u_apb',
+    portName: 'pwrite', netName: 'write_strobe' } });
+  const label = '正在查看：u_apb.pwrite · write_strobe';
+  expect(screen.getByText(label)).toBeTruthy();
+  await waitFor(() => expect([...container.querySelectorAll('.bus-edge.spotlight-match')].map(({ id }) => id))
+    .toEqual([`${bus.id}/${member.connId}`]));
+  expect(container.querySelector('[data-pin-endpoint="u_apb.pwrite"][data-highlighted="true"]')).toBeTruthy();
+  expect(container.querySelector('[data-pin-endpoint="TOP:pwrite"][data-highlighted="true"]')).toBeTruthy();
+  expect(container.querySelector('[data-id="u_apb"] .ip-card[data-highlighted="true"]')).toBeTruthy();
+  expect(container.querySelector('.bus-edge.spotlight-dimmed')).toBeTruthy();
+  expect(handle(ipGroup.id)).toBeNull();
+  expect(handle(boundaryGroup.id)).toBeNull();
+  expect(handle('u_apb.pwrite')).toBeTruthy();
+  expect(handle('TOP:pwrite')).toBeTruthy();
+  const unrelatedGroup = state.nodes.find(({ kind }) => kind === 'top_inputs')!.busGroups.find(({ label }) => label === 'CLK/RST')!;
+  expect(handle(unrelatedGroup.id)).toBeTruthy();
+  expect([...container.querySelectorAll<SVGPathElement>('.bus-edge')].every((path) => path.style.strokeDasharray === 'none')).toBe(true);
+
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByText(label)).toBeNull();
+  expect(container.querySelector('.spotlight-match, .spotlight-dimmed')).toBeNull();
+  expect(container.querySelector('[data-highlighted="true"]')).toBeNull();
+});
+
+it('spotlights every exact net branch, frames the selection, and hands off to Trace', async () => {
+  const { container, push } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), true);
+  push({ type: 'state', state, bundleBuses: true });
+  await waitFor(() => expect(container.querySelector('.bus-edge')).toBeTruthy());
+  const transform = () => container.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+  const before = transform();
+  const matching = state.edges.filter(({ netName }) => netName === 'clk_out').map(({ id }) => id).sort();
+  expect(matching.length).toBeGreaterThan(1);
+  push({ type: 'viewSymbol', payload: { symbol: 'clk_out', kind: 'net', instanceName: 'u_gpio', portName: 'clk' } });
+  expect(screen.getByText('Viewing: u_gpio.clk · clk_out')).toBeTruthy();
+  await waitFor(() => expect([...container.querySelectorAll('.bus-edge.spotlight-match')].map(({ id }) => id).sort()).toEqual(matching));
+  await waitFor(() => expect(transform()).not.toBe(before));
+  fireEvent.click(screen.getByRole('button', { name: 'Trace' }));
+  expect(screen.queryByText('Viewing: u_gpio.clk · clk_out')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Clear Trace' })).toBeTruthy();
+});
+
+it('views an instance and an unconnected top port, and reports a symbol missing from this level', async () => {
+  const { container, push } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), true);
+  push({ type: 'state', state, bundleBuses: true });
+  push({ type: 'viewSymbol', payload: { symbol: 'u_gpio', kind: 'instance' } });
+  await waitFor(() => expect(container.querySelector('[data-id="u_gpio"] .ip-card[data-highlighted="true"]')).toBeTruthy());
+  expect(container.querySelector('.bus-edge.spotlight-match')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss signal focus' }));
+  expect(screen.queryByText('Viewing: u_gpio')).toBeNull();
+
+  push({ type: 'viewSymbol', payload: { symbol: 'fifo_dout', kind: 'topPort' } });
+  await waitFor(() => expect(container.querySelector('[data-pin-endpoint="TOP:fifo_dout"][data-highlighted="true"]')).toBeTruthy());
+  push({ type: 'viewSymbol', payload: { symbol: 'no_matching_symbol' } });
+  expect(screen.getByText('Signal not found on this canvas: no_matching_symbol')).toBeTruthy();
+  expect(container.querySelector('.symbol-focus')).toBeNull();
+});
+
+it('tries the requested line index before a partial name match', async () => {
+  const { container, push } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), true);
+  state.lineIndex.yaml['300'] = ['u_apb'];
+  push({ type: 'state', state });
+  push({ type: 'viewSymbol', payload: { symbol: 'U_GPIO', line: 300, fileKind: 'yaml' } });
+  await waitFor(() => expect(container.querySelector('[data-id="u_apb"] .ip-card[data-highlighted="true"]')).toBeTruthy());
+  expect(container.querySelector('[data-id="u_gpio"] .ip-card[data-highlighted="true"]')).toBeNull();
+  push({ type: 'viewSymbol', payload: { symbol: 'U_GP' } });
+  await waitFor(() => expect(container.querySelector('[data-id="u_gpio"] .ip-card[data-highlighted="true"]')).toBeTruthy());
+});
+
 it('closes the Views menu and Arch Diff drawer before exiting the overlay and leaving the hierarchy', () => {
   const { postMessage, push } = connectedCanvas();
   const hierarchy: HierarchyContext = { mode: 'editable', canPromoteEditable: false, breadcrumb: [

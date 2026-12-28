@@ -45,11 +45,12 @@ import { defaultPinFilter, groupKey, hasPinFilter, ipSummaryGeometry, isIndividu
   pinWindow, visibleEdges, type Point } from './layout/geometry';
 import { canvasRegions, projectRegions, regionBounds, regionNodeId } from './layout/regions';
 import { CodePreview } from './preview/CodePreview';
-import { traceFromEdge, traceFromEndpoint } from './trace/traceNet';
+import { matchesFocusedWire, resolveSymbolFocus, type SymbolFocus } from './symbolFocus';
+import { traceFromEdge, traceFromEndpoint, traceFromNode } from './trace/traceNet';
 import type { ArchitectureDiffReport, BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasNodeData, CanvasRegion, CanvasState,
   ColorMode, ConnectMessage, CrossHierarchyHop, CrossHierarchyTrace, DiagramFormat,
   EditMessage, FileKind, GitRefOption, HostMessage, InstancePreview, IpSyncDiffPayload, Language, OpenProgress, OperationResult, PinFilterState, PinPort,
-  RequestContext, SdcUpfResult, SessionMode, SignalKind, SmokeSimResult, SourceLines, StitchPlan, StitchScope, Theme, VerilatorResult,
+  RequestContext, SdcUpfResult, SessionMode, SignalKind, SmokeSimResult, SourceLines, StitchPlan, StitchScope, SymbolTarget, Theme, VerilatorResult,
   WidthMismatchPrompt } from './types';
 
 const nodeTypes = { ipNode: IpNode, boundaryPort: BoundaryPortNode, concat: ConcatNode, region: RegionNode };
@@ -166,7 +167,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const [menu, setMenu] = useState<{ edgeId: string; anchor: Point }>();
   const [instanceEditor, setInstanceEditor] = useState<{ nodeId: string; anchor: Point }>();
   const [concatEndpoint, setConcatEndpoint] = useState<string>();
-  const [traceStart, setTraceStart] = useState<{ endpoint: string; edgeId?: string }>();
+  const [traceStart, setTraceStart] = useState<{ endpoint: string; edgeId?: string } | { nodeId: string }>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchHit, setSearchHit] = useState<SearchHit>();
   const [minimapOpen, setMinimapOpen] = useState(false);
@@ -175,6 +176,10 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const focusRequest = useRef<{ hit: SearchHit; waitFor?: CanvasLayout; pulse?: PulseTarget } | undefined>(undefined);
   const [focusSequence, setFocusSequence] = useState(0);
   const [focusedTarget, setFocusedTarget] = useState<PulseTarget>();
+  const [symbolRequest, setSymbolRequest] = useState<SymbolTarget>();
+  const [spotlight, setSpotlight] = useState<SymbolFocus>();
+  const [missingSymbol, setMissingSymbol] = useState<SymbolTarget>();
+  const frameSpotlight = useRef(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [activeSignalFilter, setActiveSignalFilter] = useState<SignalKind | null>(null);
   const [colorMode, setColorMode] = useState<ColorMode>('semantic');
@@ -308,6 +313,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           setOpenProgress(undefined);
           readOnlySnapshot.current = message.mode === 'inspect' || snapshot.hierarchyContext?.mode === 'readonly_rtl';
           if (revisionChanged) {
+            setSpotlight(undefined);
+            frameSpotlight.current = false;
             setResult(undefined);
             setRunning(false);
             setSmokeResult(undefined);
@@ -366,6 +373,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             setTraceStart(undefined);
             setSearchHit(undefined);
             setFocusedTarget(undefined);
+            setMissingSymbol(undefined);
             focusRequest.current = undefined;
             requestedAnchor.current = undefined;
             requestedFit.current = true;
@@ -387,6 +395,9 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           break;
         }
         case 'cursorChanged': setCursor({ fileKind: message.fileKind, line: message.line }); break;
+        case 'viewSymbol':
+          if (typeof message.payload?.symbol === 'string' && message.payload.symbol.trim()) setSymbolRequest({ ...message.payload });
+          break;
         case 'crossHierarchyTraceResult': {
           if (message.ctx && !sameScope(currentContext.current, message.ctx)) break;
           const requestId = message.requestId ?? [...pendingRequests.current].find(([, request]) => request.type === 'traceCrossHierarchy')?.[0];
@@ -499,12 +510,25 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   }, [bridge, closePopovers, openMapping, openSearch, rememberViewport]);
 
   useEffect(() => { document.documentElement.lang = language === 'zh' ? 'zh-Hans' : 'en'; }, [language]);
+  useEffect(() => {
+    if (!missingSymbol) return;
+    const timeout = setTimeout(() => setMissingSymbol(undefined), 4500);
+    return () => clearTimeout(timeout);
+  }, [missingSymbol]);
 
   const concats = useMemo(() => state ? concatGraph(state) : { nodes: [], edges: [] }, [state]);
   const graphNodes = useMemo(() => {
+    const spotlightByNode = new Map<string, Set<string>>();
+    for (const { nodeId, endpoint } of spotlight?.pins.values() ?? []) {
+      const endpoints = spotlightByNode.get(nodeId) ?? new Set<string>();
+      endpoints.add(endpoint);
+      spotlightByNode.set(nodeId, endpoints);
+    }
     const baseNodes = (state?.nodes ?? []).map((node) => {
       const ordered = node.kind === 'ip' && portOrder[node.id]?.length ? applyPortOrder(node, portOrder[node.id]) : node;
-      return pinFilters[ordered.id] ? { ...ordered, pinFilter: pinFilters[ordered.id] } : ordered;
+      const spotlightPins = spotlightByNode.get(ordered.id);
+      const filter = pinFilters[ordered.id];
+      return filter || spotlightPins ? { ...ordered, pinFilter: filter, spotlightPins } : ordered;
     });
     const existingIds = new Set(baseNodes.map((node) => node.id));
     const removedNodes: CanvasNode[] = archDiff
@@ -517,12 +541,13 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           }))
       : [];
     return [...baseNodes, ...removedNodes, ...concats.nodes];
-  }, [state, pinFilters, portOrder, archDiff, concats.nodes]);
+  }, [state, pinFilters, portOrder, archDiff, concats.nodes, spotlight]);
   const displayedEdges = useMemo(() => {
     if (!state) return [];
+    const members = spotlight ? new Set([...forcedMembers, ...spotlight.wires.flatMap(({ connId }) => connId ?? [])]) : forcedMembers;
     return classifyEdges(graphNodes, visibleEdges<DisplayEdge>(graphNodes,
-      [...expandBundles(state, state.edges, open, forcedMembers), ...concats.edges], open));
-  }, [state, graphNodes, open, forcedMembers, concats.edges]);
+      [...expandBundles(state, state.edges, open, members), ...concats.edges], open));
+  }, [state, graphNodes, open, forcedMembers, concats.edges, spotlight]);
   const regions = useMemo(() => canvasRegions(state?.regions, state?.nodes ?? []), [state?.regions, state?.nodes]);
   const regionView = useMemo(() => projectRegions(regions, collapsedRegions, displayedEdges), [regions, collapsedRegions, displayedEdges]);
   const domainView = useMemo(() => colorMode === 'semantic' ? undefined : buildDomainView(colorMode, theme, state, graphNodes, regionView.wires),
@@ -553,6 +578,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   }, [state?.nodes, state?.edges]);
   const trace = useMemo(() => {
     if (!state || !traceStart) return;
+    if ('nodeId' in traceStart) return traceFromNode(graphNodes, displayedEdges, traceStart.nodeId);
     if (traceStart.edgeId && displayedEdges.some((edge) => edge.id === traceStart.edgeId)) {
       return traceFromEdge(graphNodes, displayedEdges, traceStart.edgeId);
     }
@@ -561,10 +587,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   }, [state, graphNodes, displayedEdges, traceStart]);
   const highlighted = useMemo(() => new Set([
     ...(trace?.nodeIds ?? []), ...(trace?.endpoints ?? []),
+    ...(spotlight?.nodeIds ?? []), ...(spotlight?.pins.keys() ?? []),
     ...(focusedTarget && 'nodeId' in focusedTarget && focusedTarget.endpoint ? [focusedTarget.endpoint] : []),
     ...(searchHit && 'nodeId' in searchHit ? [searchHit.nodeId, ...(searchHit.endpoint ? [searchHit.endpoint] : [])] : []),
     ...(searchHit && 'pins' in searchHit ? searchHit.pins.flatMap(({ nodeId, endpoint }) => endpoint ? [nodeId, endpoint] : [nodeId]) : []),
-  ]), [trace, searchHit, focusedTarget]);
+  ]), [trace, searchHit, focusedTarget, spotlight]);
   const menuWire = displayedEdges.find((edge) => edge.id === menu?.edgeId);
   const editedInstance = state?.nodes.find((node) => node.kind === 'ip' && node.id === instanceEditor?.nodeId);
   const fsmCard = state?.nodes.find((node) => node.id === fsmNodeId && node.fsms?.length);
@@ -710,7 +737,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     if (!requestedFit.current || !flow.viewportInitialized || !Object.keys(layout.positions).length) return;
     const level = viewportLevel.current;
     const frame = requestAnimationFrame(() => {
-      if (viewportLevel.current !== level) return;
+      if (viewportLevel.current !== level || !requestedFit.current) return;
       const saved = requestedViewport.current;
       if (saved) {
         requestedViewport.current = undefined;
@@ -1005,8 +1032,10 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     peers.push(wire.id);
     slicedWires.set(wire.sourceEndpoint, peers);
   }
+  const labeledWire = spotlight && regionView.wires.find((edge) => edge.netName && matchesFocusedWire(spotlight, edge));
   const edges: BusFlowEdge[] = regionView.wires.filter((edge) => positioned.has(edge.sourceNode) && positioned.has(edge.targetNode))
     .map((edge) => {
+      const spotlightMatch = spotlight && matchesFocusedWire(spotlight, edge);
       const slicePeers = slicedWires.get(edge.sourceEndpoint);
       const sliceLabelFraction = slicePeers && (edge.srcSlice || edge.dstSlice)
         ? 0.2 + 0.6 * (slicePeers.indexOf(edge.id) + 1) / (slicePeers.length + 1) : undefined;
@@ -1022,10 +1051,13 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         : undefined;
       return {
         id: edge.id, source: edge.sourceNode, sourceHandle: edge.sourceHandle, target: edge.targetNode, targetHandle: edge.targetHandle,
-        type: 'bus', selected: selected.has(edge.id), ariaLabel: `${edge.sourceEndpoint} → ${edge.targetEndpoint}`,
+        type: 'bus', selected: selected.has(edge.id), zIndex: spotlightMatch ? 1 : undefined,
+        ariaLabel: `${edge.sourceEndpoint} → ${edge.targetEndpoint}`,
         data: {
           wire: edge, activeSignalFilter, domain, markerPrefix, language, theme, readOnly, sliceLabelFraction, onEditMapping: editMapping,
           focused: Boolean(focusedTarget && 'edgeId' in focusedTarget && focusedTargetId === edge.id),
+          spotlight: spotlightMatch,
+          spotlightLabel: labeledWire?.id === edge.id ? edge.netName : undefined,
           waypoints, onUpdateWaypoints: readOnly ? undefined : updateEdgeWaypoints, screenToFlow,
           diffStatus, diffActive: Boolean(archDiff),
           onInsertSync: showSyncInsert, onEditSlice: canEditSlice(edge) ? editSlice : undefined,
@@ -1179,15 +1211,18 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       const target = event.target instanceof Element ? event.target : null;
       const focused = root.current?.ownerDocument.activeElement;
       const typing = target?.closest(textEntry) || focused?.closest(textEntry);
-      if (typing) return;
       const key = event.key.toLowerCase();
+      if (typing && !(spotlight && key === 'escape')) return;
       const command = event.metaKey || event.ctrlKey;
       const modalOpen = Boolean(smokeResult || fsmCard || bitSlice || signoffView === 'dftBroadcast');
       const hasOverlay = Boolean(modalOpen || menuWire || prompt || tiePrompt || editedInstance || concatTarget || searchOpen ||
         canvasMenu || batchDelete || syncDiffOpen || crossTrace || syncInsert || signoffView || diagnosticsOpen);
       const hasPopover = hasOverlay || Boolean(review);
       if (key === 'escape') {
-        if (smokeResult) setSmokeResult(undefined);
+        if (spotlight) {
+          frameSpotlight.current = false;
+          setSpotlight(undefined);
+        } else if (smokeResult) setSmokeResult(undefined);
         else if (toolbar.current?.dismissMenu()) { /* The toolbar restores focus to its trigger. */ }
         else if (hasOverlay) closePopovers();
         else if (review) setReview(undefined);
@@ -1265,7 +1300,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   }, [archDiff, batchDelete, bitSlice, canvasMenu, changeColorMode, closePopovers, concatTarget, crossTrace, disconnect, diagnosticsOpen,
     displayedEdges, editedInstance, fitBounds, flow, focusedTarget, fsmCard, menuWire, navigateBreadcrumb, openSearch, parentDepth,
     prompt, readOnly, removeIps, review, searchHit, searchOpen, selected, selectedIps, sendRequest, showEdgeMenu, signoffView,
-    smokeResult, state?.nodes, syncDiffOpen, syncInsert, tiePrompt, trace]);
+    smokeResult, spotlight, state?.nodes, syncDiffOpen, syncInsert, tiePrompt, trace]);
 
   function savePositions(dragged: FlowNode[]) {
     const ids = new Set(dragged.map(({ id }) => id));
@@ -1332,7 +1367,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     });
   }
 
-  function revealPins(pins: PinHit[]) {
+  function revealPins(pins: PinHit[], adjustPinFilter = true) {
     expandRegionsFor(pins);
     const opened = new Set(open);
     const filters: typeof pinFilters = {};
@@ -1341,7 +1376,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       if (!card || !endpoint) continue;
       const group = layoutGroups(card).find((item) => item.pins.some((pin) => pin.endpoint === endpoint));
       if (group && !isIndividualGroup(group)) opened.add(groupKey(card, group));
-      if (hasPinFilter(card) && !pinWindow(card, opened).visible.has(endpoint)) {
+      if (adjustPinFilter && hasPinFilter(card) && !pinWindow({ ...card, spotlightPins: undefined }, opened).visible.has(endpoint)) {
         const index = pinWindow({ ...card, pinFilter: defaultPinFilter }, opened).pins.findIndex((pin) => pin.endpoint === endpoint);
         if (index >= 0) filters[card.id] = { ...defaultPinFilter, page: Math.floor(index / PIN_PAGE_SIZE) };
       }
@@ -1349,6 +1384,79 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     if (opened.size !== open.size) setOpen(opened);
     if (Object.keys(filters).length) setPinFilters((previous) => ({ ...previous, ...filters }));
     return opened.size !== open.size || Object.keys(filters).length > 0;
+  }
+
+  useEffect(() => {
+    if (!state || !symbolRequest) return;
+    setSymbolRequest(undefined);
+    const match = resolveSymbolFocus(state, symbolRequest);
+    setSpotlight(match);
+    setMissingSymbol(match ? undefined : symbolRequest);
+    if (!match) return;
+    closePopovers();
+    setReview(undefined);
+    setFocusedTarget(undefined);
+    setSearchHit(undefined);
+    setSelected(new Set());
+    setSelectedIps(new Set());
+    setTraceStart(undefined);
+    focusRequest.current = undefined;
+    revealPins([...match.pins.values(), ...[...match.nodeIds].map((nodeId) => ({ nodeId }))], false);
+    requestedFit.current = false;
+    requestedViewport.current = undefined;
+    autoFrame.current = false;
+    frameSpotlight.current = true;
+  }, [state, symbolRequest, closePopovers, revealPins]);
+
+  useEffect(() => {
+    if (!frameSpotlight.current || !spotlight || !routesCurrent || !flow.viewportInitialized) return;
+    const canvas = root.current;
+    if (!canvas) return;
+    const anchors = [...spotlight.nodeIds].flatMap((id) => {
+      const position = nodePosition(id, layout, moved);
+      const node = graphNodes.find((node) => node.id === id);
+      if (!position || !node) return [];
+      const geometry = nodeGeometry(node, open);
+      const pins = geometry.ports.filter(({ id: endpoint }) => spotlight.pins.get(endpoint)?.nodeId === id);
+      return pins.length ? pins.map((pin) => ({
+        x: position.x + (pin.side === 'right' ? geometry.width : 0), y: position.y + pin.y,
+        width: 0, height: 0, primary: spotlight.primary?.endpoint === pin.id,
+      })) : [{ ...position, width: geometry.width, height: geometry.height, primary: false }];
+    });
+    if (!anchors.length) return;
+    const x = Math.min(...anchors.map((box) => box.x));
+    const y = Math.min(...anchors.map((box) => box.y));
+    const width = Math.max(...anchors.map((box) => box.x + box.width)) - x;
+    const height = Math.max(...anchors.map((box) => box.y + box.height)) - y;
+    const viewport = canvas.getBoundingClientRect();
+    const toolbarBottom = overlays.current?.querySelector('.toolbar-area')?.getBoundingClientRect().bottom ?? viewport.top;
+    const top = Math.max(0, toolbarBottom - viewport.top) + 64;
+    const bottom = 55;
+    const fit = Math.min(1.35, (canvas.clientWidth - 120) / Math.max(width, 1),
+      (canvas.clientHeight - top - bottom) / Math.max(height, 1));
+    const zoom = fit > 0 ? Math.max(0.28, fit) : 1;
+    const anchor = fit < 0.28 && anchors.find(({ primary }) => primary);
+    const verticalOffset = (top - bottom) / (2 * zoom);
+    frameSpotlight.current = false;
+    viewportReady.current = true;
+    root.current?.focus({ preventScroll: true });
+    void flow.setCenter(anchor ? anchor.x : x + width / 2, (anchor ? anchor.y : y + height / 2) - verticalOffset,
+      { zoom, duration: 300 });
+  }, [spotlight, routesCurrent, layout, moved, graphNodes, open, flow]);
+
+  function traceSpotlight() {
+    if (!spotlight) return;
+    frameSpotlight.current = false;
+    if (spotlight.primary) {
+      revealPins([spotlight.primary]);
+      setTraceStart({ endpoint: spotlight.primary.endpoint });
+    } else {
+      const wire = displayedEdges.find((edge) => matchesFocusedWire(spotlight, edge));
+      const nodeId = spotlight.nodeIds.values().next().value;
+      if (wire) setTraceStart({ endpoint: wire.sourceEndpoint, edgeId: wire.id });
+      else if (nodeId) setTraceStart({ nodeId });
+    }
+    setSpotlight(undefined);
   }
 
   function selectSearchNode(nodeId: string, endpoint?: string) {
@@ -1656,6 +1764,16 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
               onSave={context ? () => sendRequest('open', { type: 'saveDraft' }) : undefined} />
             {hierarchy && <BreadcrumbBar context={hierarchy} language={language} onNavigate={navigateBreadcrumb}
               onPromote={() => sendRequest('canvas', { type: 'promoteSubProject' })} />}
+            {spotlight && <div className="symbol-focus">
+              <span role="status" title={spotlight.label}>{copy.viewingSymbol(spotlight.label)}</span>
+              <button type="button" onClick={traceSpotlight} disabled={!spotlight.primary && !displayedEdges.some((edge) =>
+                spotlight.nodeIds.has(edge.sourceNode) || spotlight.nodeIds.has(edge.targetNode))}>{copy.traceSymbol}</button>
+              <button type="button" aria-label={copy.dismissSymbol} title={copy.dismissSymbol} onClick={() => {
+                frameSpotlight.current = false;
+                setSpotlight(undefined);
+              }}>✕</button>
+            </div>}
+            {missingSymbol && <p className="symbol-missing" role="status">{copy.symbolNotFound(missingSymbol.symbol)}</p>}
             {trace && <button type="button" className="trace-chip" onClick={() => setTraceStart(undefined)}>
               <span aria-hidden="true">× </span>{copy.clearTrace}
             </button>}

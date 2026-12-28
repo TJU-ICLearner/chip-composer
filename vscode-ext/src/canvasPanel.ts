@@ -17,7 +17,7 @@ import type {
   BusProtocolTemplate, CanvasState, CanvasTheme, DiagramFormat, FileKind, HierarchyContext, HierarchyNode,
   HostMessage, InspectHierarchyResponse, Choice, Doc, Issue, Language, MutationResponse, NamingConvention, Plan,
   ProjectResult, RequestContext, RpcMethods, ScanProgress, Scope, SessionContext, SessionMode, SmartSession, Snapshot,
-  SmokeSimResult, ThemeSetting, VerilatorResult, WidthMismatchResult, WorkspaceScanResult,
+  SmokeSimResult, SymbolTarget, ThemeSetting, VerilatorResult, WidthMismatchResult, WorkspaceScanResult,
 } from "./types";
 
 interface ProjectSnapshot {
@@ -310,6 +310,7 @@ export class CanvasPanel implements vscode.Disposable {
 
   async acceptSmart(
     result: SmartSession, draftPath: string, add?: AddTarget, token?: vscode.CancellationToken, launch?: LaunchCommand,
+    symbol?: SymbolTarget,
   ): Promise<void> {
     await this.enqueue(async () => {
       if (token?.isCancellationRequested) return;
@@ -345,8 +346,13 @@ export class CanvasPanel implements vscode.Disposable {
         this.activateProject(project, true);
         this.publish(project, state, result.yamlText, result);
       }
-      await this.showActiveRtl(false);
-      await this.view.open(true);
+      if (symbol) {
+        await this.view.open(false, vscode.ViewColumn.Beside);
+        this.view.post({ type: "viewSymbol", payload: symbol });
+      } else {
+        await this.showActiveRtl(false);
+        await this.view.open(true);
+      }
       this.updateCanAdd();
     });
   }
@@ -429,6 +435,33 @@ export class CanvasPanel implements vscode.Disposable {
       await this.showActiveRtl(preserveFocus && this.hierarchyPath.length > 0);
       await this.view.open(preserveFocus);
       this.updateCanAdd();
+    });
+  }
+
+  async viewSymbol(uri: vscode.Uri, target: SymbolTarget): Promise<boolean> {
+    return this.enqueue(async () => {
+      const matchesSource = (project: ActiveProject | undefined) => project && (
+        sameUri(uri, project.uri) || [project.previewUri, project.yamlPreview].some((preview) => preview && sameUri(uri, preview))
+        || uri.scheme === "file" && [project.originalRtl, project.state?.wrapperPath, ...(project.inputPaths ?? [])].includes(uri.fsPath)
+      );
+      const panels = [...this.smartViews, ...(this.primaryProject ? [[this.primaryProject, this.primaryView] as const] : [])]
+        .filter(([, view]) => view.hasPanel);
+      let owner = this.view.hasPanel && (matchesSource(this.activeProject) || uri.fsPath === this.activeRtlPath)
+        ? this.project : panels.find(([project]) => matchesSource(project))?.[0];
+      if (!owner && uri.scheme === "file" && !isProjectUri(uri)) {
+        const root = workspaceRoot(uri);
+        const candidates = root ? panels.filter(([project]) => workspaceRoot(project.uri) === root) : [];
+        if (candidates.length === 1) owner = candidates[0][0];
+      }
+      if (!owner?.state) return false;
+      if (owner !== this.project) {
+        this.activateProject(owner);
+        this.publishCanvas(owner.state);
+      }
+      await this.view.open(false);
+      this.postState();
+      this.view.post({ type: "viewSymbol", payload: target });
+      return true;
     });
   }
 

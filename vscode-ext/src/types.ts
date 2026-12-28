@@ -813,6 +813,16 @@ export type SmartConnectResult = {
   widthMismatches: SmartConnectMismatch[];
 };
 
+export type SymbolTarget = {
+  symbol: string;
+  kind?: 'port' | 'net' | 'instance' | 'topPort' | 'auto';
+  instanceName?: string;
+  portName?: string;
+  netName?: string;
+  line?: number;
+  fileKind?: FileKind;
+};
+
 export type CanvasMessage =
   | { type: 'state'; state: CanvasState; language?: Language; bundleBuses?: boolean; theme: CanvasTheme;
       ctx: SessionContext; mode: SessionMode; dirty: boolean; lossless: boolean; canUndo: boolean; canRedo: boolean;
@@ -826,6 +836,7 @@ export type CanvasMessage =
   | ({ type: 'instancePreview'; parameters: Parameter[]; affectedConnIds: string[]; issues: Issue[] } & RequestContext)
   | ({ type: 'operationResult'; ok: boolean; issues: Issue[]; applied?: number } & RequestContext)
   | { type: 'cursorChanged'; fileKind: FileKind; line: number }
+  | { type: 'viewSymbol'; payload: SymbolTarget }
   | { type: 'themeChanged'; theme: CanvasTheme }
   | { type: 'widthMismatch'; prompt: WidthMismatchPrompt }
   | { type: 'requestExportDiagram'; format: DiagramFormat }

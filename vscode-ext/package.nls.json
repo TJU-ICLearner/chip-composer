@@ -1,6 +1,7 @@
 {
   "command.setupBackend": "Setup / Repair Python Backend",
   "command.openSmart": "Open with Chip Composer",
+  "command.viewInChipComposer": "View in Chip Composer",
   "command.addTargets": "Add to Current Canvas",
   "command.saveDraft": "Save Draft as .chip.yaml",
   "command.previewWrapper": "Preview RTL Wrapper",

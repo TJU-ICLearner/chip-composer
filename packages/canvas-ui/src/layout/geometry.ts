@@ -59,8 +59,11 @@ export function pinWindow(node: CanvasNode, open: OpenGroups) {
   const pins = visibleGroups.flatMap((group) => group.pins.filter(pinMatches));
   const lastPage = Math.max(0, Math.ceil(pins.length / PIN_PAGE_SIZE) - 1);
   const page = Math.min(filter.page, lastPage);
-  return { page, lastPage, pins, visible: new Set(pins.slice(page * PIN_PAGE_SIZE, (page + 1) * PIN_PAGE_SIZE)
-    .map((pin) => pin.endpoint)) };
+  const visible = new Set(pins.slice(page * PIN_PAGE_SIZE, (page + 1) * PIN_PAGE_SIZE).map((pin) => pin.endpoint));
+  if (node.spotlightPins) {
+    for (const endpoint of node.spotlightPins) visible.add(endpoint);
+  }
+  return { page, lastPage, pins, visible };
 }
 
 export function pinSide(node: CanvasNode, group: BusGroup, pin: PinPort) {

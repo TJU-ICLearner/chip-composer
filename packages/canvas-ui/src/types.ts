@@ -166,6 +166,7 @@ export interface CanvasNode {
   hasWarning: boolean;
   busGroups: BusGroup[];
   pinFilter?: PinFilterState;
+  spotlightPins?: ReadonlySet<string>;
   concatTarget?: string;
 }
 
@@ -690,6 +691,16 @@ export interface SmokeSimResult {
 
 export type SdcUpfResult = { sdcPath?: string; upfPath?: string; summary: string; issueCount: number };
 
+export type SymbolTarget = {
+  symbol: string;
+  kind?: 'port' | 'net' | 'instance' | 'topPort' | 'auto';
+  instanceName?: string;
+  portName?: string;
+  netName?: string;
+  line?: number;
+  fileKind?: FileKind;
+};
+
 export type CanvasMessage =
   | { type: 'state'; state: HostCanvasState; language?: Language; bundleBuses?: boolean; theme?: Theme;
     ctx?: CanvasContext; mode?: SessionMode; dirty?: boolean; lossless?: boolean; canUndo?: boolean; canRedo?: boolean;
@@ -703,6 +714,7 @@ export type CanvasMessage =
   | ({ type: 'bubbleUpResult'; payload: BubbleUpResult } & Partial<RequestContext>)
   | ({ type: 'archDiffResult'; payload: { diff: ArchitectureDiffReport; gitRefs?: GitRefOption[] } } & Partial<RequestContext>)
   | { type: 'cursorChanged'; fileKind: FileKind; line: number }
+  | { type: 'viewSymbol'; payload: SymbolTarget }
   | { type: 'widthMismatch'; prompt: WidthMismatchPrompt }
   | { type: 'smartConnectResult'; applied: number; skipped: number; widthMismatches: SmartConnectMismatch[] }
   | VerilatorResult

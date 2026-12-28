@@ -2,7 +2,7 @@
   "name": "chip-composer",
   "displayName": "Chip Composer",
   "description": "Digital IC and ASIC RTL integration workbench for VS Code",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "publisher": "tju-iclearner",
   "license": "MIT",
   "engines": {
@@ -52,6 +52,7 @@
       { "command": "socComposer.openCanvas", "title": "Preview Canvas", "category": "Chip Composer", "icon": "$(zap)" },
       { "command": "socComposer.importIpFilelist", "title": "Import IP Filelists & RTL Files (Multi-Select)", "category": "Chip Composer", "icon": "$(file-add)" },
       { "command": "socComposer.openSmart", "title": "%command.openSmart%", "category": "Chip Composer" },
+      { "command": "socComposer.viewInChipComposer", "title": "%command.viewInChipComposer%", "category": "Chip Composer" },
       { "command": "socComposer.addTargets", "title": "%command.addTargets%", "category": "Chip Composer" },
       { "command": "socComposer.saveDraft", "title": "%command.saveDraft%", "category": "Chip Composer" },
       { "command": "socComposer.previewWrapper", "title": "%command.previewWrapper%", "category": "Chip Composer" },
@@ -93,6 +94,9 @@
       { "command": "socComposer.redoCanvas", "key": "ctrl+shift+z", "mac": "cmd+shift+z", "when": "activeWebviewPanelId == socComposer.canvas && !inputFocus && !inQuickOpen" }
     ],
     "menus": {
+      "editor/context": [
+        { "command": "socComposer.viewInChipComposer", "when": "resourceExtname =~ /\\.(?:v|sv|vh|svh)$/i || editorLangId =~ /^(?:verilog|systemverilog)$/ || resourceFilename =~ /(?:\\.(?:chip|soc|composer|stitch)\\.yaml|^soc_top\\.yaml)$/i", "group": "navigation@1" }
+      ],
       "editor/title": [
         { "command": "socComposer.openSmart", "when": "resourceScheme == file && resourceFilename =~ /(?:\\.(?:v|sv|vh|svh|f|rtlis|ldrit)|\\.(?:chip|soc|composer|stitch)\\.yaml|^soc_top\\.yaml)$/i", "group": "navigation" }
       ],

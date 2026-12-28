@@ -207,6 +207,17 @@ export const structuredMembers = (edge: CanvasEdge) => edge.members?.filter(
   (member): member is CanvasEdgeMember => 'connId' in member,
 ) ?? [];
 
+export function bundleMembers(edge: CanvasEdge):
+  (Partial<CanvasEdgeMember> & Pick<CanvasEdgeMember, 'sourceEndpoint' | 'targetEndpoint' | 'connId'>)[] {
+  const structured = structuredMembers(edge);
+  if (structured.length) return structured;
+  if (edge.signals.length !== edge.connIds.length) return [];
+  return edge.signals.map((signal, index) => {
+    const [sourceEndpoint, targetEndpoint] = signal.split(' -> ');
+    return { ...edge.members?.[index], sourceEndpoint, targetEndpoint, connId: edge.connIds[index], signalKind: undefined };
+  });
+}
+
 export function expandBundles(state: CanvasState, edges: CanvasEdge[], open: OpenGroups,
   forcedMembers: ReadonlySet<string> = new Set()): DisplayEdge[] {
   const assignments = new Map<string, number>();
@@ -220,12 +231,7 @@ export function expandBundles(state: CanvasState, edges: CanvasEdge[], open: Ope
   return edges.flatMap((edge) => {
     if (!edge.isBus || edge.signalKind === 'sv_interface' || edge.interfaceType) return [edge];
     const structured = structuredMembers(edge);
-    const details: (Partial<CanvasEdgeMember> & Pick<CanvasEdgeMember, 'sourceEndpoint' | 'targetEndpoint' | 'connId'>)[] =
-      structured.length ? structured : edge.signals.length === edge.connIds.length
-      ? edge.signals.map((signal, index) => {
-        const [sourceEndpoint, targetEndpoint] = signal.split(' -> ');
-        return { ...edge.members?.[index], sourceEndpoint, targetEndpoint, connId: edge.connIds[index], signalKind: undefined };
-      }) : [];
+    const details = bundleMembers(edge);
     const members = details.flatMap((member) => {
       const { sourceEndpoint: from, targetEndpoint: to } = member;
       const source = pins.get(from);

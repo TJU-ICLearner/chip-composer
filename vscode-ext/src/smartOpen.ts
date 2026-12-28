@@ -3,7 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, relative, isAbsolute, sep } from "node:path";
 import * as vscode from "vscode";
 import { logicalDraftPath } from "./sessionStore";
-import type { Candidate, Doc, Intent, ScanProgress, ScanResult, SessionContext, SmartSession, Target } from "./types";
+import type { Candidate, Doc, Intent, ScanProgress, ScanResult, SessionContext, SmartSession, SymbolTarget, Target } from "./types";
 import type { RpcClient } from "./rpcClient";
 import type { LaunchCommand } from "./backendResolver";
 
@@ -68,6 +68,7 @@ interface SmartOpenHost {
   getAddTarget(): AddTarget | undefined;
   acceptSmart(
     result: SmartSession, draftPath: string, add?: AddTarget, token?: vscode.CancellationToken, launch?: LaunchCommand,
+    symbol?: SymbolTarget,
   ): Promise<void>;
 }
 
@@ -84,9 +85,9 @@ export class SmartOpen implements vscode.Disposable {
     this.scan?.cancel();
   }
 
-  async open(clicked?: vscode.Uri, selected?: vscode.Uri[], adding = false): Promise<void> {
+  async open(clicked?: vscode.Uri, selected?: vscode.Uri[], adding = false, symbol?: SymbolTarget): Promise<void> {
     if (vscode.workspace.isTrusted === false) throw new Error("Trust the workspace to scan RTL with Chip Composer.");
-    let add = this.host.getAddTarget();
+    let add = symbol ? undefined : this.host.getAddTarget();
     if (adding && !add) throw new Error("Open an editable Chip Composer canvas to add targets.");
     if (!clicked && !selected?.length) {
       const uri = vscode.window.activeTextEditor?.document.uri;
@@ -170,7 +171,11 @@ export class SmartOpen implements vscode.Disposable {
             }, cancel.token);
             if (!choice || !current()) return;
           }
-          await this.host.acceptSmart(result, draftPath, add, cancel.token, client.verifiedLaunch);
+          if (symbol) {
+            await this.host.acceptSmart(result, draftPath, add, cancel.token, client.verifiedLaunch, symbol);
+          } else {
+            await this.host.acceptSmart(result, draftPath, add, cancel.token, client.verifiedLaunch);
+          }
         } catch (error) {
           if (current()) throw error;
         } finally {
@@ -190,7 +195,7 @@ export class SmartOpen implements vscode.Disposable {
       const extra = await this.pickTargets(retry === "Add Search Path", baseUri, retry === "Select .f");
       if (extra?.length) {
         const original = selected?.length ? selected : clicked ? [clicked] : [];
-        await this.open(clicked, retry === "Add Search Path" ? [...original, ...extra] : extra, adding);
+        await this.open(clicked, retry === "Add Search Path" ? [...original, ...extra] : extra, adding, symbol);
       }
     }
   }

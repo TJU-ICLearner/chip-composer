@@ -4,13 +4,12 @@ import type { CanvasMessage, HostMessage } from "./types";
 
 export const CANVAS_VIEW_TYPE = "socComposer.canvas";
 
-type PendingMessage = Extract<CanvasMessage, { type: "smartConnectResult" | "requestExportDiagram" | "openSearch" }>;
+type PendingMessage = Extract<CanvasMessage, { type: "smartConnectResult" | "requestExportDiagram" | "openSearch" | "viewSymbol" }>;
 
 export class CanvasView implements vscode.Disposable {
   private panel?: vscode.WebviewPanel;
   private ready = false;
-  private yamlPath?: string;
-  private sessionId?: string;
+  private scope?: string;
   private progress?: Extract<CanvasMessage, { type: "openProgress" }>;
   private readonly pendingMessages: PendingMessage[] = [];
   private title = "Chip Composer";
@@ -32,9 +31,13 @@ export class CanvasView implements vscode.Disposable {
     return this.panel?.active ?? false;
   }
 
-  async open(preserveFocus = true): Promise<void> {
+  get hasPanel(): boolean {
+    return Boolean(this.panel);
+  }
+
+  async open(preserveFocus = true, column = vscode.ViewColumn.Two): Promise<void> {
     if (this.panel) {
-      this.panel.reveal(vscode.ViewColumn.Two, preserveFocus);
+      this.panel.reveal(this.panel.viewColumn ?? column, preserveFocus);
       return;
     }
 
@@ -42,7 +45,7 @@ export class CanvasView implements vscode.Disposable {
     const panel = vscode.window.createWebviewPanel(
       CANVAS_VIEW_TYPE,
       this.title,
-      { viewColumn: vscode.ViewColumn.Two, preserveFocus },
+      { viewColumn: column, preserveFocus },
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [assets] },
     );
     this.panel = panel;
@@ -85,15 +88,19 @@ export class CanvasView implements vscode.Disposable {
   }
 
   post(message: CanvasMessage): void {
-    if (message.type === "state" && (message.state.yamlPath !== this.yamlPath || message.ctx.sessionId !== this.sessionId)) {
-      this.yamlPath = message.state.yamlPath;
-      this.sessionId = message.ctx.sessionId;
-      this.pendingMessages.length = 0;
+    if (message.type === "state") {
+      const scope = JSON.stringify([message.state.yamlPath, message.ctx.sessionId, message.ctx.instancePath]);
+      if (scope !== this.scope) this.pendingMessages.length = 0;
+      this.scope = scope;
     }
     if (message.type === "openProgress") this.progress = message;
     if (!this.panel) return;
     if (this.ready) {
       void this.panel.webview.postMessage(message);
+    } else if (message.type === "viewSymbol") {
+      const previous = this.pendingMessages.findIndex((pending) => pending.type === "viewSymbol");
+      if (previous !== -1) this.pendingMessages.splice(previous, 1);
+      this.pendingMessages.push(message);
     } else if (message.type === "smartConnectResult" || message.type === "requestExportDiagram" || message.type === "openSearch") {
       this.pendingMessages.push(message);
     }

@@ -8,6 +8,7 @@ import { IpTreeProvider, OPEN_TREE_FILE, REVEAL_RTL_SOURCE, type IpTreeItem } fr
 import { FILELIST_GLOB, isProjectUri, PROJECT_GLOB, workspaceRoot } from "./projectPaths";
 import { BackendSetupRequiredError, registerBackendRuntime } from "./rpcClient";
 import { SmartOpen } from "./smartOpen";
+import { resolveSymbolContext } from "./symbolContext";
 import type { WorkspaceScanResult } from "./types";
 
 const EXCLUDE = "**/{.git,.venv,node_modules,out,build,sim,__pycache__}/**";
@@ -195,6 +196,24 @@ export function activate(context: vscode.ExtensionContext): void {
 
   register("socComposer.openCanvas", openCanvas);
   register("socComposer.openSmart", (clicked?: unknown, selected?: unknown) => smartOpen(clicked, selected));
+  register("socComposer.viewInChipComposer", async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) return;
+    const { document, selection } = editor;
+    const yaml = isProjectUri(document.uri) || document.languageId === "yaml";
+    const target = resolveSymbolContext(document.getText(), document.offsetAt(selection.start), document.offsetAt(selection.end),
+      selection.active.line, selection.active.character, yaml ? "yaml" : "verilog");
+    if (!target) {
+      const zh = vscode.workspace.getConfiguration("socComposer", document.uri).get<string>("language") === "zh"
+        || vscode.env?.language?.startsWith("zh");
+      void vscode.window.showInformationMessage(zh ? "请选择信号、端口或实例名称，或将光标置于其上。"
+        : "Select or place cursor on a signal, port, or instance name.");
+      return;
+    }
+    if (!await canvas.viewSymbol(document.uri, target) && document.uri.scheme === "file") {
+      await smart.open(document.uri, undefined, false, target);
+    }
+  });
   register("socComposer.addTargets", (clicked?: unknown, selected?: unknown) => smartOpen(clicked, selected, true));
   register("socComposer.saveDraft", () => canvas.saveDraft());
   register("socComposer.previewWrapper", () => canvas.showWrapperPreview());

@@ -225,7 +225,7 @@ const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps
 });
 
 export function IpNode(props: NodeProps<IpFlowNode>) {
-  const summary = useStore((store) => store.transform[2] < LOD_ZOOM);
+  const summary = useStore((store) => store.transform[2] < LOD_ZOOM) && !props.data.card.spotlightPins?.size;
   const updateNodeInternals = useUpdateNodeInternals();
   const { id, data } = props;
   useLayoutEffect(() => {

@@ -39,7 +39,8 @@ function append<K, V>(map: Map<K, V[]>, key: K, value: V) {
   else map.set(key, [value]);
 }
 
-function trace(nodes: CanvasNode[], edges: CanvasEdge[], start: { endpoint: string } | { edgeId: string }): TraceResult {
+function trace(nodes: CanvasNode[], edges: CanvasEdge[],
+  start: { endpoint: string } | { edgeId: string } | { nodeId: string }): TraceResult {
   const result: TraceResult = { nodeIds: new Set(), edgeIds: new Set(), endpoints: new Set() };
   const owners = new Map<string, string>();
   for (const node of nodes) {
@@ -65,6 +66,7 @@ function trace(nodes: CanvasNode[], edges: CanvasEdge[], start: { endpoint: stri
         if (edge.targetHandle && edge.targetHandle !== edge.targetEndpoint) append(byHandle, edge.targetHandle, connection);
       }
       if ('edgeId' in start && edge.id === start.edgeId) pending.push(connection);
+      if ('nodeId' in start && (edge.sourceNode === start.nodeId || edge.targetNode === start.nodeId)) pending.push(connection);
     }
   }
 
@@ -107,4 +109,8 @@ export function traceFromEndpoint(nodes: CanvasNode[], edges: CanvasEdge[], endp
 
 export function traceFromEdge(nodes: CanvasNode[], edges: CanvasEdge[], edgeId: string): TraceResult {
   return trace(nodes, edges, { edgeId });
+}
+
+export function traceFromNode(nodes: CanvasNode[], edges: CanvasEdge[], nodeId: string): TraceResult {
+  return trace(nodes, edges, { nodeId });
 }

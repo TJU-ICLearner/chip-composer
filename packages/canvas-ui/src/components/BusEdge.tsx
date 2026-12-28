@@ -1,4 +1,4 @@
-import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Position, type Edge, type EdgeProps } from '@xyflow/react';
+import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Position, useStore, type Edge, type EdgeProps } from '@xyflow/react';
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { cdcStatus, crossingColors, type DomainMode } from '../domains';
 import { inferSignalKind, structuredMembers } from '../graph';
@@ -24,6 +24,8 @@ export type BusFlowEdge = Edge<{
   protocol: string;
   active: boolean;
   focused?: boolean;
+  spotlight?: boolean;
+  spotlightLabel?: string;
   route?: Point[];
   waypoints?: Point[];
   diffStatus?: DiffStatus;
@@ -58,7 +60,7 @@ export function signalMarkerProps(kind: SignalKind, prefix: string, color?: stri
 export function SignalMarkers({ prefix, theme = 'dark', domainColors = [] }: { prefix: string; theme?: Theme; domainColors?: string[] }) {
   const colors = [undefined, ...new Set([
     ...domainColors, crossingColors.planned[theme], crossingColors.unplanned[theme], crossingColors.rdc[theme],
-    diffColors.added[theme], diffColors.removed[theme], diffColors.modified[theme],
+    diffColors.added[theme], diffColors.removed[theme], diffColors.modified[theme], 'var(--cyan)',
   ])];
   return (
     <svg className="signal-markers" width="0" height="0" aria-hidden="true">
@@ -171,6 +173,14 @@ export function buildOrthogonalWaypointRoute(
   return deduped;
 }
 
+function SpotlightWireLabel({ x, y, name }: Point & { name: string }) {
+  const scale = useStore(({ transform }) => Math.max(1, 1 / transform[2]));
+  return <EdgeLabelRenderer>
+    <span className="spotlight-wire-label" aria-hidden="true"
+      style={{ transform: `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${scale})` }}>{name}</span>
+  </EdgeLabelRenderer>;
+}
+
 export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const { data, selected } = props;
   const [dragWaypoints, setDragWaypoints] = useState<Point[] | undefined>();
@@ -207,11 +217,13 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const powerBadges = powerMode ? powerCrossingBadges(wire) : [];
   const diffKind = data.diffStatus === 'added' || data.diffStatus === 'removed' || data.diffStatus === 'modified'
     ? data.diffStatus : undefined;
-  const stroke = diffKind ? diffColors[diffKind][theme] : crossing && !powerMode ? crossingColors[crossing][theme] : domain?.color;
+  const stroke = data.spotlight ? 'var(--cyan)'
+    : diffKind ? diffColors[diffKind][theme] : crossing && !powerMode ? crossingColors[crossing][theme] : domain?.color;
   const health = wire.hasError ? 'error' : wire.hasWarning || wire.isStale ? 'warning' : '';
   const matches = domain?.matches ?? (activeSignalFilter ? activeSignalFilter === kind : undefined);
   const visible = traced ?? matches ?? (data.diffActive ? Boolean(diffKind || selected) : undefined);
-  const filterClass = visible === undefined ? '' : visible ? 'filtered-match' : 'dimmed';
+  const filterClass = data.spotlight === false ? 'spotlight-dimmed' : data.spotlight ? 'spotlight-match'
+    : visible === undefined ? '' : visible ? 'filtered-match' : 'dimmed';
   const mappingLabel = wire.invert ? wire.mappingLabel.replace(/^~\s*/, '') : wire.mappingLabel;
   const label = mappingLabel || (!isInterface && wire.isBus ? wire.label : '');
   const editable = mappingLabel && !wire.isBus && !data.readOnly && onEditMapping && wire.allowedMappings?.length &&
@@ -309,13 +321,13 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   return (
     <>
       {data.focused && <path d={path} className="canvas-wire-focus" fill="none" strokeDasharray="none" aria-hidden="true" />}
-      {!powerMode && !diffKind && status === 'unplanned' && <>
+      {!data.spotlight && !powerMode && !diffKind && status === 'unplanned' && <>
         <path d={path} className={`cdc-halo cdc-outer-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
           stroke={crossingColors.cdcHalo[theme]} />
         <path d={path} className={`cdc-halo cdc-inner-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
           stroke={crossingColors.unplanned[theme]} />
       </>}
-      {!powerMode && !diffKind && rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+      {!data.spotlight && !powerMode && !diffKind && rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
         stroke={crossingColors.rdc[theme]} />}
       <BaseEdge id={props.id} path={path} interactionWidth={18}
         style={{ strokeDasharray: 'none', stroke, '--signal-color': stroke } as CSSProperties}
@@ -323,8 +335,10 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
         className={['bus-edge', `signal-${kind}`, wire.concatTarget && 'concat-wire', health, filterClass,
           domain && 'domain-wire', diffKind && `diff-wire diff-${diffKind}`, !powerMode && status && `cdc-crossing cdc-${status}`,
           !powerMode && rdc && 'rdc-crossing', (active || selected) && 'active'].filter(Boolean).join(' ')} />
+      {data.spotlightLabel && <SpotlightWireLabel x={centerX} y={centerY} name={data.spotlightLabel} />}
       {(hasBadges || showWaypointHandles) && <EdgeLabelRenderer>
-        {hasBadges && <div className="edge-label-stack" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+        {hasBadges && <div className={`edge-label-stack ${data.spotlight === false ? 'spotlight-dimmed' : ''}`}
+          style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
           onContextMenu={(event) => {
             if (!data.onWireContext) return;
             event.preventDefault();

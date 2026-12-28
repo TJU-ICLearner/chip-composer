@@ -170,6 +170,17 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outl
   color: var(--cyan); background: var(--surface); border: 1px solid var(--cyan);
 }
 .trace-chip:hover { background: var(--surface-raised); }
+.symbol-focus, .symbol-missing {
+  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  margin: 0; padding: 3px 5px 3px 12px; border: 1px solid var(--border); border-radius: 20px;
+  color: var(--text); background: var(--surface); box-shadow: var(--toolbar-shadow);
+  font-size: 12px; line-height: 20px;
+}
+.symbol-focus { border-color: color-mix(in srgb, var(--cyan) 60%, var(--border)); pointer-events: auto; }
+.symbol-focus > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.symbol-focus button { flex-shrink: 0; padding: 0 7px; border: 0; border-radius: 12px; color: var(--cyan); background: transparent; }
+.symbol-focus button:hover { background: var(--surface-raised); }
+.symbol-missing { padding-inline: 12px; overflow-wrap: anywhere; }
 
 .signal-legend { grid-column: -2; grid-row: 1; position: relative; z-index: 20; min-width: 0; pointer-events: auto; padding: 6px; }
 .signal-legend-header { display: flex; align-items: center; gap: 5px; padding: 0 2px 0 6px; }
@@ -583,6 +594,17 @@ button.port-stub:hover { border-color: currentColor; }
 .rdc-halo { stroke-width: calc(var(--signal-weight) + 5px); opacity: 0.48; }
 .bus-edge.dimmed, .edge-badge.dimmed, .cdc-halo.dimmed, .rdc-halo.dimmed { opacity: 0.14; }
 .bus-edge.filtered-match, .edge-badge.filtered-match { opacity: 1; }
+.bus-edge.spotlight-dimmed, .edge-label-stack.spotlight-dimmed { opacity: 0.25; }
+.cdc-halo.spotlight-dimmed, .rdc-halo.spotlight-dimmed { opacity: 0.08; }
+.canvas-area .react-flow .bus-edge.spotlight-match {
+  stroke-width: 3px; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--cyan) 55%, transparent));
+}
+.spotlight-wire-label {
+  position: absolute; z-index: 2; pointer-events: none; white-space: nowrap;
+  padding: 2px 6px; border: 1px solid var(--cyan); border-radius: 6px;
+  color: var(--cyan); background: var(--surface); font: 600 11px/16px var(--mono);
+}
 .edge-label-stack { position: absolute; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .edge-badge {
   padding: 3px 6px; border: 1px solid color-mix(in srgb, currentColor 50%, var(--surface));

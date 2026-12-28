@@ -60,7 +60,7 @@ function mockWorkbench() {
     ColorThemeKind: { Light: 1, Dark: 2, HighContrast: 3, HighContrastLight: 4 },
     ConfigurationTarget: { Global: 1 },
     EndOfLine: { LF: 1, CRLF: 2 },
-    ViewColumn: { One: 1, Two: 2 },
+    ViewColumn: { One: 1, Two: 2, Beside: -2 },
     Selection: class {
       constructor(anchor, active) { Object.assign(this, { anchor, active }); }
     },
@@ -216,7 +216,7 @@ test("syncs the RTL-first workbench through canvas edits, history, and manual sa
 
 });
 
-async function mutationWorkbench(t, suffix, original, respond, { output = true } = {}) {
+async function mutationWorkbench(t, suffix, original, respond, { output = true, openCanvas = true } = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-mutation-")));
   const yamlPath = join(directory, `top.${suffix}.yaml`);
   const wrapperPath = join(directory, "top.sv");
@@ -233,6 +233,8 @@ async function mutationWorkbench(t, suffix, original, respond, { output = true }
 
   const posts = [];
   const calls = [];
+  const columns = [];
+  const reveals = [];
   let receive;
   let dispose;
   const disposable = () => ({ dispose() {} });
@@ -242,17 +244,20 @@ async function mutationWorkbench(t, suffix, original, respond, { output = true }
     stat: async () => ({ type: vscode.FileType.File }),
     writeFile: (uri, contents) => writeFile(uri.fsPath, contents),
   };
-  vscode.window.createWebviewPanel = () => ({
-    dispose: () => dispose(),
-    reveal() {},
-    onDidDispose(listener) { dispose = listener; return disposable(); },
-    onDidChangeViewState: disposable,
-    webview: {
-      asWebviewUri: (uri) => uri,
-      onDidReceiveMessage(listener) { receive = listener; return disposable(); },
-      postMessage: (message) => posts.push(message),
-    },
-  });
+  vscode.window.createWebviewPanel = (_type, _title, column) => {
+    columns.push(column);
+    return {
+      dispose: () => dispose(),
+      reveal(...args) { reveals.push(args); },
+      onDidDispose(listener) { dispose = listener; return disposable(); },
+      onDidChangeViewState: disposable,
+      webview: {
+        asWebviewUri: (uri) => uri,
+        onDidReceiveMessage(listener) { receive = listener; return disposable(); },
+        postMessage: (message) => posts.push(message),
+      },
+    };
+  };
 
   const result = (yamlText, wrapperCode, drcFindings = []) => ({
     yamlText, inputPaths: [],
@@ -274,10 +279,49 @@ async function mutationWorkbench(t, suffix, original, respond, { output = true }
       return respond(method, params, snap);
     },
   });
-  await panel.open(vscode.Uri.file(yamlPath));
-  return { ...workbench, panel, posts, calls, yamlPath, wrapperPath,
+  if (openCanvas) await panel.open(vscode.Uri.file(yamlPath));
+  return { ...workbench, panel, posts, calls, columns, reveals, yamlPath, wrapperPath,
     ready: (api) => receive({ type: "ready", api }), send: (message) => receive(message) };
 }
+
+test("reveals the existing canvas beside the source and delivers viewSymbol after the snapshot", async (t) => {
+  const { panel, posts, ready, reveals, wrapperPath } = await mutationWorkbench(
+    t, "chip", "top: top\n", (_method, params, result) => result(params.text, "module top; endmodule\n"),
+  );
+  const target = { symbol: "u_core", kind: "instance", instanceName: "u_core", line: 2 };
+  assert.equal(await panel.viewSymbol(vscode.Uri.file(wrapperPath), target), true);
+  assert.deepEqual(reveals, [[vscode.ViewColumn.Two, false]]);
+  assert.deepEqual(posts, []);
+  ready(1);
+  assert.equal(posts[0].type, "state");
+  assert.equal(posts.filter(({ type }) => type === "viewSymbol").length, 1);
+  assert.deepEqual(posts.at(-1), { type: "viewSymbol", payload: target });
+  assert.equal(await panel.viewSymbol(vscode.Uri.file(wrapperPath), { symbol: "pclk" }), true);
+  assert.deepEqual(posts.slice(-2).map(({ type }) => type), ["state", "viewSymbol"]);
+});
+
+test("Smart Open creates a new beside panel, keeps the editor in place, and sends the queued symbol on ready", async (t) => {
+  const content = "module top; endmodule\n";
+  const yamlText = "top: top\n";
+  const { panel, posts, ready, columns, opened, yamlPath, wrapperPath } = await mutationWorkbench(
+    t, "chip", yamlText, (_method, params, result) => result(params.text, content), { openCanvas: false },
+  );
+  assert.equal(await panel.viewSymbol(vscode.Uri.file(wrapperPath), { symbol: "foo" }), false);
+  const target = { symbol: "win_viol_pulse_o", kind: "port", instanceName: "u_core", portName: "win_viol_pulse_o" };
+  const draft = logicalDraftPath(dirname(wrapperPath));
+  await panel.acceptSmart({
+    mode: "inspect", originalRtl: wrapperPath, lossless: true, fingerprint: "rtl", inputPaths: [wrapperPath],
+    issues: [], yamlText, state: { protocolVersion: 2, topModule: "top", yamlPath: draft, wrapperPath, wrapperCode: content,
+      ipTree: [], nodes: [], edges: [], drcFindings: [], lineIndex: { yaml: {}, verilog: {} } },
+  }, draft, undefined, undefined, undefined, target);
+  assert.deepEqual(opened, []);
+  assert.deepEqual(columns, [{ viewColumn: vscode.ViewColumn.Beside, preserveFocus: false }]);
+  assert.deepEqual(posts, []);
+  ready(1);
+  assert.notEqual(posts[0].state.yamlPath, yamlPath);
+  assert.deepEqual(posts.map(({ type }) => type), ["state", "viewSymbol"]);
+  assert.deepEqual(posts[1].payload, target);
+});
 
 for (const { type, suffix, payload, revisedYaml, originalPort, revisedPort, ruleId, severity } of [
   { type: "setTieOff", suffix: "stitch", payload: { endpoint: "u_ip.en", value: "1'b1" },

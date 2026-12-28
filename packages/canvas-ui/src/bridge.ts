@@ -7,7 +7,7 @@ type Receiver = (message: CanvasMessage) => void;
 type VSCodeApi = { postMessage(message: HostMessage): void };
 type HostWindow = Window & { acquireVsCodeApi?: () => VSCodeApi };
 
-const inboundTypes = new Set<CanvasMessage['type']>(['state', 'cursorChanged', 'widthMismatch', 'smartConnectResult',
+const inboundTypes = new Set<CanvasMessage['type']>(['state', 'cursorChanged', 'viewSymbol', 'widthMismatch', 'smartConnectResult',
   'verilatorResult', 'languageChanged', 'themeChanged', 'requestExportDiagram', 'requestExportReviewPack', 'openSearch',
   'openProgress', 'stitchPlan', 'instancePreview', 'operationResult', 'syncDiffResult', 'crossHierarchyTraceResult',
   'bubbleUpResult', 'archDiffResult', 'smokeSimResult', 'sdcUpfResult']);

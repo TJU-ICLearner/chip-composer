@@ -17,7 +17,8 @@ const acceptance = file("examples", "acceptance_example", "soc_top.stitch.yaml")
 const subsystem = file("examples", "subsys_demo", "peri_subsys_top.stitch.yaml");
 
 function activateCommands(t, { projects = [acceptance], loaded, addTarget, drafts = [], showOpenDialog, showQuickPick,
-  showInputBox, showWarningMessage, showErrorMessage, withProgress, getConfiguration, extensionUri = file("vscode-ext") } = {}) {
+  showInputBox, showWarningMessage, showErrorMessage, withProgress, getConfiguration, activeTextEditor, symbolCanvas,
+  extensionUri = file("vscode-ext") } = {}) {
   const handlers = new Map();
   const opened = [];
   const mutations = [];
@@ -26,6 +27,8 @@ function activateCommands(t, { projects = [acceptance], loaded, addTarget, draft
   const searches = [];
   const contexts = [];
   const outputShows = [];
+  const info = [];
+  const symbols = [];
   const disposable = () => ({ dispose() {} });
   const context = { extensionUri, subscriptions: [], globalStorageUri: file("vscode-ext", "out", "global-storage"),
     extension: { packageJSON: require("../package.json") } };
@@ -46,9 +49,10 @@ function activateCommands(t, { projects = [acceptance], loaded, addTarget, draft
       }
     },
     window: {
+      activeTextEditor,
       createOutputChannel: () => ({ ...disposable(), appendLine() {}, append() {}, show: (preserveFocus) => outputShows.push(preserveFocus) }),
       showErrorMessage: showErrorMessage ?? ((message) => errors.push(message)),
-      showInformationMessage: () => undefined,
+      showInformationMessage: (message) => info.push(message),
       createTreeView: () => ({ ...disposable(), title: "" }),
       createTextEditorDecorationType: disposable,
       onDidChangeActiveTextEditor: disposable,
@@ -86,16 +90,39 @@ function activateCommands(t, { projects = [acceptance], loaded, addTarget, draft
   t.mock.method(CanvasPanel.prototype, "mutate", async (method, params, _path, ctx) => { mutations.push([method, params, ctx]); });
   t.mock.method(CanvasPanel.prototype, "getAddTarget", () => addTarget);
   t.mock.method(CanvasPanel.prototype, "storedDrafts", () => drafts);
-  t.mock.method(SmartOpen.prototype, "open", async (clicked, selected, adding = false) => {
-    smartCalls.push({ clicked: clicked?.fsPath, selected: selected?.map((uri) => uri.fsPath), adding });
+  t.mock.method(CanvasPanel.prototype, "viewSymbol", async (...args) => { symbols.push(args); return symbolCanvas; });
+  t.mock.method(SmartOpen.prototype, "open", async (clicked, selected, adding = false, symbol) => {
+    smartCalls.push({ clicked: clicked?.fsPath, selected: selected?.map((uri) => uri.fsPath), adding, ...(symbol && { symbol }) });
   });
   activate(context);
   t.after(() => {
     for (const subscription of context.subscriptions) subscription.dispose();
     assert.deepEqual(errors, []);
   });
-  return { handlers, opened, mutations, smartCalls, searches, contexts, context, outputShows };
+  return { handlers, opened, mutations, smartCalls, searches, contexts, context, outputShows, info, symbols };
 }
+
+test("View in Chip Composer uses the editor selection, falls back to Smart Open, and recognizes whitespace", async (t) => {
+  const uri = file("top.sv");
+  const rtl = "dut u_core (\n  .win_viol_pulse_o (win_viol_wdt)\n);\n";
+  const position = (line, character) => ({ line, character });
+  const selection = { start: position(1, 2), end: position(1, 19), active: position(1, 19) };
+  const activeTextEditor = {
+    selection,
+    document: { uri, getText: () => rtl, offsetAt: ({ line, character }) => line ? rtl.indexOf("\n") + 1 + character : character },
+  };
+  const { handlers, smartCalls, symbols, info } = activateCommands(t, { activeTextEditor, symbolCanvas: false });
+  await handlers.get("socComposer.viewInChipComposer")();
+  const resolved = { symbol: "win_viol_pulse_o", kind: "port", instanceName: "u_core", portName: "win_viol_pulse_o",
+    netName: "win_viol_wdt", line: 2 };
+  assert.deepEqual(symbols, [[uri, resolved]]);
+  assert.deepEqual(smartCalls, [{ clicked: uri.fsPath, selected: undefined, adding: false, symbol: resolved }]);
+
+  selection.start = selection.end = selection.active = position(1, 0);
+  await handlers.get("socComposer.viewInChipComposer")();
+  assert.equal(smartCalls.length, 1);
+  assert.deepEqual(info, ["Select or place cursor on a signal, port, or instance name."]);
+});
 
 test("Smart Open and Add Targets commands route Explorer selections and multi-selections to SmartOpen", async (t) => {
   const folder = file("examples", "multi_ip_import_demo");
@@ -138,7 +165,7 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   const nlsEn = require("../package.nls.json");
   const nlsZh = require("../package.nls.zh-cn.json");
   const lock = require("../package-lock.json");
-  assert.equal(pkg.version, "3.4.1");
+  assert.equal(pkg.version, "3.4.2");
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[""].version, pkg.version);
   assert.equal(pkg.name, "chip-composer");
@@ -185,6 +212,19 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   assert.match(explorerMenu[1].when, /socComposer\.canAdd/);
   assert.match(explorerMenu[2].when, /resourceExtname == \.xml/);
   assert.ok(pkg.contributes.menus.commandPalette.some((entry) => entry.command === "socComposer.importSelectedFiles" && entry.when === "false"));
+});
+
+test("contributes the localized View in Chip Composer editor context menu for RTL and specs", () => {
+  const pkg = require("../package.json");
+  const command = "socComposer.viewInChipComposer";
+  assert.equal(pkg.contributes.commands.find((item) => item.command === command).title, "%command.viewInChipComposer%");
+  const menu = pkg.contributes.menus["editor/context"].find((item) => item.command === command);
+  assert.equal(menu.group, "navigation@1");
+  for (const part of ["resourceExtname", "verilog", "systemverilog", "v|sv|vh|svh", "chip|soc|composer|stitch"]) {
+    assert.ok(menu.when.includes(part), part);
+  }
+  assert.equal(require("../package.nls.json")["command.viewInChipComposer"], "View in Chip Composer");
+  assert.equal(require("../package.nls.zh-cn.json")["command.viewInChipComposer"], "在 Chip Composer 中查看");
 });
 
 test("automatic recovery invokes the setup command with cancellable progress and the extension's runtime paths", async (t) => {
