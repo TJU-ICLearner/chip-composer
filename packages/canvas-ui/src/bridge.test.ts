@@ -3,6 +3,37 @@ import { HostBridge } from './bridge';
 import type { CanvasMessage, HostMessage } from './types';
 
 describe('host bridge', () => {
+  it('accepts the backend smoke payload and simulates a complete standalone run', () => {
+    const host = new EventTarget();
+    const bridge = new HostBridge(Object.assign(host, { acquireVsCodeApi: () => ({ postMessage: vi.fn() }) }) as unknown as Window);
+    const receive = vi.fn();
+    bridge.subscribe(receive);
+    host.dispatchEvent(new MessageEvent('message', { data: { type: 'smokeSimResult', payload: {
+      passed: true, exit_code: 0, top_module: 'soc_top', cycles_run: 12, clocks_driven: ['clk'], resets_driven: ['rst_n'],
+      outputs_checked: 3, summary: 'Passed', stdout: 'SMOKE_PASS', stderr: '', duration_ms: 142,
+    } } }));
+    expect(receive).toHaveBeenLastCalledWith({ type: 'smokeSimResult', payload: {
+      passed: true, exitCode: 0, topModule: 'soc_top', cyclesRun: 12, clocksDriven: ['clk'], resetsDriven: ['rst_n'],
+      outputsChecked: 3, summary: 'Passed', stdout: 'SMOKE_PASS', stderr: '', durationMs: 142,
+    } });
+
+    vi.useFakeTimers();
+    try {
+      const preview = new HostBridge(new EventTarget() as unknown as Window);
+      preview.subscribe(receive);
+      preview.post({ type: 'ready' });
+      expect(receive).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'state',
+        state: expect.objectContaining({ ioPadRing: expect.objectContaining({ packageName: 'QFN48' }) }) }));
+      preview.post({ type: 'runSmokeSim' });
+      vi.runAllTimers();
+      expect(receive).toHaveBeenLastCalledWith({ type: 'smokeSimResult', payload: expect.objectContaining({
+        passed: true, cyclesRun: 32, clocksDriven: ['clk_in'], outputsChecked: 11, stdout: expect.stringContaining('SMOKE_PASS'),
+      }) });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('posts the webview contract unchanged and receives only protocol events', () => {
     const host = new EventTarget();
     const postMessage = vi.fn();

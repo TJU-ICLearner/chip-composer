@@ -1,6 +1,7 @@
 import { createPreviewHost, type PreviewHost } from './preview/host';
 import type { ArchCrossingDiff, ArchDiffSummary, ArchInstanceDiff, ArchitectureDiffReport, ArchNetDiff, ArchTieOffDiff,
-  ArchTopPortDiff, CanvasMessage, CrossHierarchyHop, CrossHierarchyTrace, DiffStatus, GitRefOption, HostMessage } from './types';
+  ArchTopPortDiff, CanvasMessage, CrossHierarchyHop, CrossHierarchyTrace, DiffStatus, GitRefOption, HostMessage,
+  SmokeSimResult } from './types';
 
 type Receiver = (message: CanvasMessage) => void;
 type VSCodeApi = { postMessage(message: HostMessage): void };
@@ -9,7 +10,7 @@ type HostWindow = Window & { acquireVsCodeApi?: () => VSCodeApi };
 const inboundTypes = new Set<CanvasMessage['type']>(['state', 'cursorChanged', 'widthMismatch', 'smartConnectResult',
   'verilatorResult', 'languageChanged', 'themeChanged', 'requestExportDiagram', 'requestExportReviewPack', 'openSearch',
   'openProgress', 'stitchPlan', 'instancePreview', 'operationResult', 'syncDiffResult', 'crossHierarchyTraceResult',
-  'bubbleUpResult', 'archDiffResult']);
+  'bubbleUpResult', 'archDiffResult', 'smokeSimResult', 'sdcUpfResult']);
 
 type HostTraceHop = {
   level_path: string[]; instance_name?: string | null; port_name: string; net_name?: string;
@@ -29,6 +30,18 @@ function normalizeTrace(payload: CrossHierarchyTrace | HostTrace): CrossHierarch
   const origin = payload.origin && traceHop(payload.origin);
   return { origin, levelPath: origin?.levelPath ?? [], fanin: payload.fanin_hops.map(traceHop),
     fanout: payload.fanout_hops.map(traceHop), truncated: payload.truncated };
+}
+
+type HostSmokeSimResult = Pick<SmokeSimResult, 'passed' | 'summary' | 'stdout' | 'stderr'> & {
+  exit_code: number; top_module: string; cycles_run: number; clocks_driven: string[]; resets_driven: string[];
+  outputs_checked: number; duration_ms: number;
+};
+
+function normalizeSmokeResult(payload: SmokeSimResult | HostSmokeSimResult): SmokeSimResult {
+  if ('topModule' in payload) return payload;
+  return { passed: payload.passed, exitCode: payload.exit_code, topModule: payload.top_module, cyclesRun: payload.cycles_run,
+    clocksDriven: payload.clocks_driven, resetsDriven: payload.resets_driven, outputsChecked: payload.outputs_checked,
+    summary: payload.summary, stdout: payload.stdout, stderr: payload.stderr, durationMs: payload.duration_ms };
 }
 
 function asStatus(value: unknown): DiffStatus {
@@ -164,6 +177,8 @@ export class HostBridge {
       const diff = normalizeArchDiff(message.payload.diff ?? message.payload);
       const gitRefs = normalizeGitRefs(message.payload.gitRefs ?? message.payload.git_refs);
       this.emit({ ...message, payload: { diff, ...(gitRefs ? { gitRefs } : {}) } });
+    } else if (message.type === 'smokeSimResult' && message.payload) {
+      this.emit({ ...message, payload: normalizeSmokeResult(message.payload) });
     } else {
       this.emit(message);
     }

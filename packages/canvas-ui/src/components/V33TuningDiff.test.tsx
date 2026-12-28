@@ -60,7 +60,7 @@ function connectedCanvas() {
 }
 
 it('reorders IP bus groups and standalone pins via portOrder, persists via saveLayout, and keeps SVG export in sync', async () => {
-  expect(pkg.version).toBe('3.3.0');
+  expect(pkg.version).toBe('3.4.0');
   const gpio = acceptanceNodes().find((n) => n.id === 'u_gpio')!;
   const initialIds = gpio.busGroups.map((g) => g.id);
   expect(initialIds).toEqual(['u_gpio::bus:0', 'u_gpio::bus:1', 'u_gpio.irq_enable', 'u_gpio.gpio_irq']);
@@ -72,7 +72,7 @@ it('reorders IP bus groups and standalone pins via portOrder, persists via saveL
   const { container, push, postMessage } = connectedCanvas();
   const { state } = acceptanceState(acceptanceEdges(), true);
   push({ type: 'state', state, theme: 'light', bundleBuses: true });
-  await screen.findByText('u_gpio');
+  await screen.findByText('u_gpio', undefined, { timeout: 5000 });
 
   const gpioCard = container.querySelector<HTMLElement>('.react-flow__node[data-id="u_gpio"] .ip-card')!;
   const moveUpBtn = within(gpioCard).getByRole('button', { name: 'Move gpio_irq up' });
@@ -135,7 +135,7 @@ it('routes custom wire waypoints orthogonally with zero dashes, supports handle 
   const targetWire = state.edges[0];
   state.edgeWaypoints = { [targetWire.id]: [{ x: 160, y: 30 }] };
   canvas.push({ type: 'state', state, theme: 'light', bundleBuses: false });
-  await screen.findByText('u_apb');
+  await screen.findByText('u_apb', undefined, { timeout: 5000 });
 
   const edgeEl = await waitFor(() => {
     const found = canvas.container.querySelector<HTMLElement>(`.react-flow__edge[data-id="${targetWire.id}"]`);

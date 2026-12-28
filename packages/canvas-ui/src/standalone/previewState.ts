@@ -1,5 +1,6 @@
 import { acceptanceEdges, acceptanceNodes, endpoints, fixtureEdge, input, leafPort, node, output, previewSubCanvas } from '../preview/fixture';
-import type { AddressMapReport, ArchitectureDiffReport, CanvasEdge, CanvasFsmInfo, CanvasState, ClockResetTreeReport, DftPinMatch, GitRefOption } from '../types';
+import type { AddressMapReport, ArchitectureDiffReport, CanvasEdge, CanvasFsmInfo, CanvasState, ClockResetTreeReport, DftPinMatch,
+  GitRefOption, IoPadEntry, IoPadRingReport, PadSide } from '../types';
 
 const machines: CanvasFsmInfo[] = [
   {
@@ -26,6 +27,28 @@ const machines: CanvasFsmInfo[] = [
     issues: [],
   },
 ];
+
+const previewPads: IoPadEntry[] = [
+  { pinNumber: 1, side: 'NORTH', padName: 'PAD_VDD', portName: null, padCell: 'ASIC_PAD_VDD', ioType: 'PWR' },
+  { pinNumber: 2, side: 'NORTH', padName: 'PAD_CLK_IN', portName: 'clk_in', padCell: 'ASIC_PAD_IN', ioType: 'IN', driveMa: 4 },
+  { pinNumber: 3, side: 'NORTH', padName: 'PAD_ARST_N', portName: 'arst_n', padCell: 'ASIC_PAD_IN', ioType: 'IN', driveMa: 4 },
+  { pinNumber: 4, side: 'WEST', padName: 'PAD_PWR_TEST', portName: 'gpio[7]', padCell: 'ASIC_PAD_ANA', ioType: 'ANALOG' },
+  { pinNumber: 5, side: 'WEST', padName: 'PAD_APB_WRITE', portName: 'pwrite', padCell: 'ASIC_PAD_IN', ioType: 'IN', driveMa: 4 },
+  { pinNumber: 6, side: 'SOUTH', padName: 'PAD_GPIO_0', portName: 'gpio[0]', padCell: 'ASIC_PAD_INOUT', ioType: 'INOUT',
+    driveMa: 8, altFuncs: ['SPI0_MOSI', 'UART0_TX'] },
+  { pinNumber: 7, side: 'SOUTH', padName: 'PAD_VSS', portName: null, padCell: 'ASIC_PAD_VSS', ioType: 'GND' },
+  { pinNumber: 8, side: 'EAST', padName: 'PAD_GPIO_IRQ', portName: 'gpio_irq', padCell: 'ASIC_PAD_OUT', ioType: 'OUT', driveMa: 8 },
+  { pinNumber: 9, side: 'EAST', padName: 'PAD_APB_ERR', portName: 'pslverr', padCell: 'ASIC_PAD_OUT', ioType: 'OUT', driveMa: 4 },
+];
+
+const previewPadRing: IoPadRingReport = {
+  packageName: 'QFN48', entries: previewPads,
+  sides: Object.fromEntries((['NORTH', 'WEST', 'SOUTH', 'EAST'] as PadSide[]).map((side) =>
+    [side, previewPads.filter((entry) => entry.side === side)])),
+  issues: [{ code: 'PAD_UNMAPPED_PORT', severity: 'WARNING', message: 'No pad assigned to debug_status[1], debug_status[0].',
+    portName: 'debug_status' }],
+  summary: { total_pads: previewPads.length, signal_pads: 7, power_pads: 1, ground_pads: 1, errors: 0, warnings: 1, infos: 0 },
+};
 
 export function createPreviewState() {
   const nodes = acceptanceNodes();
@@ -212,7 +235,7 @@ export function createPreviewState() {
     { signalKind: 'test_mode', endpoint: 'u_apb.test_mode', connected: false, tieOff: "1'b0" },
     { signalKind: 'test_mode', endpoint: 'u_clk_gen.test_mode', connected: true, tieOff: null },
   ];
-  return { nodes, connections, clockResetTrees, addressMap, powerSummary, dftPins };
+  return { nodes, connections, clockResetTrees, addressMap, powerSummary, dftPins, ioPadRing: structuredClone(previewPadRing) };
 }
 
 export function createPreviewLevel(module: string) {

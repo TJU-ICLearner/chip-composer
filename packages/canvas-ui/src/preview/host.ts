@@ -29,6 +29,7 @@ interface PreviewProject {
   addressMap?: AddressMapReport;
   powerSummary?: CanvasState['powerSummary'];
   dftPins?: DftPinMatch[];
+  ioPadRing?: CanvasState['ioPadRing'];
 }
 
 const identifier = /^[a-zA-Z_][\w$]*$/;
@@ -39,11 +40,11 @@ const edits = new Set<HostMessage['type']>(['promoteToTop', 'renameTopPort', 're
   'insertSynchronizer', 'updateBitSlice', 'broadcastDft']);
 
 export function createPreviewHost(send: (message: CanvasMessage) => void): PreviewHost {
-  const { nodes, connections, clockResetTrees, addressMap, powerSummary, dftPins } = createPreviewState();
+  const { nodes, connections, clockResetTrees, addressMap, powerSummary, dftPins, ioPadRing } = createPreviewState();
   const root: PreviewProject = {
     entry: { instance: 'acceptance_top', module: 'acceptance_top', specPath: 'acceptance_example.yaml' },
     nodes, connections, baseline: acceptanceSmartConnectEdges(connections),
-    clockResetTrees, addressMap, powerSummary, dftPins,
+    clockResetTrees, addressMap, powerSummary, dftPins, ioPadRing,
   };
   const projects = new Map<string, PreviewProject>([['', root]]);
   const histories = new WeakMap<PreviewProject, { undo: PreviewProject[]; redo: PreviewProject[] }>();
@@ -84,6 +85,7 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
     snapshot.state.addressMap = structuredClone(project.addressMap);
     snapshot.state.powerSummary = structuredClone(project.powerSummary);
     snapshot.state.dftPins = structuredClone(project.dftPins);
+    snapshot.state.ioPadRing = structuredClone(project.ioPadRing);
     snapshot.state.ipTree = library.map((item) => {
       const instances = nodes.filter((node) => node.kind === 'ip' && node.subtitle === item.subtitle).map(({ id }) => id);
       return { kind: 'ip_package', id: item.subtitle, label: item.subtitle, topModule: item.subtitle, sourcePath: item.sourceFile,
@@ -773,6 +775,29 @@ export function createPreviewHost(send: (message: CanvasMessage) => void): Previ
           }), 160);
           break;
         }
+        case 'runSmokeSim': {
+          const topModule = project.entry.module;
+          const inputs = project.nodes.filter(({ kind }) => kind === 'top_inputs').flatMap(({ busGroups }) =>
+            busGroups.flatMap(({ pins }) => pins.map(({ portName }) => portName)));
+          const clocksDriven = inputs.filter((name) => /(?:^|_)(?:clk|clock)(?:_|$)/.test(name));
+          const resetsDriven = inputs.filter((name) => /(?:rst|reset)/.test(name));
+          const outputsChecked = project.nodes.filter(({ kind }) => kind === 'top_outputs').reduce((total, node) =>
+            total + node.busGroups.reduce((sum, group) => sum + group.pins.length, 0), 0);
+          const cyclesRun = 32;
+          const durationMs = 310;
+          window.setTimeout(() => send({ type: 'smokeSimResult', payload: {
+            passed: true, exitCode: 0, topModule, cyclesRun, clocksDriven, resetsDriven, outputsChecked, durationMs,
+            summary: language === 'zh' ? '独立预览的模拟运行已通过。' : 'Simulated smoke test passed in the standalone preview.',
+            stdout: `Verilator simulation preview\nTop: ${topModule}\nReset sequence complete\nSMOKE_PASS cycles=${cyclesRun} outputs=${outputsChecked}\n- Verilog $finish`,
+            stderr: '',
+          } }), durationMs);
+          break;
+        }
+        case 'exportSdcUpf':
+          send({ type: 'sdcUpfResult', payload: { issueCount: 0, summary: language === 'zh'
+            ? '请在扩展宿主中将 SDC 和 UPF 写入项目。' : 'Use the extension host to write SDC and UPF to the project.' } });
+          break;
+        case 'exportPadWrapper':
         case 'applyQuickFix':
         case 'exportDiagram': break;
       }

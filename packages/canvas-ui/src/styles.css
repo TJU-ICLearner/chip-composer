@@ -1150,3 +1150,96 @@ button.port-stub:hover { border-color: currentColor; }
   color: var(--red); font-size: 12px; font-weight: 700;
 }
 .arch-diff-exit:hover { border-color: var(--red); }
+
+.pad-ring-drawer { width: min(700px, calc(100% - 32px)); }
+.pad-ring-figure { margin: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--canvas-bg); }
+.pad-ring-svg-scroll, .pad-ring-table-scroll { overflow-x: auto; }
+.pad-ring-svg { display: block; width: 100%; font-family: var(--mono); text-anchor: middle; }
+.pad-ring-package { fill: var(--surface-raised); stroke: var(--border); }
+.pad-ring-die { fill: var(--ip-header); stroke: var(--border); }
+.pad-ring-module { fill: var(--text); font-weight: 700; font-size: 15px; }
+.pad-ring-package-name, .pad-ring-orientation { fill: var(--muted); font-size: 10px; }
+.pad-ring-orientation { font-weight: 700; letter-spacing: 1px; }
+.pad-ring-pin text { fill: var(--muted); font-size: 10px; }
+.pad-ring-pin[role='button'] { cursor: pointer; }
+.pad-ring-pin[role='button']:is(:hover, :focus-visible) rect { stroke: var(--text); stroke-width: 2; }
+.pad-ring-legend { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 15px; padding: 7px 12px 10px; }
+.pad-ring-legend span { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font: 600 10px var(--mono); }
+.pad-ring-legend i, .pad-ring-table i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+.pad-ring-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.pad-ring-filters input { flex: 1 1 180px; min-width: 0; }
+.pad-ring-filters :is(input, select), .diagnostics-drawer select {
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--canvas-bg); color: var(--text); font: inherit; font-size: 12px;
+}
+.pad-ring-table { width: 100%; border-collapse: collapse; font: 11px var(--mono); }
+.pad-ring-table :is(th, td) { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: start; }
+.pad-ring-table th { color: var(--muted); font: 600 11px sans-serif; white-space: nowrap; }
+.pad-ring-table td:first-child { white-space: nowrap; }
+.pad-ring-table td i { margin-inline-end: 6px; }
+.pad-ring-table button { padding: 0; border: 0; background: transparent; color: var(--cyan); text-decoration: underline; }
+.pad-ring-validation { font-size: 12px; color: var(--muted); }
+.pad-ring-validation summary { color: var(--amber); cursor: pointer; }
+.pad-ring-validation ul, .diagnostics-group ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.pad-ring-validation li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; padding: 4px 0; }
+
+.diagnostics-pill {
+  position: absolute; z-index: 25; bottom: 16px; left: 16px; max-width: calc(100% - 32px);
+  display: flex; align-items: center; gap: 8px; padding: 6px 9px; overflow: auto; white-space: nowrap;
+  border: 1px solid var(--border); border-radius: 20px; background: var(--toolbar-bg);
+  color: var(--amber); box-shadow: var(--toolbar-shadow); font: 700 11px var(--mono);
+}
+.diagnostics-pill[data-clean='true'] { color: var(--green); }
+.diagnostics-pill[data-raised='true'] { bottom: 128px; }
+.diagnostics-pill:is(:hover, [aria-expanded='true']) { border-color: currentColor; }
+.diagnostics-counts { display: flex; gap: 7px; padding-inline-start: 8px; border-inline-start: 1px solid var(--border); color: var(--muted); }
+.diagnostics-drawer { inset: 68px auto 54px 16px; width: min(370px, calc(100% - 32px)); }
+.diagnostics-group h3 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; }
+.diagnostics-group h3 span { color: var(--muted); font: 11px var(--mono); }
+.diagnostics-group ul { display: grid; gap: 4px; }
+.diagnostics-group li > :is(button, div) {
+  display: grid; justify-items: start; gap: 3px; padding: 7px 9px; width: 100%; text-align: start;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--canvas-bg); color: var(--text);
+  font-size: 12px; overflow-wrap: anywhere;
+}
+.diagnostics-group li > button:hover { border-color: var(--cyan); background: var(--surface-raised); }
+.diagnostic-code { color: var(--amber); font: 700 10px var(--mono); }
+.diagnostic-code[data-severity='error'] { color: var(--red); }
+.diagnostic-code[data-severity='info'] { color: var(--cyan); }
+.react-flow__node.canvas-node-focus::after {
+  content: ''; position: absolute; inset: -4px; border: 2px solid var(--cyan); border-radius: 12px;
+  pointer-events: none; box-shadow: 0 0 14px color-mix(in srgb, var(--cyan) 65%, transparent);
+  animation: canvas-focus-pulse 1s ease-in-out infinite;
+}
+.canvas-wire-focus {
+  pointer-events: none; stroke: var(--cyan); stroke-width: 8px;
+  stroke-linecap: round; stroke-linejoin: round; animation: canvas-focus-pulse 1s ease-in-out infinite;
+}
+@keyframes canvas-focus-pulse { 0%, 100% { opacity: 0.45; } 45% { opacity: 0.95; } }
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node.canvas-node-focus::after, .canvas-wire-focus { animation: none; opacity: 0.75; }
+}
+
+.tapeout-toasts {
+  position: absolute; right: 16px; bottom: 28px; z-index: 29; max-width: min(380px, calc(100% - 32px));
+  display: grid; gap: 6px;
+}
+.tapeout-toast {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px;
+  color: var(--text); background: var(--surface); box-shadow: var(--popover-shadow); font-size: 12px;
+}
+.tapeout-result { display: flex; align-items: flex-start; gap: 10px; }
+.tapeout-result p { margin: 4px 0; }
+.tapeout-result code { display: block; overflow-wrap: anywhere; color: var(--muted); }
+.smoke-result p { margin: 0; font-size: 12px; }
+.smoke-result-title { display: flex; align-items: center; gap: 9px; }
+.smoke-result-title strong {
+  color: var(--red); padding: 4px 7px; border: 1px solid currentColor; border-radius: 6px; font: 700 12px var(--mono);
+}
+.smoke-result-title strong[data-passed='true'] { color: var(--green); }
+.smoke-result dl { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.smoke-result dl > div { padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--canvas-bg); }
+.smoke-result dt, .smoke-result summary { color: var(--muted); font-size: 11px; }
+.smoke-result dd { margin: 3px 0 0; overflow-wrap: anywhere; font: 12px var(--mono); }
+.smoke-result summary { cursor: pointer; }
+.smoke-result pre { margin: 8px 0 0; padding: 8px; max-height: 220px; overflow: auto; background: var(--canvas-bg); font: 11px var(--mono); }

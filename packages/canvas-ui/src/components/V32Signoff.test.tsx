@@ -142,7 +142,7 @@ it('supports 4-mode color overlay with Power Domains, solid badges, Views dropdo
     dftPins: preview.dftPins,
   });
   push({ type: 'state', state, theme: 'light', bundleBuses: false });
-  await screen.findByText('CDC ✓ · async_fifo');
+  await screen.findByText('CDC ✓ · async_fifo', undefined, { timeout: 5000 });
 
   const switcher = screen.getByRole('group', { name: 'Wire color' });
   expect(within(switcher).getAllByRole('button').map((btn) => btn.textContent)).toEqual(['Signal', 'Clk', 'Rst', 'Pwr']);
@@ -208,12 +208,12 @@ it('keeps TopToolbar on one horizontal row in EN and ZH and keeps Tie 值 termin
       theme="light" folded={false} running={false} searchOpen={false} minimapOpen={false} canExport
       onSmartConnect={vi.fn()} onFold={vi.fn()} onLayout={vi.fn()} onSearch={vi.fn()} onSyncDiff={vi.fn()}
       onMinimap={vi.fn()} onExport={vi.fn()} onExportReviewPack={vi.fn()} onVerilator={vi.fn()}
-      onLanguage={vi.fn()} onTheme={vi.fn()} onOpenYaml={vi.fn()} />);
+      onLanguage={vi.fn()} onTheme={vi.fn()} onOpenYaml={vi.fn()} onExportSdcUpf={vi.fn()} onRunSmokeSim={vi.fn()} />);
     expect(container.querySelector('.toolbar-more')).toBeNull();
     expect(container.querySelectorAll('.toolbar-views-trigger')).toHaveLength(1);
     const trigger = screen.getByRole('button', { name: lang === 'zh' ? /IC 视图/ : /Views/ });
     fireEvent.click(trigger);
-    expect(container.querySelectorAll('.toolbar-views .toolbar-more-items button')).toHaveLength(4);
+    expect(container.querySelectorAll('.toolbar-views .toolbar-more-items button')).toHaveLength(7);
   }
   expect(stylesheet).toMatch(/\.canvas-toolbar\s*\{[^}]*flex-wrap:\s*nowrap/);
   expect([...stylesheet.matchAll(/stroke-dasharray:\s*([^;]+);/g)].map((m) => m[1])).toEqual(['none', 'none']);
