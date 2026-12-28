@@ -112,8 +112,9 @@ export interface CanvasFsmState {
   line?: number | null;
 }
 
-type CanvasFsmTransition = ({ src: string; dst: string } | { fromState: string; toState: string }) & {
+export type CanvasFsmTransition = ({ src: string; dst: string } | { fromState: string; toState: string }) & {
   condition?: string | null;
+  fullCondition?: string | null;
   line?: number | null;
 };
 
@@ -124,6 +125,7 @@ export interface CanvasFsmInfo {
   nextStateVar?: string | null;
   resetState?: string | null;
   sourceFile?: string | null;
+  commonGuard?: string;
   line?: number | null;
   states: (string | CanvasFsmState)[];
   transitions: CanvasFsmTransition[];

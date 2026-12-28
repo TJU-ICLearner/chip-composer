@@ -7,7 +7,7 @@ from functools import cached_property
 from rtl_studio.checker.cdc import analyze_domains
 from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
 from rtl_studio.checker.drc import DrcReport, DrcSeverity
-from rtl_studio.checker.fsm import extract_project_fsms
+from rtl_studio.checker.fsm import FsmInfo, extract_project_fsms
 from rtl_studio.checker.power_domain import analyze_power_domains
 from rtl_studio.core.address_map import build_address_map_and_matrix
 from rtl_studio.core.arch_diff import list_git_refs_for_spec
@@ -91,6 +91,12 @@ def _hierarchy(node):
         "pathSegments": getattr(node, "path_segments", None) or node.hierarchical_path.split("."),
         "children": [_hierarchy(child) for child in node.children],
     }
+
+
+def _canvas_fsm(fsm: FsmInfo) -> dict:
+    data = fsm.to_dict()
+    data["commonGuard"] = data.pop("common_guard")
+    return data
 
 
 class _HierarchyLookup:
@@ -885,7 +891,7 @@ class _Canvas:
                     **({"powerDomain": power_domain}
                        if (power_domain := self.power.instance_domains.get(node)) else {}),
                     "cdcSyncKind": self.domains.instance_cdc_kinds.get(node),
-                    "fsms": [fsm.to_dict() for fsm in self.fsms.get(instance.module_name, ())],
+                    "fsms": [_canvas_fsm(fsm) for fsm in self.fsms.get(instance.module_name, ())],
                 } if instance else {}),
                 **({"regionId": region_id} if region_id else {}),
                 **flags, "busGroups": groups[node],

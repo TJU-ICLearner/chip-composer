@@ -3,12 +3,12 @@ import type { Issue, Language, OpenProgress, SessionMode } from '../types';
 
 const labels = {
   en: {
-    draft: 'Draft (Unsaved)', inspect: 'Inspect · Read-only', save: 'Save as .soc.yaml',
+    draft: 'Draft (Unsaved)', inspect: 'Inspect · Read-only', save: 'Save as .chip.yaml',
     issues: (count: number) => `${count} ${count === 1 ? 'issue' : 'issues'}`,
     phases: ['Scanning files', 'Parsing units', 'Building hierarchy'], cancel: 'Cancel', cancelling: 'Cancelling…',
   },
   zh: {
-    draft: '草稿（未保存）', inspect: '只读透视', save: '另存为 .soc.yaml',
+    draft: '草稿（未保存）', inspect: '只读透视', save: '另存为 .chip.yaml',
     issues: (count: number) => `${count} 个问题`,
     phases: ['扫描文件', '解析单元', '建立层次'], cancel: '取消', cancelling: '正在取消…',
   },

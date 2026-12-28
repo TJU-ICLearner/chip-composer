@@ -671,11 +671,11 @@ it('supports v2.1 SmartOpenBar, StitchReview, Quick Add context menu, rollback o
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(postMessage).toHaveBeenLastCalledWith({ type: 'cancelOpen', scanId: 'scan-9' });
 
-  // 2. Root-level draft bar + Save as .soc.yaml + visible solid concat node/wires
+  // 2. Root-level draft bar + Save as .chip.yaml + visible solid concat node/wires
   push({ type: 'state', state, ctx, mode: 'draft', fingerprint: 'fp-1', bundleBuses: true });
   expect(screen.getByText('Draft (Unsaved)')).toBeTruthy();
   expect(screen.getByRole('button', { name: '1 issue' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Save as .soc.yaml' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save as .chip.yaml' }));
   const saveCall = postMessage.mock.calls.at(-1)?.[0];
   expect(saveCall).toMatchObject({ type: 'saveDraft', ctx });
   push({ type: 'operationResult', ctx, requestId: saveCall.requestId, ok: true, issues: [] });
@@ -872,7 +872,8 @@ it('opens backend FSM data with a reset state, solid transitions and a static li
   const preview = createPreviewState();
   const { state } = acceptanceState(preview.connections, true, preview.nodes);
   const adaptedNodes = state.nodes.map(({ fsms, ...node }) => ({ ...node, fsms: fsms?.map(({ fsmName, stateVar, resetState, ...info }) =>
-    ({ fsm_name: fsmName, state_var: stateVar, reset_state: resetState, ...info })) }));
+    ({ ...info, fsm_name: fsmName, state_var: stateVar, reset_state: resetState, source_file: '/rtl/gpio_ctrl.sv',
+      transitions: info.transitions.map((transition, index) => ({ ...transition, line: 96 + index })) })) }));
   push({ type: 'state', state: { ...state, nodes: adaptedNodes } });
   const button = await screen.findByRole('button', { name: 'FSM 2' });
   expect(button.dataset.status).toBe('error');
@@ -886,6 +887,8 @@ it('opens backend FSM data with a reset state, solid transitions and a static li
   expect(container.querySelector('[data-state="DIAG"]')?.getAttribute('data-unreachable')).toBe('true');
   expect(container.querySelector('[data-state="DIAG"]')?.getAttribute('data-deadlock')).toBe('true');
   expect(drawer.querySelectorAll('.fsm-transition path[stroke-dasharray="none"][marker-end]')).toHaveLength(4);
+  fireEvent.click(within(drawer).getByRole('button', { name: 'L96' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'revealSource', file: 'rtl', path: '/rtl/gpio_ctrl.sv', line: 96 });
   fireEvent.keyDown(within(drawer).getByRole('tab', { name: 'event_state' }), { key: 'ArrowRight' });
   expect(within(drawer).getByRole('tab', { name: 'sample_state' }).getAttribute('aria-selected')).toBe('true');
   expect(within(drawer).getByText('✓ 0 FSM Issues')).toBeTruthy();

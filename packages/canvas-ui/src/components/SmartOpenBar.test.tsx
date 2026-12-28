@@ -30,7 +30,7 @@ it('renders cancellable scan progress across phases and disables repeat cancel c
   expect(onCancel).toHaveBeenLastCalledWith('scan-2');
 });
 
-it('shows draft and inspect status pills with Save as .soc.yaml and expandable issues', () => {
+it('shows draft and inspect status pills with Save as .chip.yaml and expandable issues', () => {
   const onSave = vi.fn();
   const issues: Issue[] = [
     { code: 'UNRESOLVED_MOD', severity: 'warning', message: 'Blackbox module u_phy', path: 'rtl/top.sv', line: 42 },
@@ -41,7 +41,7 @@ it('shows draft and inspect status pills with Save as .soc.yaml and expandable i
   );
 
   expect(screen.getByText('Draft (Unsaved)')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Save as .soc.yaml' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save as .chip.yaml' }));
   expect(onSave).toHaveBeenCalledOnce();
 
   const issueToggle = screen.getByRole('button', { name: '2 issues' });
@@ -54,7 +54,7 @@ it('shows draft and inspect status pills with Save as .soc.yaml and expandable i
   rerender(<SmartOpenBar mode="inspect" issues={issues} language="zh" error="Save failed"
     pending onCancel={vi.fn()} onSave={onSave} />);
   expect(screen.getByText('只读透视')).toBeTruthy();
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: '另存为 .soc.yaml' }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '另存为 .chip.yaml' }).disabled).toBe(true);
   expect(screen.getByRole('button', { name: '2 个问题' })).toBeTruthy();
   expect(screen.getByRole('alert').textContent).toBe('Save failed');
 

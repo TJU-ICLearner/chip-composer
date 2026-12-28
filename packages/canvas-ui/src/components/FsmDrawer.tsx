@@ -1,51 +1,28 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { strings } from '../i18n';
-import type { CanvasFsmInfo, CanvasFsmState, CanvasNode, Language } from '../types';
+import type { CanvasFsmInfo, CanvasFsmState, CanvasFsmTransition, CanvasNode, Language } from '../types';
 
-const nodeRadius = 28;
-const diagramWidth = 560;
-const diagramHeight = 400;
+import { layoutFsm, stateRadius, transitionStates } from './fsmLayout';
 
-function pointOnCircle(angle: number, radius: number) {
-  return { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
+type LabelMode = 'index' | 'condition';
+type TransitionInteraction = {
+  highlighted: number | undefined;
+  selected: number | undefined;
+  onHover: (index: number | undefined) => void;
+  onSelect: (index: number) => void;
+};
+
+function transitionId(index: number) {
+  return `T${index + 1}`;
 }
 
-function transitionPaths(fsm: CanvasFsmInfo, positions: Map<string, { x: number; y: number; angle: number }>) {
-  const seen = new Map<string, number>();
-  return fsm.transitions.flatMap((transition) => {
-    const { condition } = transition;
-    const [fromState, toState] = 'src' in transition ? [transition.src, transition.dst] : [transition.fromState, transition.toState];
-    const start = positions.get(fromState);
-    const end = positions.get(toState);
-    if (!start || !end) return [];
-    const pair = JSON.stringify([fromState, toState]);
-    const index = seen.get(pair) ?? 0;
-    seen.set(pair, index + 1);
-    if (start === end) {
-      const first = pointOnCircle(start.angle - 0.62, nodeRadius + 3);
-      const last = pointOnCircle(start.angle + 0.62, nodeRadius + 5);
-      const outer = nodeRadius + 33 + index * 11;
-      const a = pointOnCircle(start.angle - 0.56, outer);
-      const b = pointOnCircle(start.angle + 0.56, outer);
-      const label = pointOnCircle(start.angle, outer * 0.75 + 9);
-      return [{ key: `${pair}/${index}`, condition, labelX: start.x + label.x, labelY: start.y + label.y,
-        path: `M ${start.x + first.x} ${start.y + first.y} C ${start.x + a.x} ${start.y + a.y}, ${start.x + b.x} ${start.y + b.y}, ${start.x + last.x} ${start.y + last.y}` }];
-    }
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const distance = Math.hypot(dx, dy);
-    const curve = Math.min(27 + index * 25, distance * 0.65);
-    const cx = (start.x + end.x) / 2 - dy / distance * curve;
-    const cy = (start.y + end.y) / 2 + dx / distance * curve;
-    const startInset = pointOnCircle(Math.atan2(cy - start.y, cx - start.x), nodeRadius + 3);
-    const endInset = pointOnCircle(Math.atan2(cy - end.y, cx - end.x), nodeRadius + 5);
-    const x1 = start.x + startInset.x;
-    const y1 = start.y + startInset.y;
-    const x2 = end.x + endInset.x;
-    const y2 = end.y + endInset.y;
-    return [{ key: `${pair}/${index}`, condition, labelX: (x1 + 2 * cx + x2) / 4, labelY: (y1 + 2 * cy + y2) / 4,
-      path: `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}` }];
-  });
+function localCondition(transition: CanvasFsmTransition, always: string) {
+  return transition.condition && transition.condition !== 'always' ? transition.condition : always;
+}
+
+function conditionLabel(condition: string) {
+  const characters = [...condition];
+  return characters.length > 56 ? `${characters.slice(0, 33).join('')}…${characters.slice(-22).join('')}` : condition;
 }
 
 function stateIssue(fsm: CanvasFsmInfo, state: string, code: string) {
@@ -53,34 +30,45 @@ function stateIssue(fsm: CanvasFsmInfo, state: string, code: string) {
     (!issue.state && issue.message?.split(/[^\w$]+/).includes(state))));
 }
 
-function FsmDiagram({ fsm, language }: { fsm: CanvasFsmInfo; language: Language }) {
+function FsmDiagram({ fsm, language, mode, interaction }: {
+  fsm: CanvasFsmInfo; language: Language; mode: LabelMode; interaction: TransitionInteraction;
+}) {
   const copy = strings(language);
   const arrowId = useId();
-  const states = new Map<string, CanvasFsmState>(fsm.states.map((state) =>
-    typeof state === 'string' ? [state, { name: state }] : [state.name, state]));
-  const uniqueStates = [...states.keys()];
-  const radius = uniqueStates.length === 1 ? 0 : Math.max(108, uniqueStates.length * 12);
-  const width = Math.max(diagramWidth, radius * 2 + 220);
-  const height = Math.max(diagramHeight, radius * 2 + 170);
-  const positions = new Map(uniqueStates.map((state, index) => {
-    const angle = index * 2 * Math.PI / uniqueStates.length - Math.PI / 2;
-    const point = pointOnCircle(angle, radius);
-    return [state, { x: width / 2 + point.x, y: height / 2 + point.y, angle }];
-  }));
-  if (!uniqueStates.length) return <p className="fsm-empty">{copy.fsmNoStates}</p>;
-  return <svg className="fsm-diagram" role="img" aria-label={copy.fsmDiagram} viewBox={`0 0 ${width} ${height}`}>
+  const { states, layout } = useMemo(() => {
+    const states = new Map<string, CanvasFsmState>(fsm.states.map((state) =>
+      typeof state === 'string' ? [state, { name: state }] : [state.name, state]));
+    const layout = layoutFsm([...states.keys()], fsm.transitions.map((transition, index) => ({
+      states: transitionStates(transition),
+      label: mode === 'index' ? transitionId(index) : conditionLabel(localCondition(transition, copy.fsmAlways)),
+    })));
+    return { states, layout };
+  }, [fsm, mode, copy.fsmAlways]);
+  const { positions, edges, width, height } = layout;
+  const { highlighted, selected, onHover, onSelect } = interaction;
+
+  if (!states.size) return <p className="fsm-empty">{copy.fsmNoStates}</p>;
+  return <svg className="fsm-diagram" role="group" aria-label={copy.fsmDiagram} viewBox={`0 0 ${width} ${height}`}
+    data-highlighting={highlighted !== undefined}>
     <defs>
-      <marker id={arrowId} viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9"
-        markerUnits="userSpaceOnUse" orient="auto">
+      {['normal', 'highlight', 'dim'].map((tone) => <marker key={tone} id={`${arrowId}-${tone}`}
+        viewBox="0 0 10 10" refX="10" refY="5" markerWidth="9" markerHeight="9"
+        markerUnits="userSpaceOnUse" orient="auto" className="fsm-arrow-marker" data-tone={tone}>
         <path d="M0 0 L10 5 L0 10 Z" fill="currentColor" />
-      </marker>
+      </marker>)}
     </defs>
-    {transitionPaths(fsm, positions).map(({ key, condition, path, labelX, labelY }) => <g key={key} className="fsm-transition">
-      <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="none" markerEnd={`url(#${arrowId})`} />
-      {condition && <text x={labelX} y={labelY} dy="-4" textAnchor="middle">
-        <title>{condition}</title>{condition.length > 20 ? `${condition.slice(0, 19)}…` : condition}
-      </text>}
-    </g>)}
+    {edges.map(({ index, path, position }) => {
+      const active = highlighted === index;
+      const tone = active ? 'highlight' : highlighted === undefined ? 'normal' : 'dim';
+      const displaced = Math.hypot(position.x - path.anchor.x, position.y - path.anchor.y) > 20;
+      return <g key={index} className="fsm-transition" data-transition={transitionId(index)} data-highlighted={active}
+        onMouseEnter={() => onHover(index)} onMouseLeave={() => onHover(undefined)} onClick={() => onSelect(index)}>
+        {displaced && <line className="fsm-leader" x1={path.midpoint.x} y1={path.midpoint.y} x2={position.x} y2={position.y} />}
+        <path className="fsm-arrow" d={path.d} fill="none" stroke="currentColor" strokeDasharray="none"
+          markerEnd={`url(#${arrowId}-${tone})`} />
+        <path className="fsm-arrow-target" d={path.d} fill="none" stroke="transparent" strokeWidth="14" />
+      </g>;
+    })}
     {[...positions].map(([state, { x, y }]) => {
       const flags = states.get(state);
       const reset = state === fsm.resetState || Boolean(flags?.isReset ?? flags?.is_reset);
@@ -89,14 +77,96 @@ function FsmDiagram({ fsm, language }: { fsm: CanvasFsmInfo; language: Language 
       return <g key={state} className="fsm-state" data-state={state} data-unreachable={unreachable} data-deadlock={deadlock}
         data-reset={reset} transform={`translate(${x}, ${y})`}>
         <title>{[state, reset && copy.resetState, unreachable && copy.fsmUnreachable, deadlock && copy.fsmDeadlock].filter(Boolean).join(' · ')}</title>
-        <circle r={nodeRadius} />{reset && <circle r={nodeRadius - 5} />}
-        <text textAnchor="middle" dominantBaseline="central">{state.length > 13 ? `${state.slice(0, 11)}…` : state}</text>
+        <circle r={stateRadius} />{reset && <circle r={stateRadius - 5} />}
+        <text textAnchor="middle" dominantBaseline="central">{state.length > 10 ? `${state.slice(0, 9)}…` : state}</text>
+      </g>;
+    })}
+    {edges.map(({ index, label, position }) => {
+      const transition = fsm.transitions[index];
+      const [from, to] = transitionStates(transition);
+      const condition = localCondition(transition, copy.fsmAlways);
+      return <g key={index} className="fsm-transition-pill" data-transition={transitionId(index)}
+        data-highlighted={highlighted === index} role="button" tabIndex={0} aria-pressed={selected === index}
+        aria-label={`${transitionId(index)} · ${from} → ${to} · ${condition}`}
+        onMouseEnter={() => onHover(index)} onMouseLeave={() => onHover(undefined)} onClick={() => onSelect(index)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          onSelect(index);
+        }}>
+        <title>{transition.fullCondition || condition}</title>
+        <rect x={position.x - position.halfWidth} y={position.y - position.halfHeight}
+          width={position.halfWidth * 2} height={position.halfHeight * 2} rx={position.halfHeight} />
+        <text x={position.x} y={position.y} textAnchor="middle" dominantBaseline="central">{label}</text>
       </g>;
     })}
   </svg>;
 }
 
-export function FsmDrawer({ card, language, onClose }: { card: CanvasNode; language: Language; onClose: () => void }) {
+type RevealSource = (path: string, line: number) => void;
+
+function FsmPanel({ fsm, language, mode, onRevealSource }: {
+  fsm: CanvasFsmInfo; language: Language; mode: LabelMode; onRevealSource: RevealSource;
+}) {
+  const copy = strings(language);
+  const tableTitle = useId();
+  const [hovered, setHovered] = useState<number>();
+  const [selected, setSelected] = useState<number>();
+  const interaction: TransitionInteraction = {
+    highlighted: hovered ?? selected,
+    selected,
+    onHover: setHovered,
+    onSelect: (index) => setSelected((current) => current === index ? undefined : index),
+  };
+  const messageByCode = new Map([
+    ['FSM_MISSING_RESET', copy.fsmMissingReset], ['FSM_UNREACHABLE_STATE', copy.fsmUnreachable],
+    ['FSM_DEADLOCK_STATE', copy.fsmDeadlock],
+  ]);
+
+  return <>
+    {fsm.fsmName !== fsm.stateVar && <h3>{fsm.fsmName}</h3>}
+    <dl className="fsm-metadata"><div><dt>{copy.stateVariable}</dt><dd>{fsm.stateVar}</dd></div>
+      <div><dt>{copy.resetState}</dt><dd>{fsm.resetState ?? '—'}</dd></div></dl>
+    <FsmDiagram fsm={fsm} language={language} mode={mode} interaction={interaction} />
+    <section className="fsm-transitions">
+      <h3 id={tableTitle}>{copy.fsmTransitions}</h3>
+      {fsm.transitions.length ? <div className="fsm-table-scroll">
+        <table aria-labelledby={tableTitle}>
+          <thead><tr>{[copy.fsmTransitionIndex, copy.fsmTransition, copy.fsmLocalCondition, copy.fsmLine].map((heading) =>
+            <th key={heading} scope="col">{heading}</th>)}</tr></thead>
+          <tbody>{fsm.transitions.map((transition, index) => {
+            const [from, to] = transitionStates(transition);
+            const condition = localCondition(transition, copy.fsmAlways);
+            const { line } = transition;
+            const { sourceFile } = fsm;
+            return <tr key={index} data-transition={transitionId(index)} data-highlighted={interaction.highlighted === index}
+              onMouseEnter={() => interaction.onHover(index)} onMouseLeave={() => interaction.onHover(undefined)}
+              onClick={() => interaction.onSelect(index)}>
+              <th scope="row"><button type="button" className="fsm-index" aria-pressed={selected === index}>
+                {transitionId(index)}
+              </button></th>
+              <td className="fsm-table-states"><code>{from}</code><span aria-hidden="true"> → </span><code>{to}</code></td>
+              <td title={transition.fullCondition || condition}><code>{condition}</code></td>
+              <td>{line && sourceFile ? <button type="button" className="fsm-source-line" onClick={(event) => {
+                event.stopPropagation();
+                onRevealSource(sourceFile, line);
+              }}>L{line}</button> : line ? `L${line}` : '—'}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div> : <p className="fsm-empty">{copy.fsmNoTransitions}</p>}
+    </section>
+    <section className="fsm-lint"><h3>{copy.fsmLint}</h3>
+      {fsm.issues.length ? <ul>{fsm.issues.map((issue, index) => <li key={`${issue.code}/${index}`} data-severity={issue.severity?.toLowerCase() ?? 'warning'}>
+        <code>{issue.code}</code><span>{issue.message || messageByCode.get(issue.code)}{issue.state && ` · ${issue.state}`}</span>
+      </li>)}</ul> : <p className="fsm-clean">✓ {copy.fsmClean}</p>}
+    </section>
+  </>;
+}
+
+export function FsmDrawer({ card, language, onClose, onRevealSource }: {
+  card: CanvasNode; language: Language; onClose: () => void; onRevealSource: RevealSource;
+}) {
   const copy = strings(language);
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -105,10 +175,10 @@ export function FsmDrawer({ card, language, onClose }: { card: CanvasNode; langu
   const machines = card.fsms ?? [];
   const selected = Math.min(active, machines.length - 1);
   const fsm = machines[selected];
-  const messageByCode = new Map([
-    ['FSM_MISSING_RESET', copy.fsmMissingReset], ['FSM_UNREACHABLE_STATE', copy.fsmUnreachable],
-    ['FSM_DEADLOCK_STATE', copy.fsmDeadlock],
-  ]);
+  const [labelModes, setLabelModes] = useState<Partial<Record<number, LabelMode>>>({});
+  const preferIndex = fsm && (fsm.transitions.length >= 5 ||
+    fsm.transitions.some(({ condition }) => (condition?.length ?? 0) > 24));
+  const mode = labelModes[selected] ?? (preferIndex ? 'index' : 'condition');
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -135,8 +205,17 @@ export function FsmDrawer({ card, language, onClose }: { card: CanvasNode; langu
   }}>
     <header className="fsm-drawer-header">
       <div><h2 id={`${id}-title`}>{copy.fsmTitle}</h2><p>{card.title} · {card.subtitle}</p></div>
-      <button ref={close} type="button" className="fsm-close" aria-label={copy.close} onClick={onClose}>×</button>
+      <div className="fsm-header-actions">
+        {fsm && <div className="fsm-label-modes" role="group" aria-label={copy.fsmLabelMode}>
+          {(['index', 'condition'] as const).map((value) => <button key={value} type="button" aria-pressed={mode === value}
+            onClick={() => setLabelModes((current) => ({ ...current, [selected]: value }))}>
+            {value === 'index' ? copy.fsmIndexMode : copy.fsmConditionMode}
+          </button>)}
+        </div>}
+        <button ref={close} type="button" className="fsm-close" aria-label={copy.close} onClick={onClose}>×</button>
+      </div>
     </header>
+    {fsm?.commonGuard && <div className="fsm-guard"><span>{copy.fsmCommonGuard}</span><code>{fsm.commonGuard}</code></div>}
     {machines.length > 1 && <div className="fsm-tabs" role="tablist" aria-label={copy.fsmTitle}>
       {machines.map((machine, index) => <button key={`${machine.fsmName}/${index}`} type="button" role="tab" id={`${id}-tab-${index}`}
         aria-controls={`${id}-panel`} aria-selected={index === selected} tabIndex={index === selected ? 0 : -1}
@@ -152,15 +231,7 @@ export function FsmDrawer({ card, language, onClose }: { card: CanvasNode; langu
     </div>}
     {fsm && <section id={`${id}-panel`} className="fsm-panel" role={machines.length > 1 ? 'tabpanel' : undefined}
       aria-labelledby={machines.length > 1 ? `${id}-tab-${selected}` : undefined} tabIndex={machines.length > 1 ? 0 : undefined}>
-      <h3>{fsm.fsmName}</h3>
-      <dl className="fsm-metadata"><div><dt>{copy.stateVariable}</dt><dd>{fsm.stateVar}</dd></div>
-        <div><dt>{copy.resetState}</dt><dd>{fsm.resetState ?? '—'}</dd></div></dl>
-      <FsmDiagram fsm={fsm} language={language} />
-      <section className="fsm-lint"><h3>{copy.fsmLint}</h3>
-        {fsm.issues.length ? <ul>{fsm.issues.map((issue, index) => <li key={`${issue.code}/${index}`} data-severity={issue.severity?.toLowerCase() ?? 'warning'}>
-          <code>{issue.code}</code><span>{issue.message || messageByCode.get(issue.code)}{issue.state && ` · ${issue.state}`}</span>
-        </li>)}</ul> : <p className="fsm-clean">✓ {copy.fsmClean}</p>}
-      </section>
+      <FsmPanel key={selected} fsm={fsm} language={language} mode={mode} onRevealSource={onRevealSource} />
     </section>}
   </dialog>;
 }

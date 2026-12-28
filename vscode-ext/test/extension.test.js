@@ -138,7 +138,7 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   const nlsEn = require("../package.nls.json");
   const nlsZh = require("../package.nls.zh-cn.json");
   const lock = require("../package-lock.json");
-  assert.equal(pkg.version, "3.4.0");
+  assert.equal(pkg.version, "3.4.1");
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[""].version, pkg.version);
   assert.equal(pkg.name, "chip-composer");

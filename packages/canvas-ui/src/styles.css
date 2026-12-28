@@ -611,24 +611,41 @@ button.port-stub:hover { border-color: currentColor; }
 .edge-invert { color: var(--signal-color); font: 800 13px/0.8 var(--mono); }
 
 .fsm-drawer {
-  width: min(690px, calc(100% - 32px)); max-height: calc(100% - 36px); padding: 0;
+  width: min(960px, 92vw); max-height: calc(100% - 36px); padding: 0;
   color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
   box-shadow: var(--popover-shadow);
 }
 .fsm-drawer::backdrop { background: rgb(5 11 22 / 57%); }
 .fsm-drawer-header {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  padding: 16px 19px 13px; border-bottom: 1px solid var(--border); background: var(--ip-header);
+  padding: 13px 19px 11px; border-bottom: 1px solid var(--border); background: var(--ip-header);
 }
 .fsm-drawer h2, .fsm-drawer h3, .fsm-drawer p { margin: 0; }
 .fsm-drawer h2 { font-size: 16px; }
 .fsm-drawer h3 { font-size: 13px; }
 .fsm-drawer-header p { margin-top: 5px; color: var(--muted); font: 11px var(--mono); }
+.fsm-header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+.fsm-label-modes {
+  display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border);
+  border-radius: 7px; background: var(--canvas-bg);
+}
+.fsm-label-modes button {
+  padding: 4px 8px; border: 0; border-radius: 4px; background: transparent;
+  color: var(--muted); font-size: 11px; font-weight: 600;
+}
+.fsm-label-modes button:hover, .fsm-label-modes button[aria-pressed='true'] { color: var(--ip-accent); }
+.fsm-label-modes button[aria-pressed='true'] { background: var(--ip-accent-bg); }
 .fsm-close {
   width: 27px; height: 27px; line-height: 1; border: 1px solid var(--border); border-radius: 6px;
   background: var(--surface); color: var(--muted); font-size: 20px;
 }
 .fsm-close:hover, .fsm-tabs button:hover { color: var(--cyan); }
+.fsm-guard {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; width: fit-content;
+  margin: 10px 18px 0; padding: 5px 10px; background: var(--canvas-bg); border: 1px solid var(--line);
+  border-radius: 8px; color: var(--muted); font-size: 11px;
+}
+.fsm-guard code { color: var(--text); overflow-wrap: anywhere; }
 .fsm-tabs { display: flex; gap: 5px; padding: 8px 18px 0; overflow-x: auto; }
 .fsm-tabs button {
   flex: 0 0 auto; padding: 5px 9px; border: 1px solid var(--border); border-radius: 6px;
@@ -639,22 +656,54 @@ button.port-stub:hover { border-color: currentColor; }
 }
 .fsm-panel { padding: 14px 18px 17px; }
 .fsm-metadata { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 12px; font-size: 11px; }
+.fsm-metadata:first-child { margin-top: 0; }
 .fsm-metadata div { display: flex; align-items: baseline; gap: 6px; }
 .fsm-metadata dt { color: var(--muted); }
 .fsm-metadata dd { margin: 0; color: var(--cyan); font-family: var(--mono); }
 .fsm-diagram {
-  display: block; width: 100%; max-height: 46vh; min-height: 150px; color: var(--muted);
+  display: block; width: 100%; height: auto; color: var(--muted);
   background: var(--canvas-bg); border: 1px solid var(--line); border-radius: 8px; font-family: var(--mono);
 }
-.fsm-transition text {
-  fill: var(--text); stroke: var(--canvas-bg); stroke-width: 4px; stroke-linejoin: round; paint-order: stroke; font-size: 11px;
+.fsm-transition, .fsm-transition-pill { cursor: pointer; }
+.fsm-arrow { stroke-width: 1.65px; pointer-events: none; }
+.fsm-arrow-target { pointer-events: stroke; }
+.fsm-leader { stroke: currentColor; stroke-width: 1px; opacity: 0.52; pointer-events: none; }
+.fsm-diagram[data-highlighting='true'] .fsm-transition[data-highlighted='false'], .fsm-arrow-marker[data-tone='dim'] {
+  color: color-mix(in srgb, var(--muted) 42%, var(--canvas-bg));
+}
+.fsm-transition[data-highlighted='true'], .fsm-arrow-marker[data-tone='highlight'] { color: var(--ip-accent); }
+.fsm-transition[data-highlighted='true'] .fsm-arrow { stroke-width: 2.8px; }
+.fsm-transition-pill rect { fill: var(--surface); stroke: var(--border); }
+.fsm-transition-pill text { fill: var(--text); font-size: 13px; font-weight: 650; pointer-events: none; }
+.fsm-diagram[data-highlighting='true'] .fsm-transition-pill[data-highlighted='false'] text { fill: var(--muted); }
+.fsm-transition-pill[data-highlighted='true'] rect, .fsm-transition-pill:focus-visible rect {
+  fill: color-mix(in srgb, var(--ip-accent) 9%, var(--surface)); stroke: var(--ip-accent); stroke-width: 1.5px;
 }
 .fsm-state { color: var(--cyan); }
 .fsm-state[data-unreachable='true'] { color: var(--amber); }
 .fsm-state[data-deadlock='true'] { color: var(--red); }
 .fsm-state circle { fill: var(--surface); stroke: currentColor; stroke-width: 1.8px; }
 .fsm-state circle + circle { fill: none; stroke-width: 1px; }
-.fsm-state text { fill: var(--text); font-size: 10px; font-weight: 700; }
+.fsm-state text { fill: var(--text); font-size: 10.5px; font-weight: 700; }
+.fsm-transitions { margin-top: 14px; }
+.fsm-table-scroll { max-height: 250px; overflow: auto; margin-top: 7px; border: 1px solid var(--border); border-radius: 7px; }
+.fsm-table-scroll table { width: 100%; border-spacing: 0; font-size: 11px; text-align: left; }
+.fsm-table-scroll th, .fsm-table-scroll td { padding: 5px 10px; border-bottom: 1px solid var(--line); }
+.fsm-table-scroll thead th { position: sticky; top: 0; color: var(--muted); background: var(--canvas-bg); }
+.fsm-table-scroll tbody tr { cursor: pointer; }
+.fsm-table-scroll tbody tr:last-child > * { border-bottom: 0; }
+.fsm-table-scroll tbody tr[data-highlighted='true'] {
+  color: var(--ip-accent); background: color-mix(in srgb, var(--ip-accent) 9%, var(--surface));
+}
+.fsm-table-scroll td:nth-child(3) { width: 100%; overflow-wrap: anywhere; }
+.fsm-table-states { white-space: nowrap; }
+.fsm-table-states span { color: var(--muted); }
+.fsm-index, .fsm-source-line {
+  border: 0; border-radius: 4px; padding: 2px 5px; color: var(--ip-accent); background: transparent; font: 600 11px var(--mono);
+}
+.fsm-index { background: var(--surface-raised); }
+.fsm-table-scroll tr[data-highlighted='true'] .fsm-index { background: var(--ip-accent-bg); }
+.fsm-source-line:hover { text-decoration: underline; }
 .fsm-lint { margin-top: 14px; }
 .fsm-lint ul { display: grid; gap: 6px; list-style: none; padding: 0; margin: 8px 0 0; }
 .fsm-lint li {

@@ -79,6 +79,10 @@ const en = {
   fsmIssues: (count: number) => `${count} FSM ${count === 1 ? 'issue' : 'issues'}`,
   fsmMissingReset: 'Missing reset state', fsmUnreachable: 'Unreachable state', fsmDeadlock: 'Deadlock state',
   fsmNoStates: 'No states found.',
+  fsmLabelMode: 'Transition labels', fsmIndexMode: 'Index (T1..Tn)', fsmConditionMode: 'Condition',
+  fsmCommonGuard: 'Common Guard', fsmTransitions: 'Transitions', fsmTransitionIndex: 'Index',
+  fsmTransition: 'Transition', fsmLocalCondition: 'Local condition', fsmLine: 'Line', fsmAlways: 'Always',
+  fsmNoTransitions: 'No explicit transitions.',
   signalLabels: {
     clock: 'Clock', reset: 'Reset', bus_ctrl: 'Control Bus', bus_data: 'Data / MEM Bus',
     irq: 'IRQ / Sideband', inout: 'Inout (Bi-dir)', sv_interface: 'SV Interface', signal: 'General Signal',
@@ -200,6 +204,10 @@ const zh: typeof en = {
   fsmIssues: (count) => `${count} 个 FSM 问题`,
   fsmMissingReset: '缺少复位状态', fsmUnreachable: '不可达状态', fsmDeadlock: '死锁状态',
   fsmNoStates: '未发现状态。',
+  fsmLabelMode: '转换标签', fsmIndexMode: '编号 (T1..Tn)', fsmConditionMode: '精简条件',
+  fsmCommonGuard: '公共守卫', fsmTransitions: '状态转换明细表', fsmTransitionIndex: '编号',
+  fsmTransition: '转换', fsmLocalCondition: '局部条件', fsmLine: '行号', fsmAlways: '始终',
+  fsmNoTransitions: '未发现显式转换。',
   signalLabels: {
     clock: 'Clock 时钟', reset: 'Reset 复位', bus_ctrl: 'Control 控制总线', bus_data: 'Data / MEM 数据总线',
     irq: 'IRQ 中断/边带', inout: 'Inout 双向', sv_interface: 'SV 接口', signal: 'Signal 普通信号',

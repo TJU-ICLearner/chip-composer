@@ -166,9 +166,10 @@ export interface CanvasFsmInfo {
   next_state_var: string | null;
   reset_state: string | null;
   source_file: string | null;
+  commonGuard?: string;
   line: number | null;
   states: { name: string; is_reset: boolean; is_reachable: boolean; is_deadlock: boolean; line: number | null }[];
-  transitions: { src: string; dst: string; condition: string; line: number | null }[];
+  transitions: { src: string; dst: string; condition: string; fullCondition?: string; line: number | null }[];
   issues: { code: string; severity: 'ERROR' | 'WARNING'; message: string; state: string | null; line: number | null }[];
 }
 

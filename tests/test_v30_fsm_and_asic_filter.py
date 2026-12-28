@@ -58,6 +58,39 @@ def test_two_process_enum_graph():
     assert json.loads(json.dumps(fsm.to_dict()))["transitions"][0] == fsm.transitions[0].to_dict()
 
 
+def test_common_guard_preserves_full_conditions_and_distinct_local_conditions():
+    guarded = TWO_PROCESS.replace("unique case (state)", """\
+        if (dcls_trip) next_state = IDLE;
+        else if (!en_i) next_state = IDLE;
+        else if ((armed || (retry && ready))) unique case (state)""").replace("if (start /* one cycle */)", "if ((~(~start)))")
+    fsm, = extract_fsms_from_source(guarded)
+
+    assert fsm.common_guard == "!dcls_trip && en_i && (armed || (retry && ready))"
+    assert _edges(fsm) == [
+        ("IDLE", "ACTIVE", "start"), ("ACTIVE", "WAIT", "done"), ("WAIT", "IDLE", "always"),
+    ]
+    full = [f"{fsm.common_guard} && start", f"{fsm.common_guard} && done", fsm.common_guard]
+    assert [edge.full_condition for edge in fsm.transitions] == full
+    serialized = fsm.to_dict()
+    assert serialized["common_guard"] == fsm.common_guard
+    assert [edge["fullCondition"] for edge in serialized["transitions"]] == full
+
+
+def test_common_guard_only_removes_leading_top_level_terms():
+    guarded = TWO_PROCESS.replace("if (start /* one cycle */)", "if (go && (start || (force_req && retry)))")
+    guarded = guarded.replace("if (done)", "if (go && done)").replace("WAIT:   next_state", "WAIT:   if (go) next_state")
+    fsm, = extract_fsms_from_source(guarded)
+
+    assert fsm.common_guard == "go"
+    assert [edge.condition for edge in fsm.transitions] == ["start || (force_req && retry)", "done", "always"]
+    assert fsm.transitions[0].full_condition == "go && (start || (force_req && retry))"
+
+    unguarded = guarded.replace("WAIT:   if (go)", "WAIT:  ")
+    fsm, = extract_fsms_from_source(unguarded)
+    assert fsm.common_guard == ""
+    assert [edge.full_condition for edge in fsm.transitions] == [edge.condition for edge in fsm.transitions]
+
+
 def test_one_process_verilog_flags_unreachable_and_self_loop_deadlock():
     source = """
     module watchdog(clk, rst, expire);

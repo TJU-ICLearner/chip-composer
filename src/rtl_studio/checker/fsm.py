@@ -30,9 +30,12 @@ class FsmTransition:
     dst: str
     condition: str = ""
     line: int | None = None
+    full_condition: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["fullCondition"] = data.pop("full_condition")
+        return data
 
 
 @dataclass
@@ -59,9 +62,10 @@ class FsmInfo:
     issues: list[FsmIssue]
     source_file: str | None = None
     line: int | None = None
+    common_guard: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {**asdict(self), "transitions": [edge.to_dict() for edge in self.transitions]}
 
 
 type _Guard = tuple[syntax.ConditionalPredicateSyntax, bool]
@@ -110,24 +114,68 @@ def _predicate_expr(predicate):
     return None
 
 
-def _condition_text(guards: _Guards, *, default: bool = False) -> str:
-    parts = ["default"] if default else []
+_INVERTING_OPERATORS = {syntax.SyntaxKind.UnaryLogicalNotExpression, syntax.SyntaxKind.UnaryBitwiseNotExpression}
+
+
+@dataclass(frozen=True)
+class _ConditionTerm:
+    text: str
+    group_when_joined: bool = False
+
+
+_DEFAULT_TERM = _ConditionTerm("default")
+
+
+def _spelling(expression) -> str:
+    tokens = []
+
+    def append_token(node):
+        if isinstance(node, parsing.Token):
+            if tokens and node.trivia:
+                tokens.append(" ")
+            tokens.append(node.rawText)
+
+    expression.visit(append_token)
+    return "".join(tokens)
+
+
+def _simplify_inversion(expr):
+    while expr.kind in _INVERTING_OPERATORS:
+        operand = _unwrap(expr.operand)
+        if operand.kind != expr.kind:
+            break
+        expr = _unwrap(operand.operand)
+    return expr
+
+
+def _expression_terms(expr, *, positive: bool = True) -> Iterator[_ConditionTerm]:
+    expr = _simplify_inversion(_unwrap(expr))
+    if not positive:
+        if expr.kind == syntax.SyntaxKind.UnaryLogicalNotExpression:
+            yield from _expression_terms(expr.operand)
+        else:
+            spelling = _spelling(expr)
+            yield _ConditionTerm(f"!{spelling}" if _name(expr) is not None else f"!({spelling})")
+    elif expr.kind == syntax.SyntaxKind.LogicalAndExpression:
+        # Split only conjunctions at the root. An AND under an OR, ternary,
+        # comparison or negation must stay inside its original expression.
+        yield from _expression_terms(expr.left)
+        yield from _expression_terms(expr.right)
+    else:
+        yield _ConditionTerm(_spelling(expr), _name(expr) is None and expr.kind not in _INVERTING_OPERATORS)
+
+
+def _guard_terms(guards: _Guards) -> Iterator[_ConditionTerm]:
     for predicate, positive in guards:
-        tokens = []
+        if (expr := _predicate_expr(predicate)) is not None:
+            yield from _expression_terms(expr, positive=positive)
+        else:
+            spelling = _spelling(predicate)
+            yield _ConditionTerm(spelling, True) if positive else _ConditionTerm(f"!({spelling})")
 
-        def append_token(node):
-            if isinstance(node, parsing.Token):
-                if tokens and node.trivia:
-                    tokens.append(" ")
-                tokens.append(node.rawText)
 
-        predicate.visit(append_token)
-        spelling = "".join(tokens)
-        simple = _name(_predicate_expr(predicate)) is not None
-        if not simple and (not positive or len(guards) > 1 or default):
-            spelling = f"({spelling})"
-        parts.append(spelling if positive else f"!{spelling}")
-    return " && ".join(parts)
+def _condition_text(terms: tuple[_ConditionTerm, ...]) -> str:
+    return " && ".join(f"({term.text})" if term.group_when_joined and len(terms) > 1 else term.text for term in terms)
 
 
 def _walk_logic(statement, guards: _Guards = ()) -> Iterator[tuple[syntax.SyntaxNode, _Guards]]:
@@ -301,9 +349,23 @@ def _transitions(cases: list[_Case], states: Mapping[str, int | None], state_var
                         continue
                     dst = src if write.value == state_var else write.value
                     if dst in states:
-                        condition = _condition_text((*case.guards, *write.guards), default=labels is None)
-                        edges.setdefault((src, dst, condition), FsmTransition(src, dst, condition, write.line))
-    return list(edges.values())
+                        terms = (
+                            *_guard_terms(case.guards),
+                            *((_DEFAULT_TERM,) if labels is None else ()),
+                            *_guard_terms(write.guards),
+                        )
+                        edges.setdefault((src, dst, terms), FsmTransition(src, dst, line=write.line))
+
+    common: list[_ConditionTerm] = []
+    if len(edges) >= 2:
+        for first, *rest in zip(*(terms for _, _, terms in edges)):
+            if first == _DEFAULT_TERM or any(term != first for term in rest):
+                break
+            common.append(first)
+    for (_, _, terms), edge in edges.items():
+        edge.full_condition = _condition_text(terms)
+        edge.condition = _condition_text(terms[len(common):]) or ("always" if common else "")
+    return list(edges.values()), _condition_text(tuple(common))
 
 
 def _lint(state_var: str, reset: str | None, states: list[FsmState], edges: list[FsmTransition], line: int | None):
@@ -378,11 +440,12 @@ def _extract_module(module, source_file, line_at) -> Iterator[FsmInfo]:
 
         reset = next(iter(valid_resets), None)
         states = [FsmState(name, line=line) for name, line in known.items()]
-        transitions = _transitions(selected, known, state_var, next_var)
+        transitions, common_guard = _transitions(selected, known, state_var, next_var)
         line = selected[0].line
         issues = _lint(state_var, reset, states, transitions, line)
         yield FsmInfo(
             module_name, state_var, state_var, next_var, reset, states, transitions, issues, source_file, line,
+            common_guard=common_guard,
         )
 
 

@@ -1702,7 +1702,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           </aside>}
         </div>}
         {smokeResult && <SmokeSimModal result={smokeResult} language={language} onClose={() => setSmokeResult(undefined)} />}
-        {fsmCard && <FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)} />}
+        {fsmCard && <FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)}
+          onRevealSource={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })} />}
         {signoffView === 'clockResetTrees' && <ClockResetTreeDrawer report={state?.clockResetTrees} language={language}
           onFocusIp={(nodeId, endpoint) => {
             selectSearchNode(nodeId, endpoint);

@@ -77,6 +77,8 @@ def test_showcase_loads_and_wires_v3_canvas_state():
 
     fsm, = nodes["u_ctrl_fsm"]["fsms"]
     assert (fsm["state_var"], fsm["reset_state"]) == ("state_q", "ST_IDLE")
+    assert fsm["commonGuard"] == ""
+    assert all(edge["fullCondition"] == edge["condition"] for edge in fsm["transitions"])
     assert len(fsm["states"]) == 5 and len(fsm["transitions"]) == 6
     assert [(issue["code"], issue["state"]) for issue in fsm["issues"]] == [
         ("FSM_DEADLOCK_STATE", "ST_FAULT_LOCK"),
