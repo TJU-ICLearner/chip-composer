@@ -1,4 +1,4 @@
-# Chip Composer v3.3.0 for VS Code user manual
+# Chip Composer v3.4.0 for VS Code user manual
 
 [Repository](https://github.com/TJU-ICLearner/chip-composer) · [Quickstart](SoC_Composer_Quickstart.md) · [Spec YAML](#spec-yaml) · [Domain analysis and FSMs](#domain-analysis-and-fsms) · [Team conventions & IP-XACT](#custom-bus-templates-ip-xact-and-design-review-pack) · [Canvas wiring](#canvas-wiring) · [Design rules](#design-rules-and-quick-fixes) · [Commands and shortcuts](#commands-and-shortcuts) · [Troubleshooting](#troubleshooting)
 
@@ -239,6 +239,17 @@ Use **~ Invert** on a directed wire when an active-low control needs to drive an
 - Choose **Cross-Hierarchy Trace** from a pin or signal menu to inspect fanin and fanout. Select a hop to open its hierarchy level and reveal the source when available.
 - Choose **Bubble-Up to Top** from an instance pin menu to expose it across intervening wrappers. The operation validates each level before writing the affected YAML and RTL. Save an unsaved draft before bubbling through a subsystem.
 
+## ASIC sign-off and back-end handoff
+
+Open **Views ▾** to inspect the IO Pad Ring, export SDC and UPF intent, or run the Verilator smoke simulation. Select a core signal in the pinout table to focus its port. Use **Diagnostics** to locate affected IPs, ports and wires from the findings list.
+
+- **SDC and UPF.** Chip Composer writes `<top>_constraints.sdc` and `<top>_power.upf` under `handoff/`. Review the generated clocks, asynchronous groups and CDC exceptions before using the SDC in timing analysis. Review the domain assignments, isolation controls and level-shifter rules with the implementation team. The `project.exportSdcUpf` RPC accepts a default clock period and overrides by clock name in nanoseconds.
+- **IO Pad Ring.** The optional `io_pad_ring` YAML block sets `package_name` and a list of `entries`. Each entry specifies `pad_name`, `side`, `pin_number`, `io_type`, and the core `port_name` for signal pads. Use one entry per packed bit such as `ext_irq[0]`. Supply pads use `PWR` or `GND` and omit `port_name`. Optional fields describe the cell, drive current (`drive_ma`), pull, power domain and pinmux alternate functions (`alt_funcs`). With the block omitted, Canvas previews automatic assignments. The export writes wrapper RTL, behavioral IO cells and CSV and Markdown pinouts to `handoff/`.
+- **Smoke simulation.** Verilator and a C++ toolchain build the generated top-level testbench in a temporary directory. The default run drives 40 cycles after reset and reports the clock and reset ports, output count, exit code and elapsed duration. Verilator models two-state logic. The generated SystemVerilog includes optional X/Z checks for use with a four-state simulator.
+- **Review Pack.** The Markdown and standalone HTML reports include the SDC/UPF intent counts and validation findings alongside the IO package and its pad count by side.
+
+The tape-out demo pairs a QFN48 package with `clk_sys` and `clk_peri`, switchable `PD_CORE` at 0.75 V, and always-on `PD_AON` at 1.2 V. [Open the demo walkthrough](../examples/v34_asic_tapeout_demo/README.md)
+
 ## Design rules and Quick Fixes
 
 The backend publishes DRC findings to **Problems** and annotates the related wrapper, spec, or RTL source. Use **Quick Fix...** over a diagnostic to locate it in the canvas or apply a supported action. An applicable finding can also be waived with a reason. **Run Verilator Lint** checks the emitted wrapper with the source files and preprocessing options for the design.
@@ -267,6 +278,8 @@ Focus the IP Canvas for canvas keyboard shortcuts.
 | Shortcut | Action |
 | --- | --- |
 | `⌘F` / `Ctrl+F` | Find an IP, port, or net on the current canvas. |
+| `F` | Fit the canvas to the view. |
+| `1` / `2` / `3` / `4` | Use signal, clock, reset or power colors. |
 | `⌘Z` / `Ctrl+Z` | Undo a canvas edit. |
 | `⌘⇧Z` / `Ctrl+Shift+Z` | Redo a canvas edit. |
 | `Delete` or `Backspace` | Disconnect the selected wire on an editable canvas. |
@@ -284,6 +297,9 @@ Filter the Command Palette by **Chip Composer**.
 | **Smart Auto-Connect** | Apply compatible clock, reset, and bus matches and review skipped connections. |
 | **Generate Wrapper (.v/.sv)** · **Open Spec YAML** | Regenerate the HDL or open the spec behind the canvas. |
 | **Run Verilator Lint** | Lint the wrapper with the project's source and preprocessing options. |
+| **Export SDC & UPF Intent** | Write timing constraints and power intent derived from the open project. |
+| **Export ASIC IO Pad Wrapper & Pinout** | Write the pad wrapper, behavioral pad cells and pinout tables. |
+| **Run Verilator Smoke Simulation** | Run the connectivity smoke testbench and show the result in Canvas. |
 | **Search IP / Port / Net on Canvas** · **Return to Parent Level** | Locate an item or move up in the hierarchy. |
 | **Export Schematic as SVG** · **Export Schematic as PNG** | Export the diagram as a vector or raster image. |
 | **Export Design Review Pack (MD / HTML / SVG)...** | Generate Markdown, standalone HTML, and solid-wire SVG sign-off documentation (also available via the Canvas toolbar). |

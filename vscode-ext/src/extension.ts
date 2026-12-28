@@ -286,6 +286,15 @@ export function activate(context: vscode.ExtensionContext): void {
       await canvas.exportReviewPack();
     }
   });
+  register("socComposer.exportSdcUpf", async () => {
+    if (canvas.projectPath || await openCanvas()) await canvas.exportSdcUpf();
+  });
+  register("socComposer.exportPadWrapper", async () => {
+    if (canvas.projectPath || await openCanvas()) await canvas.exportPadWrapper();
+  });
+  register("socComposer.runSmokeSim", async () => {
+    if (canvas.projectPath || await openCanvas()) await canvas.runSmokeSim();
+  });
   register("socComposer.configureBusTemplates", async () => {
     if (canvas.projectPath || await openCanvas()) {
       await canvas.configureBusTemplates();

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .address_map import AddressRegion
 
 from .bus_templates import BusProtocolTemplate, NamingConvention
+from .io_pad_ring import IoPadRingConfig
 from .models import (
     ConcatBinding,
     Connection,
@@ -47,7 +48,7 @@ class Project:
     _EDITABLE = (
         "instances", "top_ports", "nets", "connections", "waivers", "tie_offs", "concats", "instance_packages",
         "floating_outputs", "top_parameters", "interface_bindings", "bus_templates", "naming_convention",
-        "primitive_filter", "address_map", "power_domains",
+        "primitive_filter", "address_map", "power_domains", "io_pad_ring",
     )
     _COLLECTIONS = {
         "modules": (ModuleDefinition, "module_name"),
@@ -87,6 +88,7 @@ class Project:
         self.primitive_filter: PrimitiveFilterConfig | None = None
         self.address_map: list[AddressRegion] = []
         self.power_domains: list[PowerDomainSpec] = []
+        self.io_pad_ring: IoPadRingConfig | None = None
         self.logs = deque(maxlen=2000)
         self.dirty = False
         self._undo_stack = deque(maxlen=200)
@@ -695,6 +697,8 @@ class Project:
                 (item if isinstance(item, PowerDomainSpec) else PowerDomainSpec.from_dict(item)).to_dict()
                 for item in self.power_domains
             ]
+        if self.io_pad_ring is not None:
+            data["io_pad_ring"] = self.io_pad_ring.to_dict()
         return data
 
     def save(self, path=None):
@@ -776,6 +780,8 @@ class Project:
                     item if isinstance(item, PowerDomainSpec) else PowerDomainSpec.from_dict(item)
                     for item in raw_power_domains
                 ]
+        if (raw_pad_ring := data.get("io_pad_ring")) is not None:
+            project.io_pad_ring = IoPadRingConfig.from_dict(raw_pad_ring)
         if raw_naming is None:
             raw_naming = data.get("naming")
         project.naming_convention = (

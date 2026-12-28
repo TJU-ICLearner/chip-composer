@@ -16,6 +16,7 @@ from rtl_studio.checker.fsm import FsmInfo, extract_project_fsms
 from rtl_studio.checker.power_domain import PowerDomainReport, analyze_power_domains
 from rtl_studio.core.address_map import AddressMapReport, build_address_map_and_matrix
 from rtl_studio.core.connection_engine import ConnectionIndex
+from rtl_studio.core.io_pad_ring import IoPadRingReport, validate_pad_ring
 from rtl_studio.core.models import (
     NetType,
     PortDirection,
@@ -27,6 +28,7 @@ from rtl_studio.core.bus_templates import recognize_interfaces_with_templates, r
 from rtl_studio.core.naming import classify_timing, recognize_interfaces
 from rtl_studio.core.project import INTENTIONAL_NC_REASON, Project
 from rtl_studio.core.sv_interface import parse_interface_port
+from rtl_studio.generator.sdc_upf import SdcUpfResult, build_sdc_upf
 from rtl_studio.schematic.builder import build_schematic_graph
 from rtl_studio.schematic.models import SchematicBlock, SchematicGraph, SchematicPin, SchematicWire
 
@@ -108,6 +110,14 @@ _I18N: dict[str, dict[str, str]] = {
         "col_access": "Access",
         "col_via_bridge": "Via Bridge",
         "pwr_title": "Power Domain & Isolation/Level-Shifter Audit",
+        "sdc_upf_title": "SDC / UPF Intent Summary",
+        "pad_ring_title": "IO Pad Ring Pinout Summary",
+        "intent_counts": "Clocks / Async groups / CDC exceptions",
+        "power_intent_counts": "Power domains / Isolation / Level shifters",
+        "validation": "Validation",
+        "validation_clean": "No issues",
+        "pad_package": "Package",
+        "pad_side_counts": "Pads by side",
         "pwr_domains_title": "Power Domain Inventory",
         "pwr_crossings_title": "Cross-Domain Signal Audit",
         "col_domain": "Power Domain",
@@ -231,6 +241,14 @@ _I18N: dict[str, dict[str, str]] = {
         "col_access": "访问权限",
         "col_via_bridge": "经由桥接",
         "pwr_title": "电源域与隔离/电平转换 (ISO/LS) 审计",
+        "sdc_upf_title": "SDC / UPF 意图摘要",
+        "pad_ring_title": "IO Pad Ring 引脚分配摘要",
+        "intent_counts": "时钟 / 异步组 / CDC 例外",
+        "power_intent_counts": "电源域 / 隔离规则 / 电平转换规则",
+        "validation": "校验",
+        "validation_clean": "无问题",
+        "pad_package": "封装",
+        "pad_side_counts": "各侧引脚数",
         "pwr_domains_title": "电源域清单",
         "pwr_crossings_title": "跨电源域信号审计",
         "col_domain": "电源域",
@@ -476,6 +494,8 @@ class _ReviewFacts:
     endpoint_protocols: dict[str, str]
     address_map_report: AddressMapReport
     power_report: PowerDomainReport
+    intent: SdcUpfResult
+    pad_ring: IoPadRingReport
 
 
 def _extract_regions(project: Project) -> list[dict[str, Any]]:
@@ -889,6 +909,8 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
         endpoint_protocols=endpoint_protocols,
         address_map_report=address_map_report,
         power_report=power_report,
+        intent=build_sdc_upf(project),
+        pad_ring=validate_pad_ring(project, project.io_pad_ring),
     )
 
 
@@ -1307,6 +1329,31 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return lines
 
 
+def _handoff_tables(facts: _ReviewFacts):
+    t = facts.strings
+    intent = facts.intent
+    pads = facts.pad_ring
+    intent_rows = [
+        [t["intent_counts"], f"{intent.clock_count} / {intent.async_group_count} / {intent.cdc_exception_count}"],
+        [t["power_intent_counts"], f"{intent.power_domain_count} / {intent.iso_rule_count} / {intent.ls_rule_count}"],
+    ]
+    intent_rows.extend(
+        [f"{issue.target.upper()} {issue.severity} · {issue.code}", issue.message] for issue in intent.issues
+    )
+    if not intent.issues:
+        intent_rows.append([t["validation"], t["validation_clean"]])
+    pad_status = (
+        f'{pads.summary["errors"]} ERROR / {pads.summary["warnings"]} WARNING / {pads.summary["infos"]} INFO'
+        if pads.issues else t["validation_clean"]
+    )
+    pad_rows = [
+        [t["pad_package"], pads.package_name],
+        [t["pad_side_counts"], " · ".join(f"{side} {len(entries)}" for side, entries in pads.sides.items())],
+        [t["validation"], pad_status],
+    ]
+    return ((t["sdc_upf_title"], intent_rows), (t["pad_ring_title"], pad_rows))
+
+
 def _fsm_table(facts: _ReviewFacts) -> tuple[list[str], list[list[str]]]:
     headings = ("col_module", "fsm_state_var", "fsm_reset_state", "fsm_states", "fsm_transitions", "fsm_findings")
     rows = [
@@ -1721,6 +1768,9 @@ def _render_markdown(project: Project, facts: _ReviewFacts) -> str:
                 )
             )
             lines.append("")
+
+    for title, rows in _handoff_tables(facts):
+        lines.extend([f"## {title}", "", *_md_table([t["col_metric"], t["col_value"]], rows), ""])
 
     # Section 7: Unconnected / Unmapped Port Checklist
     lines.append(f"## {t['sec7_title']}")
@@ -2427,6 +2477,12 @@ def _render_html(facts: _ReviewFacts, svg: str) -> str:
         f'<h3>{_esc_html(t["sec5_2_title"])}</h3>{sec5_2}'
         f'<h3>{_esc_html(t["sec5_3_title"])}</h3>{sec5_3}</section>',
         *(s for s in (addr_section_html, pwr_section_html) if s),
+        *(
+            f'<section class="section"><h2>{_esc_html(title)}</h2>'
+            + _html_table([t["col_metric"], t["col_value"]], [[_esc_html(cell) for cell in row] for row in rows])
+            + "</section>"
+            for title, rows in _handoff_tables(facts)
+        ),
         f'<section class="section"><h2>{_esc_html(t["sec7_title"])}</h2>{sec7_body}</section>',
         f'<footer class="footer">{_esc_html(t["footer_note"])} · {_esc_html(facts.generated_at)}</footer>',
         "</main>",

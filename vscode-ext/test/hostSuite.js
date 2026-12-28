@@ -14,6 +14,9 @@ const commands = [
   "socComposer.importIpxact",
   "socComposer.exportIpxact",
   "socComposer.exportReviewPack",
+  "socComposer.exportSdcUpf",
+  "socComposer.exportPadWrapper",
+  "socComposer.runSmokeSim",
   "socComposer.configureBusTemplates",
 ];
 

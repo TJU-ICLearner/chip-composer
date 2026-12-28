@@ -683,6 +683,7 @@ export interface SmokeSimResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  vcdPath?: string;
 }
 
 export type SdcUpfResult = { sdcPath?: string; upfPath?: string; summary: string; issueCount: number };

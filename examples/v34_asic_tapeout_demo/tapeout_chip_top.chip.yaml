@@ -1,0 +1,198 @@
+# Chip Composer v3.4.0 ASIC Tape-Out Demo
+top: tapeout_chip_top
+language: sv
+ansi: true
+output: tapeout_chip_top.sv
+
+ips:
+  u_cpu:
+    from: [rtl/asic_interfaces.sv, rtl/asic_cpu.sv]
+    top: asic_cpu
+  u_dma:
+    from: [rtl/asic_interfaces.sv, rtl/asic_dma.sv]
+    top: asic_dma
+  u_irq_ctrl:
+    from: rtl/asic_irq_ctrl.sv
+    top: asic_irq_ctrl
+  u_cdc_fifo:
+    from: rtl/asic_cdc_fifo.sv
+    top: asic_cdc_fifo
+  u_uart:
+    from: [rtl/asic_interfaces.sv, rtl/asic_cdc_fifo.sv, rtl/asic_uart.sv]
+    top: asic_uart
+
+top_ports:
+  - {name: clk_sys, dir: INPUT, width: 1}
+  - {name: rst_sys_n, dir: INPUT, width: 1}
+  - {name: clk_peri, dir: INPUT, width: 1}
+  - {name: rst_peri_n, dir: INPUT, width: 1}
+  - {name: ext_irq, dir: INPUT, width: 4}
+  - {name: dma_irq, dir: OUTPUT, width: 1}
+  - {name: uart_tx, dir: OUTPUT, width: 1}
+  - {name: uart_overflow, dir: OUTPUT, width: 1}
+
+# QFN48 pin numbers are grouped counterclockwise. Unlisted positions are reserved.
+io_pad_ring:
+  package_name: QFN48
+  entries:
+    - {pad_name: PAD_VDD_N, side: NORTH, pin_number: 1, io_type: PWR}
+    - {pad_name: PAD_CLK_SYS, port_name: clk_sys, side: NORTH, pin_number: 3, io_type: IN, power_domain: PD_CORE}
+    - {pad_name: PAD_RST_SYS_N, port_name: rst_sys_n, side: NORTH, pin_number: 4, io_type: IN, pull: up, power_domain: PD_CORE}
+    - {pad_name: PAD_CLK_PERI, port_name: clk_peri, side: NORTH, pin_number: 7, io_type: IN, power_domain: PD_AON}
+    - {pad_name: PAD_RST_PERI_N, port_name: rst_peri_n, side: NORTH, pin_number: 8, io_type: IN, pull: up, power_domain: PD_AON}
+    - {pad_name: PAD_VSS_N, side: NORTH, pin_number: 12, io_type: GND}
+    - {pad_name: PAD_VDD_W, side: WEST, pin_number: 13, io_type: PWR}
+    - {pad_name: PAD_EXT_IRQ_0, port_name: "ext_irq[0]", side: WEST, pin_number: 15, io_type: IN, alt_funcs: [GPIO0, WAKE0], power_domain: PD_AON}
+    - {pad_name: PAD_EXT_IRQ_1, port_name: "ext_irq[1]", side: WEST, pin_number: 16, io_type: IN, alt_funcs: [GPIO1], power_domain: PD_AON}
+    - {pad_name: PAD_EXT_IRQ_2, port_name: "ext_irq[2]", side: WEST, pin_number: 17, io_type: IN, power_domain: PD_AON}
+    - {pad_name: PAD_EXT_IRQ_3, port_name: "ext_irq[3]", side: WEST, pin_number: 18, io_type: IN, power_domain: PD_AON}
+    - {pad_name: PAD_VSS_W, side: WEST, pin_number: 24, io_type: GND}
+    - {pad_name: PAD_VDD_S, side: SOUTH, pin_number: 25, io_type: PWR}
+    - {pad_name: PAD_UART_OVERFLOW, port_name: uart_overflow, side: SOUTH, pin_number: 30, io_type: OUT, power_domain: PD_AON}
+    - {pad_name: PAD_VSS_S, side: SOUTH, pin_number: 36, io_type: GND}
+    - {pad_name: PAD_VDD_E, side: EAST, pin_number: 37, io_type: PWR}
+    - {pad_name: PAD_DMA_IRQ, port_name: dma_irq, side: EAST, pin_number: 40, io_type: OUT, power_domain: PD_CORE}
+    - {pad_name: PAD_UART_TX, port_name: uart_tx, side: EAST, pin_number: 43, io_type: OUT, drive_ma: 8, alt_funcs: [GPIO4], power_domain: PD_AON}
+    - {pad_name: PAD_VSS_E, side: EAST, pin_number: 48, io_type: GND}
+
+connect:
+  - clk: TOP:clk_sys -> [u_cpu.clk_sys, u_dma.clk_sys, u_irq_ctrl.clk_sys, u_cdc_fifo.wr_clk]
+  - rst: TOP:rst_sys_n -> [u_cpu.rst_sys_n, u_dma.rst_sys_n, u_irq_ctrl.rst_sys_n, u_cdc_fifo.wr_rst_n]
+  - clk: TOP:clk_peri -> [u_cdc_fifo.rd_clk, u_uart.clk_peri]
+  - rst: TOP:rst_peri_n -> [u_cdc_fifo.rd_rst_n, u_uart.rst_peri_n]
+  - pin: TOP:ext_irq -> u_irq_ctrl.ext_irq
+  # Pin-level bit-slice fanout: 16-bit irq_bus sliced cleanly into CPU [7:0] and DMA [15:8].
+  - pin: u_irq_ctrl.irq_bus -> u_cpu.irq_lo
+    src_slice: "[7:0]"
+  - pin: u_irq_ctrl.irq_bus -> u_dma.irq_hi
+    src_slice: "[15:8]"
+  # Planned CDC & protected power crossing via async FIFO (chip_iso + chip_level_shift).
+  - pin: u_cpu.fifo_tx_data -> u_cdc_fifo.wr_data
+  - pin: u_cpu.fifo_tx_valid -> u_cdc_fifo.wr_valid
+  - pin: u_cdc_fifo.wr_ready -> u_cpu.fifo_tx_ready
+  - pin: u_cdc_fifo.rd_data -> u_uart.fifo_rx_data
+  - pin: u_cdc_fifo.rd_valid -> u_uart.fifo_rx_valid
+  - pin: u_uart.fifo_rx_ready -> u_cdc_fifo.rd_ready
+  # Deliberately exposes unplanned CDC/RDC + unprotected PD_CORE -> PD_AON crossing (1-click sync demo).
+  - pin: u_cpu.raw_alarm -> u_uart.ext_alarm_in
+  - pin: u_dma.dma_irq -> TOP:dma_irq
+  - pin: u_uart.uart_tx -> TOP:uart_tx
+  - pin: u_uart.rx_ovf -> TOP:uart_overflow
+  # DFT scan_mode pins tied off to 1'b0, ready for 1-click DFT Global Broadcast.
+  - tie: u_cpu.scan_mode = 1'b0
+  - tie: u_dma.scan_mode = 1'b0
+
+interfaces:
+  - type: apb_if
+    name: u_apb
+    source: u_cpu.m_apb
+    destination: u_dma.s_apb
+    source_modport: master
+    destination_modport: slave
+  - type: axis_if
+    name: u_axis
+    source: u_dma.m_axis
+    destination: u_uart.s_axis
+    source_modport: master
+    destination_modport: slave
+
+# SystemVerilog interface modports are bound via the interfaces section above.
+waivers:
+  - {rule: UNRESOLVED_TYPE, instance: u_cpu, port: m_apb, reason: Bound via apb_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_cpu, port: m_apb, reason: Bound via apb_if}
+  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: s_apb, reason: Bound via apb_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: s_apb, reason: Bound via apb_if}
+  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: m_axis, reason: Bound via axis_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: m_axis, reason: Bound via axis_if}
+  - {rule: UNRESOLVED_TYPE, instance: u_uart, port: s_axis, reason: Bound via axis_if}
+  - {rule: UNCONNECTED_INOUT, instance: u_uart, port: s_axis, reason: Bound via axis_if}
+
+address_map:
+  - instance_name: u_sram
+    bus_name: axi
+    base_addr: 0x20000000
+    size_bytes: 64KB
+    addr_space: sys_bus
+    access: rw
+    description: On-chip 64KB system SRAM
+  - instance_name: u_uart
+    bus_name: apb
+    base_addr: 0x40000000
+    size_bytes: 4KB
+    addr_space: sys_bus
+    access: rw
+    description: Always-on UART0 peripheral (0x4000_0000, 4KB)
+  - instance_name: u_spi
+    bus_name: apb
+    base_addr: 0x40001000
+    size_bytes: 4KB
+    addr_space: sys_bus
+    access: rw
+    description: Planned SPI0 master peripheral (0x4000_1000, 4KB)
+  - instance_name: u_dma
+    bus_name: s_apb
+    base_addr: 0x40003000
+    size_bytes: 4KB
+    addr_space: sys_bus
+    access: rw
+    description: DMA control registers
+
+power_domains:
+  - name: PD_CORE
+    voltage: 0.75
+    always_on: false
+    instances: [u_cpu, u_dma]
+    description: Switchable 0.75V high-performance core domain
+  - name: PD_AON
+    voltage: 1.2
+    always_on: true
+    instances: [u_irq_ctrl, u_cdc_fifo, u_uart]
+    description: Always-on 1.2V interrupt, CDC bridge, and peripheral domain
+
+regions:
+  - id: core_domain
+    label: Core Domain Subsystem (PD_CORE 0.75V)
+    nodes: [u_cpu, u_dma]
+  - id: aon_bridge
+    label: AON IRQ & CDC Bridge (PD_AON 1.2V)
+    nodes: [u_irq_ctrl, u_cdc_fifo]
+  - id: peri_domain
+    label: Peripheral Domain Subsystem (clk_peri)
+    nodes: [u_uart]
+
+primitive_filter:
+  patterns: [asic_sync_bits]
+
+bus_templates:
+  - name: FIFO_LINK
+    display_name: FIFO Link
+    signal_class: bus_data
+    color_hex: "#0F766E"
+    master_prefixes: [fifo_tx_, rd_]
+    slave_prefixes: [wr_, fifo_rx_]
+    min_match_members: 3
+    members:
+      - role: data
+        aliases: [data]
+        direction_from_master: out
+        required: true
+        width_hint: 8
+      - role: valid
+        aliases: [valid]
+        direction_from_master: out
+        required: true
+        width_hint: 1
+      - role: ready
+        aliases: [ready]
+        direction_from_master: in
+        required: true
+        width_hint: 1
+
+naming:
+  net_template: "{src_inst}_{src_port}"
+  header_template: "============================================================\n{company} | {author}\n{top_name} ({hdl_lang}) | Chip Composer v3.4.0\n============================================================"
+  author: ASIC Integration Team
+  company: Chip Composer
+  indent_spaces: 2
+  port_align: true
+  signal_prefix: "w_"

@@ -8,5 +8,8 @@
   "command.importIpxact": "导入 IEEE 1685 IP-XACT XML...",
   "command.exportIpxact": "导出 IEEE 1685 IP-XACT XML...",
   "command.exportReviewPack": "导出设计评审包 (MD / HTML / SVG)...",
+  "command.exportSdcUpf": "导出 SDC 时序与 UPF 电源意图",
+  "command.exportPadWrapper": "导出 ASIC IO Pad 封装与引脚表",
+  "command.runSmokeSim": "运行 Verilator 顶层 Smoke 仿真",
   "command.configureBusTemplates": "配置自定义总线模板与团队命名规范"
 }

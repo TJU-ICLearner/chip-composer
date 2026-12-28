@@ -138,7 +138,7 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   const nlsEn = require("../package.nls.json");
   const nlsZh = require("../package.nls.zh-cn.json");
   const lock = require("../package-lock.json");
-  assert.equal(pkg.version, "3.3.0");
+  assert.equal(pkg.version, "3.4.0");
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[""].version, pkg.version);
   assert.equal(pkg.name, "chip-composer");
@@ -161,6 +161,17 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   assert.ok(nlsEn["command.exportIpxact"] && nlsZh["command.exportIpxact"]);
   assert.ok(nlsEn["command.exportReviewPack"] && nlsZh["command.exportReviewPack"]);
   assert.ok(nlsEn["command.configureBusTemplates"] && nlsZh["command.configureBusTemplates"]);
+  const handoffTitles = {
+    exportSdcUpf: ["Export SDC & UPF Intent", "导出 SDC 时序与 UPF 电源意图"],
+    exportPadWrapper: ["Export ASIC IO Pad Wrapper & Pinout", "导出 ASIC IO Pad 封装与引脚表"],
+    runSmokeSim: ["Run Verilator Smoke Simulation", "运行 Verilator 顶层 Smoke 仿真"],
+  };
+  for (const [action, [en, zh]] of Object.entries(handoffTitles)) {
+    assert.deepEqual(pkg.contributes.commands.find(({ command }) => command === `socComposer.${action}`),
+      { command: `socComposer.${action}`, title: `%command.${action}%`, category: "Chip Composer" });
+    assert.equal(nlsEn[`command.${action}`], en);
+    assert.equal(nlsZh[`command.${action}`], zh);
+  }
 
   const explorerMenu = pkg.contributes.menus["explorer/context"];
   assert.deepEqual(explorerMenu.map((entry) => entry.command), [
@@ -335,4 +346,14 @@ test("v2.4 IP-XACT, Review Pack, and Custom Bus Template commands route cleanly"
     ["exportReviewPack"],
     ["configureBusTemplates"],
   ]);
+});
+
+test("v3.4 tape-out commands open the project and delegate to CanvasPanel", async (t) => {
+  const calls = [];
+  const actions = ["exportSdcUpf", "exportPadWrapper", "runSmokeSim"];
+  for (const action of actions) t.mock.method(CanvasPanel.prototype, action, async () => { calls.push(action); });
+  const { handlers, opened } = activateCommands(t, {});
+  for (const action of actions) await handlers.get(`socComposer.${action}`)();
+  assert.deepEqual(opened, [acceptance]);
+  assert.deepEqual(calls, actions);
 });

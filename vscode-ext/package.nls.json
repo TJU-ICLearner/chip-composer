@@ -8,5 +8,8 @@
   "command.importIpxact": "Import IEEE 1685 IP-XACT XML...",
   "command.exportIpxact": "Export IEEE 1685 IP-XACT XML...",
   "command.exportReviewPack": "Export Design Review Pack (MD / HTML / SVG)...",
+  "command.exportSdcUpf": "Export SDC & UPF Intent",
+  "command.exportPadWrapper": "Export ASIC IO Pad Wrapper & Pinout",
+  "command.runSmokeSim": "Run Verilator Smoke Simulation",
   "command.configureBusTemplates": "Configure Custom Bus Templates & Team Naming"
 }

@@ -454,12 +454,16 @@ def build_sdc_upf(
     return SdcUpfResult(sdc, upf, **sdc_counts, **upf_counts, issues=sdc_issues + upf_issues)
 
 
-def write_sdc_upf(project: Project, output_dir: str | Path, **kwargs) -> dict[str, Path]:
+def write_sdc_upf(
+    project: Project, output_dir: str | Path, *, result: SdcUpfResult | None = None,
+    clock_periods_ns: dict[str, float] | None = None, default_period_ns: float = 10.0,
+) -> dict[str, Path]:
     """Write both intent files to an output directory, returning their paths."""
     top = project.settings.top_module_name
     if not _SIMPLE_NAME.fullmatch(top):
         raise ValueError(f"Invalid top module name {top!r}")
-    result = build_sdc_upf(project, **kwargs)
+    if result is None:
+        result = build_sdc_upf(project, clock_periods_ns=clock_periods_ns, default_period_ns=default_period_ns)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = {"sdc": output_dir / f"{top}_constraints.sdc", "upf": output_dir / f"{top}_power.upf"}

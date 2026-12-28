@@ -15,6 +15,47 @@ const defaultVenvPython = process.platform === "win32"
 const python = process.env.SOC_COMPOSER_TEST_PYTHON || process.env.RTL_STITCH_TEST_PYTHON
   || (existsSync(defaultVenvPython) ? defaultVenvPython : undefined);
 
+test("v3.4 tape-out demo exports SDC/UPF and pad files and runs 40 Verilator smoke cycles over JSON-RPC",
+  { timeout: 90_000 }, async (t) => {
+    const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v34-rpc-"));
+    const demo = join(workspace, "v34_asic_tapeout_demo");
+    await cp(join(repo, "examples", "v34_asic_tapeout_demo"), demo, { recursive: true });
+    const filePath = join(demo, "tapeout_chip_top.chip.yaml");
+    const rpc = new RpcClient({ cwd: demo, pythonPath: python, log: (line) => t.diagnostic(line) });
+    t.after(async () => {
+      rpc.dispose();
+      await rm(workspace, { recursive: true, force: true });
+    });
+
+    const capabilities = await rpc.request("backend.capabilities", {});
+    for (const method of ["project.exportSdcUpf", "project.exportPadWrapper", "project.runSmokeSim"]) {
+      assert.ok(capabilities.methods.includes(method));
+    }
+    const { state } = await rpc.request("project.load", { filePath });
+    assert.equal(state.ioPadRing.packageName, "QFN48");
+    assert.equal(state.ioPadRing.summary.totalPads, 19);
+    assert.deepEqual(state.ioPadRing.sides.WEST.find((pad) => pad.pinNumber === 15).altFuncs, ["GPIO0", "WAKE0"]);
+    const timing = await rpc.request("project.exportSdcUpf", { filePath, clockPeriodsNs: { clk_peri: 25 } });
+    assert.equal(timing.clockCount, 2);
+    assert.equal(timing.powerDomainCount, 2);
+    assert.ok(timing.issues.some(({ code }) => code === "SDC_UNPLANNED_CDC_TODO"));
+    assert.match(await readFile(timing.sdcPath, "utf8"), /-period 25\b/);
+    assert.match(await readFile(timing.upfPath, "utf8"), /create_power_domain PD_AON/);
+    const pads = await rpc.request("project.exportPadWrapper", { filePath });
+    assert.deepEqual(pads.report, state.ioPadRing);
+    const files = [pads.padWrapperPath, pads.padCellsPath, pads.pinoutCsvPath, pads.pinoutMdPath];
+    for (const file of files) assert.ok((await stat(file)).size > 0, basename(file));
+
+    const sourceEntries = (await readdir(demo, { recursive: true })).sort();
+    const smoke = await rpc.request("project.runSmokeSim", { filePath, cycles: 40, resetCycles: 6 }, 75_000);
+    assert.ok(smoke.passed, `${smoke.summary}\n${smoke.stderr}`);
+    assert.equal(smoke.exitCode, 0);
+    assert.equal(smoke.cyclesRun, 40);
+    assert.deepEqual(smoke.clocksDriven, ["clk_sys", "clk_peri"]);
+    assert.match(smoke.stdout, /SMOKE_PASS cycles=40 outputs=3/);
+    assert.deepEqual((await readdir(demo, { recursive: true })).sort(), sourceEntries);
+  });
+
 test("v3.1 RPC round-trips all four P0 actions through the Python backend", { timeout: 60_000 }, async (t) => {
   const { subsys, request } = await subsystemProject(t);
   const trace = await request("traceCrossHierarchy", { endpointOrNet: "u_ctrl.mem_req", levelPath: ["u_dma"] });

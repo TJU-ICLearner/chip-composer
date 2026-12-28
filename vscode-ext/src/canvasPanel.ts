@@ -17,7 +17,7 @@ import type {
   BusProtocolTemplate, CanvasState, CanvasTheme, DiagramFormat, FileKind, HierarchyContext, HierarchyNode,
   HostMessage, InspectHierarchyResponse, Choice, Doc, Issue, Language, MutationResponse, NamingConvention, Plan,
   ProjectResult, RequestContext, RpcMethods, ScanProgress, Scope, SessionContext, SessionMode, SmartSession, Snapshot,
-  ThemeSetting, VerilatorResult, WidthMismatchResult, WorkspaceScanResult,
+  SmokeSimResult, ThemeSetting, VerilatorResult, WidthMismatchResult, WorkspaceScanResult,
 } from "./types";
 
 interface ProjectSnapshot {
@@ -818,6 +818,84 @@ export class CanvasPanel implements vscode.Disposable {
       const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(result.markdownPath));
       await vscode.window.showTextDocument(doc, { preview: false });
     }
+  }
+
+  private async tapeoutSource(expected?: SessionContext) {
+    this.assertContext(expected);
+    const project = this.requireActiveProject(this.activeProject?.uri.fsPath);
+    if (this.reportReadonly(true)) {
+      throw new Error(this.language === "zh"
+        ? "请打开可编辑的 Chip Composer 项目。"
+        : "Open an editable Chip Composer project for this action.");
+    }
+    return { project, params: { filePath: project.uri.fsPath, text: await this.readSpec(project) } };
+  }
+
+  async exportSdcUpf(): Promise<void> {
+    const expected = this.context;
+    const result = await this.enqueue(async () => {
+      const { project, params } = await this.tapeoutSource(expected);
+      const result = await project.rpc.request("project.exportSdcUpf", params);
+      const summary = this.language === "zh"
+        ? `${result.clockCount} 个时钟，${result.powerDomainCount} 个电源域` : result.summary;
+      this.view.post({ type: "sdcUpfResult", payload: {
+        sdcPath: result.sdcPath, upfPath: result.upfPath, summary, issueCount: result.issues.length,
+      } });
+      return result;
+    });
+    await this.showHandoffFiles(
+      this.language === "zh" ? "已导出 SDC 时序与 UPF 电源意图" : "Exported SDC timing and UPF power intent",
+      [
+        [this.language === "zh" ? "打开 SDC" : "Open SDC", result.sdcPath],
+        [this.language === "zh" ? "打开 UPF" : "Open UPF", result.upfPath],
+      ],
+    );
+  }
+
+  async exportPadWrapper(): Promise<void> {
+    const expected = this.context;
+    const result = await this.enqueue(async () => {
+      const { project, params } = await this.tapeoutSource(expected);
+      return project.rpc.request("project.exportPadWrapper", params);
+    });
+    await this.showHandoffFiles(
+      this.language === "zh" ? "已导出 ASIC IO Pad 封装与引脚表" : "Exported ASIC IO pad wrapper and pinout",
+      [
+        [this.language === "zh" ? "打开封装 RTL" : "Open Pad Wrapper", result.padWrapperPath],
+        [this.language === "zh" ? "打开引脚表" : "Open Pinout", result.pinoutMdPath],
+      ],
+    );
+  }
+
+  private async showHandoffFiles(message: string, files: [label: string, path: string][]): Promise<void> {
+    const choice = await vscode.window.showInformationMessage(message, ...files.map(([label]) => label));
+    const file = files.find(([label]) => label === choice);
+    if (file) {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file[1]));
+      await vscode.window.showTextDocument(doc, { preview: false });
+    }
+  }
+
+  async runSmokeSim(): Promise<void> {
+    const expected = this.context;
+    const view = this.view;
+    await this.enqueue(async () => {
+      let payload: SmokeSimResult;
+      try {
+        const { project, params } = await this.tapeoutSource(expected);
+        payload = await project.rpc.request("project.runSmokeSim", params);
+      } catch (error) {
+        payload = {
+          passed: false, exitCode: null, topModule: this.activeState?.topModule ?? "",
+          cyclesRun: 0, clocksDriven: [], resetsDriven: [], outputsChecked: 0,
+          summary: errorMessage(error), stdout: "", stderr: "", durationMs: 0,
+        };
+      }
+      this.output.appendLine([payload.summary, payload.stdout, payload.stderr].filter(Boolean).join("\n"));
+      if (view === this.view && (!expected || sameContext(expected, this.context))) {
+        view.post({ type: "smokeSimResult", payload });
+      }
+    });
   }
 
   async configureBusTemplates(): Promise<void> {
@@ -1974,7 +2052,8 @@ export class CanvasPanel implements vscode.Disposable {
     const request = this.requestContext(message);
     const ctx = request?.ctx;
     const versioned = !["ready", "cancelOpen", "toggleLanguage", "toggleTheme", "revealSource", "drillDown",
-      "navigateBreadcrumb", "toggleBundle", "openYaml", "runVerilator", "exportDiagram", "exportReviewPack"].includes(message.type);
+      "navigateBreadcrumb", "toggleBundle", "openYaml", "runVerilator", "exportDiagram", "exportReviewPack",
+      "exportSdcUpf", "exportPadWrapper", "runSmokeSim"].includes(message.type);
     if (this.viewVersions.get(this.view) === 1 && versioned && !request) throw new Error("Refresh the canvas to obtain the current session context.");
     this.assertContext(ctx);
     switch (message.type) {
@@ -2094,6 +2173,15 @@ export class CanvasPanel implements vscode.Disposable {
         break;
       case "exportReviewPack":
         await this.exportReviewPack(message.payload);
+        break;
+      case "exportSdcUpf":
+        await this.exportSdcUpf();
+        break;
+      case "exportPadWrapper":
+        await this.exportPadWrapper();
+        break;
+      case "runSmokeSim":
+        await this.runSmokeSim();
         break;
       case "toggleTheme":
         if (message.theme === "light" || message.theme === "dark") await this.toggleTheme(message.theme);

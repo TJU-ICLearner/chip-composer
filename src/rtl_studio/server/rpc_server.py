@@ -14,7 +14,7 @@ import tempfile
 from collections import OrderedDict
 from contextvars import ContextVar
 from copy import copy, deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
@@ -37,6 +37,7 @@ from rtl_studio.core.dft_wiring import broadcast_dft_signal, discover_dft_pins
 from rtl_studio.core.hierarchy_ops import (
     _FileEdits, apply_bubble_up_to_top, plan_bubble_up_to_top, trace_signal_across_hierarchy,
 )
+from rtl_studio.core.io_pad_ring import auto_generate_pad_ring, validate_pad_ring
 from rtl_studio.core.models import (
     ConnectionStatus, InstanceStatus, NetType, PortDirection, WidthMapping, parse_endpoint_ref,
 )
@@ -47,7 +48,10 @@ from rtl_studio.core.smart_wiring import (
 from rtl_studio.core.sv_interface import connect_interface, disconnect_interface, parse_interface_port
 from rtl_studio.core.table_io import export_connection_table, import_connection_table
 from rtl_studio.generator.ipxact_export import _infer_project_bus_interfaces, write_project_ipxact
+from rtl_studio.generator.pad_wrapper import write_pad_ring_pack
 from rtl_studio.generator.review_pack import ReviewPackOptions, build_review_pack, write_review_pack
+from rtl_studio.generator.sdc_upf import build_sdc_upf, write_sdc_upf
+from rtl_studio.generator.smoke_tb import SmokeTbOptions, run_smoke_simulation
 from rtl_studio.generator.surgical_patch import apply_project_surgical_patch
 from rtl_studio.generator.verilator import run_verilator_lint, verilator_version
 from rtl_studio.generator.wrapper_gen import GenerationOptions, normalize_output_path
@@ -60,7 +64,7 @@ from rtl_studio.parser.sync_diff import apply_ip_sync_migrations, compute_ip_syn
 from .protocol import (
     build_canvas_state, instance_package, resolve_bus_groups,
     serialize_address_map, serialize_arch_diff, serialize_clock_reset_trees,
-    serialize_dft_pins, serialize_git_refs, serialize_power_report,
+    serialize_dft_pins, serialize_git_refs, serialize_pad_ring, serialize_power_report,
 )
 from .smart_session import (
     RpcError as _RpcError, apply_stitch, inspect_targets, open_smart, prepare_save_as, project_inputs,
@@ -1683,6 +1687,79 @@ def _export_ipxact(
     }
 
 
+def _handoff_directory(loaded, output_dir, filenames):
+    project = loaded.project
+    base = loaded.yaml_path.parent
+    directory = (base / (output_dir or "handoff")).resolve()
+    protected = {
+        loaded.yaml_path, wrapper_path(project),
+        *map(Path, project.ordered_rtl_files()),
+        *map(Path, project.source_fingerprints),
+        *map(Path, project.settings.filelists),
+    }
+    for name in filenames:
+        target = (directory / name).resolve()
+        if target in protected:
+            raise ValueError(f"Handoff export would overwrite a project file: {target}")
+    return directory
+
+
+def _export_sdc_upf(filePath, outputDir=None, clockPeriodsNs=None, defaultPeriodNs=10.0, text=None):
+    loaded, _ = _loaded(filePath, text)
+    project = loaded.project
+    top = project.settings.top_module_name
+    if clockPeriodsNs is not None and not isinstance(clockPeriodsNs, dict):
+        raise ValueError("clockPeriodsNs must be an object keyed by clock name")
+    directory = _handoff_directory(loaded, outputDir, (f"{top}_constraints.sdc", f"{top}_power.upf"))
+    result = build_sdc_upf(project, clock_periods_ns=clockPeriodsNs, default_period_ns=defaultPeriodNs)
+    paths = write_sdc_upf(project, directory, result=result)
+    return {
+        "outputDir": str(directory), "sdcPath": str(paths["sdc"]), "upfPath": str(paths["upf"]),
+        "clockCount": result.clock_count, "asyncGroupCount": result.async_group_count,
+        "cdcExceptionCount": result.cdc_exception_count, "powerDomainCount": result.power_domain_count,
+        "isoRuleCount": result.iso_rule_count, "lsRuleCount": result.ls_rule_count,
+        "issues": [issue.to_dict() for issue in result.issues],
+        "summary": f"{result.clock_count} clocks, {result.power_domain_count} power domains",
+    }
+
+
+def _export_pad_wrapper(filePath, outputDir=None, packageName=None, text=None):
+    loaded, _ = _loaded(filePath, text)
+    project = loaded.project
+    top = project.settings.top_module_name
+    config = project.io_pad_ring or auto_generate_pad_ring(project)
+    if packageName is not None:
+        if not isinstance(packageName, str) or not packageName.strip():
+            raise ValueError("packageName must be a nonempty string")
+        config = replace(config, package_name=packageName)
+    directory = _handoff_directory(loaded, outputDir, (
+        f"{top}_pad_top.sv", "asic_io_pads.sv", f"{top}_pinout.csv", f"{top}_pinout.md",
+    ))
+    paths = write_pad_ring_pack(project, directory, config)
+    return {
+        "outputDir": str(directory), "padWrapperPath": str(paths["wrapper"]),
+        "padCellsPath": str(paths["pad_cells"]), "pinoutCsvPath": str(paths["pinout_csv"]),
+        "pinoutMdPath": str(paths["pinout_md"]), "report": serialize_pad_ring(validate_pad_ring(project, config)),
+    }
+
+
+def _run_smoke_sim(filePath, cycles=40, resetCycles=5, checkUnknowns=True, traceVcd=False, text=None):
+    if type(checkUnknowns) is not bool or type(traceVcd) is not bool:
+        raise ValueError("checkUnknowns and traceVcd must be booleans")
+    loaded, _ = _loaded(filePath, text)
+    result = run_smoke_simulation(loaded.project, options=SmokeTbOptions(
+        cycles=cycles, reset_cycles=resetCycles, check_unknowns=checkUnknowns, trace_vcd=traceVcd,
+    ))
+    return {
+        "passed": result.passed, "exitCode": result.exit_code, "topModule": result.top_module,
+        "cyclesRun": result.cycles_run, "clocksDriven": result.clocks_driven,
+        "resetsDriven": result.resets_driven, "outputsChecked": result.outputs_checked,
+        "summary": result.summary, "stdout": result.stdout, "stderr": result.stderr,
+        "durationMs": result.duration_ms,
+        **({"vcdPath": result.vcd_path} if result.vcd_path else {}),
+    }
+
+
 def _export_review_pack(
     filePath,
     outputDir=None,
@@ -1864,6 +1941,9 @@ _METHODS = {
     "project.importIpxact": _import_ipxact,
     "project.exportIpxact": _export_ipxact,
     "project.exportReviewPack": _export_review_pack,
+    "project.exportSdcUpf": _export_sdc_upf,
+    "project.exportPadWrapper": _export_pad_wrapper,
+    "project.runSmokeSim": _run_smoke_sim,
     "project.computeArchDiff": _compute_arch_diff,
     "project.listGitRefs": _list_git_refs,
 }

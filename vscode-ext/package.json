@@ -2,7 +2,7 @@
   "name": "chip-composer",
   "displayName": "Chip Composer",
   "description": "Digital IC and ASIC RTL integration workbench for VS Code",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "publisher": "tju-iclearner",
   "license": "MIT",
   "engines": {
@@ -74,6 +74,9 @@
       { "command": "socComposer.importIpxact", "title": "%command.importIpxact%", "category": "Chip Composer" },
       { "command": "socComposer.exportIpxact", "title": "%command.exportIpxact%", "category": "Chip Composer" },
       { "command": "socComposer.exportReviewPack", "title": "%command.exportReviewPack%", "category": "Chip Composer" },
+      { "command": "socComposer.exportSdcUpf", "title": "%command.exportSdcUpf%", "category": "Chip Composer" },
+      { "command": "socComposer.exportPadWrapper", "title": "%command.exportPadWrapper%", "category": "Chip Composer" },
+      { "command": "socComposer.runSmokeSim", "title": "%command.runSmokeSim%", "category": "Chip Composer" },
       { "command": "socComposer.configureBusTemplates", "title": "%command.configureBusTemplates%", "category": "Chip Composer" },
       { "command": "socComposer.searchCanvas", "title": "Search IP / Port / Net on Canvas", "category": "Chip Composer" },
       { "command": "socComposer.generateWrapper", "title": "Generate Wrapper (.v/.sv)", "category": "Chip Composer" },

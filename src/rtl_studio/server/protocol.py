@@ -14,6 +14,7 @@ from rtl_studio.core.arch_diff import list_git_refs_for_spec
 from rtl_studio.core.bit_slice import connection_slices, has_pin_slice_binding, slice_mapping_pad
 from rtl_studio.core.bus_templates import resolve_bus_templates, resolve_naming_convention
 from rtl_studio.core.dft_wiring import discover_dft_pins
+from rtl_studio.core.io_pad_ring import IoPadRingReport, validate_pad_ring
 from rtl_studio.core.models import (
     ConnectionStatus, InstanceStatus, NetStatus, NetType, PortDirection, WidthMapping, parse_endpoint_ref,
 )
@@ -460,6 +461,32 @@ def serialize_power_crossing(crossing) -> dict:
         "needsLs": crossing.needs_ls,
         "classification": crossing.classification,
         **({"protectedKind": crossing.protected_kind} if crossing.protected_kind else {}),
+    }
+
+
+def serialize_pad_ring(report: IoPadRingReport) -> dict:
+    def entry_payload(entry):
+        return {
+            "pinNumber": entry.pin_number, "side": entry.side, "padName": entry.pad_name,
+            "portName": entry.port_name, "padCell": entry.pad_cell, "ioType": entry.io_type,
+            "driveMa": entry.drive_ma, "pull": entry.pull, "powerDomain": entry.power_domain,
+            "altFuncs": list(entry.alt_funcs),
+        }
+
+    return {
+        "packageName": report.package_name,
+        "entries": [entry_payload(entry) for entry in report.entries],
+        "sides": {side: [entry_payload(entry) for entry in entries] for side, entries in report.sides.items()},
+        "issues": [
+            {"code": issue.code, "severity": issue.severity, "message": issue.message,
+             "padName": issue.pad_name, "pinNumber": issue.pin_number}
+            for issue in report.issues
+        ],
+        "summary": {
+            "totalPads": report.summary["total_pads"], "signalPads": report.summary["signal_pads"],
+            "powerPads": report.summary["power_pads"], "groundPads": report.summary["ground_pads"],
+            **{key: report.summary[key] for key in ("errors", "warnings", "infos")},
+        },
     }
 
 
@@ -1126,6 +1153,7 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
         "clockResetTrees": serialize_clock_reset_trees(canvas.clock_reset_trees),
         "addressMap": serialize_address_map(canvas.address_map),
         "powerSummary": serialize_power_summary(canvas.power),
+        "ioPadRing": serialize_pad_ring(validate_pad_ring(project, project.io_pad_ring)),
         "dftPins": serialize_dft_pins(canvas.dft_pins),
         "language": "sv" if language == "systemverilog" else language, "yamlPath": spec_path,
         "wrapperPath": rtl_path, "wrapperCode": loaded.wrapper_code,

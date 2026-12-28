@@ -996,7 +996,7 @@ it('filters active diagnostics and pans to the exact wire and IP with a temporar
   fireEvent.click(within(dialog()).getByRole('button', { name: /APB fault requires review/ }));
   await waitFor(() => expect(path()?.parentElement?.querySelector('.canvas-wire-focus[stroke-dasharray="none"]')).toBeTruthy());
   await waitFor(() => expect(viewport()).not.toBe(before));
-  fireEvent.click(pill());
+  expect(within(dialog()).getByRole('combobox', { name: 'Filter diagnostics' })).toBeTruthy();
   fireEvent.change(within(dialog()).getByRole('combobox', { name: 'Filter diagnostics' }), { target: { value: 'FSM' } });
   fireEvent.click(within(dialog()).getByRole('button', { name: /FSM_UNREACHABLE_STATE/ }));
   expect(container.querySelector('.canvas-node-focus[data-id="u_gpio"]')).toBeTruthy();

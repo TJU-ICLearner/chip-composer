@@ -1494,3 +1494,69 @@ test("v3.3 CanvasPanel forwards portOrder/edgeWaypoints in layout-only saveLayou
   assert.equal(diffMsg.requestId, "req-diff");
   assert.deepEqual(diffMsg.payload, archDiffPayload);
 });
+
+test("v3.4 CanvasPanel forwards tape-out actions and opens localized export links", async (t) => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-v34-panel-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const yamlPath = join(directory, "tapeout.chip.yaml");
+  const wrapperPath = join(directory, "tapeout.sv");
+  const sdcPath = join(directory, "tapeout_constraints.sdc");
+  const upfPath = join(directory, "tapeout_power.upf");
+  const padWrapperPath = join(directory, "tapeout_pad_top.sv");
+  const pinoutMdPath = join(directory, "tapeout_pinout.md");
+  const yamlText = "top: tapeout\nlanguage: sv\n";
+  const wrapperCode = "module tapeout; endmodule\n";
+  await Promise.all([writeFile(yamlPath, yamlText), writeFile(wrapperPath, wrapperCode),
+    writeFile(upfPath, "# IEEE 1801 UPF 2.1"), writeFile(padWrapperPath, wrapperCode)]);
+
+  const { shown } = mockWorkbench();
+  const notifications = [];
+  vscode.window.showInformationMessage = async (text, ...labels) => {
+    notifications.push([text, labels]);
+    return labels.includes("打开 UPF") ? "打开 UPF" : "打开封装 RTL";
+  };
+  const posted = [];
+  const calls = [];
+  const smokeResult = {
+    passed: true, exitCode: 0, topModule: "tapeout", cyclesRun: 40, clocksDriven: ["clk_sys", "clk_peri"],
+    resetsDriven: ["rst_sys_n"], outputsChecked: 3, summary: "Smoke simulation passed", stdout: "SMOKE_PASS",
+    stderr: "", durationMs: 42,
+  };
+  const panel = new CanvasPanel(vscode.Uri.file(directory), { setLanguage() {}, setProject() {} },
+    { clear() {}, update() {} }, { appendLine() {} }, () => {});
+  t.after(() => panel.dispose());
+  panel.view.open = async () => {};
+  panel.view.post = (message) => { posted.push(message); };
+  panel.view.setTitle = () => {};
+  panel.client = () => ({
+    async request(method, params) {
+      calls.push([method, params]);
+      if (method === "project.exportSdcUpf") return {
+        sdcPath, upfPath, clockCount: 2, powerDomainCount: 2, summary: "2 clocks, 2 power domains", issues: [],
+      };
+      if (method === "project.exportPadWrapper") return { padWrapperPath, pinoutMdPath };
+      if (method === "project.runSmokeSim") return smokeResult;
+      return {
+        yamlText, inputPaths: [yamlPath], lossless: true,
+        state: { protocolVersion: 2, topModule: "tapeout", language: "sv", yamlPath, wrapperPath, wrapperCode,
+          stats: { drcErrors: 0, drcWarnings: 0 }, ipTree: [], nodes: [], edges: [], drcFindings: [],
+          lineIndex: { yaml: {}, verilog: {} } },
+      };
+    },
+  });
+
+  await panel.open(vscode.Uri.file(yamlPath));
+  await panel.handleMessage({ type: "ready", api: 1 });
+  await panel.handleMessage({ type: "toggleLanguage", language: "zh" });
+  for (const type of ["exportSdcUpf", "exportPadWrapper", "runSmokeSim"]) {
+    await panel.handleMessage({ type });
+    assert.deepEqual(calls.find(([method]) => method === `project.${type}`)?.[1], { filePath: yamlPath, text: yamlText });
+  }
+  assert.deepEqual(notifications.map(([, labels]) => labels), [["打开 SDC", "打开 UPF"], ["打开封装 RTL", "打开引脚表"]]);
+  assert.deepEqual(shown.map(({ editor }) => editor.document.uri.fsPath), [wrapperPath, upfPath, padWrapperPath]);
+  const sdc = posted.find(({ type }) => type === "sdcUpfResult");
+  assert.equal(sdc.payload.summary, "2 个时钟，2 个电源域");
+  assert.equal(sdc.payload.upfPath, upfPath);
+  assert.equal(sdc.payload.issueCount, 0);
+  assert.deepEqual(posted.find(({ type }) => type === "smokeSimResult").payload, smokeResult);
+});

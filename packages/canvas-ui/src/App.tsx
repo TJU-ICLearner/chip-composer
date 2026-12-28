@@ -258,7 +258,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     return true;
   }, [bridge, language, markerPrefix]);
 
-  const closePopovers = useCallback(() => {
+  const closePopovers = useCallback((keep?: 'ioPadRing' | 'diagnostics') => {
     setMenu(undefined);
     setSyncInsert(undefined);
     setBitSlice(undefined);
@@ -268,8 +268,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     setInstanceEditor(undefined);
     setConcatEndpoint(undefined);
     setFsmNodeId(undefined);
-    setSignoffView(undefined);
-    setDiagnosticsOpen(false);
+    setSignoffView((view) => keep === 'ioPadRing' && view === 'ioPadRing' ? view : undefined);
+    if (keep !== 'diagnostics') setDiagnosticsOpen(false);
     setSearchOpen(false);
     setSyncDiffOpen(false);
     setCanvasMenu(undefined);
@@ -781,7 +781,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   function editTieOff(pin: PinPort, x: number, y: number) {
     if (readOnly) return;
     const { endpoint, portName, width, tieOff } = pin;
-    closePopovers();
+    closePopovers('ioPadRing');
     setTiePrompt({ endpoint, portName, width, tieOff, ...canvasAnchor(root.current, { x, y }) });
   }
 
@@ -1412,8 +1412,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     if (anchor) setMenu({ edgeId: hit.edgeId, anchor });
   }
 
-  function focusDiagnostic(target: DiagnosticTarget) {
-    closePopovers();
+  function focusDiagnostic(target: DiagnosticTarget, keep?: 'diagnostics') {
+    closePopovers(keep);
     if ('padRing' in target) {
       setSignoffView('ioPadRing');
       return;
@@ -1681,7 +1681,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         </div>
         {state && <DiagnosticsPill issues={diagnostics} language={language} open={diagnosticsOpen} aboveMinimap={minimapOpen}
           onClick={() => { closePopovers(); setDiagnosticsOpen(!diagnosticsOpen); }} />}
-        {diagnosticsOpen && <DiagnosticsDrawer issues={diagnostics} language={language} onFocus={focusDiagnostic}
+        {diagnosticsOpen && <DiagnosticsDrawer issues={diagnostics} language={language}
+          onFocus={(target) => focusDiagnostic(target, 'diagnostics')}
           onClose={() => setDiagnosticsOpen(false)} />}
         {signoffView === 'ioPadRing' && <IoPadRingDrawer report={state?.ioPadRing} topModule={state?.topModule ?? ''} language={language}
           onClose={() => setSignoffView(undefined)} onExport={() => bridge.post({ type: 'exportPadWrapper' })}

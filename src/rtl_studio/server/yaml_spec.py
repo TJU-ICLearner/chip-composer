@@ -17,6 +17,7 @@ from pyslang import ast, syntax
 from rtl_studio.checker.drc import DrcChecker, DrcReport
 from rtl_studio.checker.power_domain import PowerDomainSpec
 from rtl_studio.core.address_map import AddressRegion
+from rtl_studio.core.io_pad_ring import DEFAULT_PAD_CELLS, PAD_SIDES, IoPadRingConfig
 from rtl_studio.core.bit_slice import connection_slices, encode_slice_mapping, has_pin_slice_binding, parse_bit_slice, slice_mapping_pad
 from rtl_studio.core.bus_templates import (
     BusMemberTemplate, BusProtocolTemplate, NamingConvention, TeamConventions,
@@ -533,6 +534,33 @@ def _mapping(node):
     if not isinstance(node.value, dict):
         raise ValueError(f"Line {node.line}: expected a mapping")
     return node.plain()
+
+
+def _parse_io_pad_ring(node):
+    data = _mapping(node)
+    entries = data.get("entries", [])
+    if not isinstance(entries, list):
+        raise ValueError(f"Line {node.line}: io_pad_ring.entries must be a sequence")
+    if "package_name" in data and (not isinstance(data["package_name"], str) or not data["package_name"].strip()):
+        raise ValueError(f"Line {node.line}: io_pad_ring.package_name must be a nonempty string")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"Line {node.line}: io_pad_ring entries must be mappings")
+        if entry.get("side") not in PAD_SIDES or entry.get("io_type") not in DEFAULT_PAD_CELLS:
+            raise ValueError(f"Line {node.line}: io_pad_ring entry requires a valid side and io_type")
+        if not isinstance(entry.get("pad_name"), str) or not entry["pad_name"].strip():
+            raise ValueError(f"Line {node.line}: io_pad_ring entry requires a pad_name")
+        entry["port_name"] = entry.get("port_name")
+        if entry["port_name"] in ("", "null", "~"):
+            entry["port_name"] = None
+        entry["pin_number"] = int(entry.get("pin_number", 0))
+        if entry["pin_number"] < 1:
+            raise ValueError(f"Line {node.line}: io_pad_ring pin_number must be positive")
+        if "drive_ma" in entry:
+            entry["drive_ma"] = int(entry["drive_ma"])
+        if "alt_funcs" in entry:
+            entry["alt_funcs"] = _string_seq(entry["alt_funcs"], "io_pad_ring.entries.alt_funcs")
+    return IoPadRingConfig.from_dict(data)
 
 
 def _resolve(base, value):
@@ -1118,6 +1146,8 @@ def _load_yaml(text, path):
             ]
         else:
             raise ValueError(f"Line {raw_pd.line}: power_domains must be a sequence or mapping")
+    if "io_pad_ring" in doc.root:
+        project.io_pad_ring = _parse_io_pad_ring(doc.root["io_pad_ring"])
     if project.bus_templates or project.naming_convention is not None:
         errors = TeamConventions(
             bus_templates=project.bus_templates,
@@ -1771,6 +1801,7 @@ def _sections(project, base):
             for spec in getattr(project, "power_domains", ())
             for row in (_power_domain_row(spec),)
         } or None,
+        "io_pad_ring": project.io_pad_ring.to_dict() if project.io_pad_ring is not None else None,
     }
 
 
@@ -1850,6 +1881,17 @@ def _render_entries(section, entries):
     elif section in ("naming", "primitive_filter"):
         for key, value in entries.items():
             yield f"  {_scalar(key)}: {_scalar(value)}"
+    elif section == "io_pad_ring":
+        yield f"  package_name: {_scalar(entries['package_name'])}"
+        if entries["entries"]:
+            yield "  entries:"
+            for entry in entries["entries"]:
+                yield f"    - pad_name: {_scalar(entry['pad_name'])}"
+                for key, value in entry.items():
+                    if key != "pad_name" and value is not None:
+                        yield f"      {key}: {_scalar(value)}"
+        else:
+            yield "  entries: []"
     elif section == "bus_templates":
         for row in entries.values():
             for index, (key, value) in enumerate(row.items()):
@@ -1926,7 +1968,7 @@ def _dump_legacy(project, path):
 
 
 def _original_entries(doc, section, loaded, original):
-    if section in ("ips", "packages", "layout", "naming", "primitive_filter"):
+    if section in ("ips", "packages", "layout", "naming", "primitive_filter", "io_pad_ring"):
         for name, node in doc.map(section).items():
             yield node, [name]
     elif section == "bus_templates":
@@ -2117,7 +2159,7 @@ def edit_stitch_yaml(loaded, text, before, *, reelaborated_instance=None, rename
     edits = []
     for section, original in before.items():
         current = after[section]
-        reorder = section in ("bus_templates", "naming", "address_map", "power_domains") and original != current
+        reorder = section in ("bus_templates", "naming", "address_map", "power_domains", "io_pad_ring") and original != current
         if section == "top_ports":
             existing_order = [key for key in original if key in current]
             appended_order = [key for key in current if key not in original]

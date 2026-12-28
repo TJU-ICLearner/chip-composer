@@ -1,8 +1,15 @@
-# Chip Composer v3.3.0
+# Chip Composer v3.4.0
 
 Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock/reset/power crossings, analyzes address maps and bus matrices, compares architecture changes across Git revisions, and runs Verilator on generated wrappers.
 
-## What's new in v3.3.0 (P2)
+## What's new in v3.4.0
+
+- **ASIC timing and power handoff.** Export SDC 2.1 clocks, asynchronous groups and CDC exceptions alongside IEEE 1801 UPF 2.1 power domains, isolation and level-shifter intent from **Views ▾**. The Markdown and HTML Design Review Packs now include timing, power and pad-ring validation summaries.
+- **IO pad ring and pinout.** Inspect a four-sided package diagram, filter physical pins and jump to their core ports. Save assignments and pinmux alternate functions in `io_pad_ring` or preview automatically assigned pads. Export a SystemVerilog pad wrapper, behavioral pad cells, and CSV and Markdown pinouts.
+- **Diagnostics and smoke simulation.** Click a diagnostic to focus the affected connection or IP. Run a generated SystemVerilog/C++ smoke testbench with Verilator to drive the top-level clocks, resets and inputs in an isolated build. Review the result and tool output in the canvas.
+- **Playable ASIC tape-out demo.** Open `examples/v34_asic_tapeout_demo/tapeout_chip_top.chip.yaml` for a dual-clock, dual-voltage design with a QFN48 pad ring, two reviewed CDC paths through asynchronous FIFOs, and a direct alarm crossing for diagnostics practice. [Demo walkthrough](examples/v34_asic_tapeout_demo/README.md)
+
+## Highlights from v3.3.0 (P2)
 
 - **Git Architecture Diff & Solid-Wire Overlay (`project.computeArchDiff` / `project.listGitRefs`)**: Compare the current `.chip.yaml` / `.soc.yaml` topology against `HEAD`, branches, or historical commits without mutating disk state. Inspect added/removed/modified IPs, nets, top ports, `Tie 值` tie-offs, and resolved/new CDC/RDC crossings in the `Views ▾` **Arch Diff (Git)** drawer with solid emerald (`NEW`), amber (`MOD`), and crimson (`DEL`) canvas highlighting (zero dashed lines).
 - **IP Port Reordering, Orthogonal Wire Waypoints & Batch AlignBar**: Reorder IP bus groups and pins (`layout.port_order`), drag orthogonal solid-wire bend waypoints (`layout.edge_waypoints`), and multi-select IPs for floating **AlignBar** batch align/distribute. Layout-only saves persist cleanly in `.chip.yaml` / `.soc.yaml` without touching or regenerating the RTL wrapper.
@@ -39,13 +46,13 @@ Chip Composer is an RTL-first integration workbench for digital IC and ASIC desi
 
 ## Quickstart
 
-Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.3.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
+Install VS Code 1.90 or newer, Python 3.12, `uv`, and Verilator. Download `chip-composer-3.4.0.vsix` and use the matching repository tag. The VSIX includes the Python backend wheel. [Chip Composer releases](https://github.com/TJU-ICLearner/chip-composer/releases)
 
 From the repository root, install the backend and the downloaded extension. Use the VSIX path on your machine if it is in a different folder.
 
 ```sh
 uv sync --frozen --python 3.12
-code --install-extension ./chip-composer-3.3.0.vsix
+code --install-extension ./chip-composer-3.4.0.vsix
 code .
 ```
 

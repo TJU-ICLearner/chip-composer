@@ -472,12 +472,34 @@ export interface HierarchyContext {
   breadcrumb: BreadcrumbEntry[];
 }
 
+export type PadSide = 'NORTH' | 'SOUTH' | 'EAST' | 'WEST';
+export interface IoPadEntry {
+  pinNumber: number;
+  side: PadSide;
+  padName: string;
+  portName: string | null;
+  padCell: string;
+  ioType: 'IN' | 'OUT' | 'INOUT' | 'PWR' | 'GND' | 'ANALOG';
+  driveMa: number;
+  pull: 'none' | 'up' | 'down';
+  powerDomain: string;
+  altFuncs: string[];
+}
+export interface IoPadRingReport {
+  packageName: string;
+  entries: IoPadEntry[];
+  sides: Record<PadSide, IoPadEntry[]>;
+  issues: { code: string; severity: string; message: string; pinNumber: number | null; padName: string | null }[];
+  summary: Record<string, number>;
+}
+
 export interface CanvasState {
   domainSummary?: { clockDomains: string[]; resetDomains: string[]; filteredPrimitiveCount: number };
   clockResetTrees?: ClockResetTreeReport;
   addressMap?: AddressMapReport;
   powerSummary?: PowerDomainSummary;
   dftPins?: DftPinMatch[];
+  ioPadRing?: IoPadRingReport;
   issues?: Issue[];
   concats?: { target: string; sources: string[]; verilogLine?: number }[];
   protocolVersion: 2;
@@ -718,6 +740,9 @@ type LegacyHostMessage =
   | { type: 'openYaml' }
   | { type: 'toggleBundle'; bundleBuses: boolean }
   | { type: 'runVerilator' }
+  | { type: 'exportSdcUpf' }
+  | { type: 'exportPadWrapper' }
+  | { type: 'runSmokeSim' }
   | { type: 'applyQuickFix'; action: string; endpoint: string; ruleId?: string }
   | { type: 'toggleLanguage'; language: Language };
 
@@ -739,6 +764,47 @@ export type VerilatorResult = {
   type: 'verilatorResult'; passed: boolean; walltimeMs?: number; message: string;
   ctx?: SessionContext; fingerprint?: string;
 };
+export interface SdcUpfExportResult {
+  outputDir: string;
+  sdcPath: string;
+  upfPath: string;
+  clockCount: number;
+  asyncGroupCount: number;
+  cdcExceptionCount: number;
+  powerDomainCount: number;
+  isoRuleCount: number;
+  lsRuleCount: number;
+  issues: { target: 'sdc' | 'upf'; code: string; severity: string; message: string }[];
+  summary: string;
+}
+export interface PadWrapperExportResult {
+  outputDir: string;
+  padWrapperPath: string;
+  padCellsPath: string;
+  pinoutCsvPath: string;
+  pinoutMdPath: string;
+  report: IoPadRingReport;
+}
+export interface SmokeSimOptions {
+  cycles?: number;
+  resetCycles?: number;
+  checkUnknowns?: boolean;
+  traceVcd?: boolean;
+}
+export interface SmokeSimResult {
+  passed: boolean;
+  exitCode: number | null;
+  topModule: string;
+  cyclesRun: number;
+  clocksDriven: string[];
+  resetsDriven: string[];
+  outputsChecked: number;
+  summary: string;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  vcdPath?: string;
+}
 export type SmartConnectResult = {
   type: 'smartConnectResult';
   applied: number;
@@ -766,6 +832,8 @@ export type CanvasMessage =
   | { type: 'openSearch' }
   | SmartConnectResult
   | VerilatorResult
+  | { type: 'sdcUpfResult'; payload: { sdcPath: string; upfPath: string; summary: string; issueCount: number } }
+  | { type: 'smokeSimResult'; payload: SmokeSimResult }
   | { type: 'languageChanged'; language: Language };
 
 export interface ProjectResult {
@@ -999,6 +1067,18 @@ export interface RpcMethods {
   'project.computeArchDiff': {
     params: ProjectParams & { gitRef?: string; limit?: number };
     result: ArchDiffResult;
+  };
+  'project.exportSdcUpf': {
+    params: ProjectSource & { outputDir?: string; clockPeriodsNs?: Record<string, number>; defaultPeriodNs?: number };
+    result: SdcUpfExportResult;
+  };
+  'project.exportPadWrapper': {
+    params: ProjectSource & { outputDir?: string; packageName?: string };
+    result: PadWrapperExportResult;
+  };
+  'project.runSmokeSim': {
+    params: ProjectSource & SmokeSimOptions;
+    result: SmokeSimResult;
   };
   'project.listGitRefs': {
     params: ProjectSource & { limit?: number };
