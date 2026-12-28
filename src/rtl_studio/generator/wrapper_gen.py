@@ -104,25 +104,32 @@ def _clean_comment(value):
     return " ".join(str(value).splitlines())
 
 
+_PARTIAL_IMPORT_NOTE = (
+    "// NOTE: Clean structural wrapper preview/export omits handwritten procedural/combinational glue from original RTL."
+)
+
+
 def _header(project, options, report, top, language):
     if not options.emit_header and report.passed:
-        return []
+        return [_PARTIAL_IMPORT_NOTE, ""] if project.partial_import else []
     language_label = "Verilog-2001" if language == "verilog" else "SystemVerilog"
     label = _clean_comment(options.project_label or project.project_name)
     result = [
-        "// RTL Integration Studio",
+        "// Chip Composer",
         f"// Top module  : {top}",
         f"// Language    : {language_label}",
         f"// Project     : {label}",
         f"// Generated   : {datetime.now().isoformat(timespec='seconds')}",
     ]
     if report.error_count:
-        result.extend([
-            f"// DRC STATUS : NOT PASSED - {report.error_count} error(s) remain - FORCE GENERATED WRAPPER",
-            "// WARNING: DRC NOT PASSED - THIS WRAPPER WAS FORCE GENERATED WITH UNRESOLVED DRC ERRORS",
-        ])
+        status = "FORCE GENERATED WRAPPER" if options.force else "PREVIEW ONLY (GENERATION BLOCKED)"
+        result.append(f"// DRC STATUS : NOT PASSED - {report.error_count} error(s) remain - {status}")
+        if options.force:
+            result.append("// WARNING: DRC NOT PASSED - THIS WRAPPER WAS FORCE GENERATED WITH UNRESOLVED DRC ERRORS")
     elif options.include_drc_status:
         result.append(f"// DRC STATUS : PASSED (0 error(s), {report.warning_count} warning(s))")
+    if project.partial_import:
+        result.append(_PARTIAL_IMPORT_NOTE)
     return result + [""]
 
 
@@ -300,6 +307,8 @@ class WrapperGenerator:
             *(Path(file).resolve() for file in project.source_fingerprints),
             *(Path(module.source_file).resolve() for module in project.modules.values() if module.source_file),
         }
+        if project.original_rtl:
+            imported.add(Path(project.original_rtl).resolve())
         if target.resolve() in imported:
             raise ValueError(f"Wrapper output would overwrite imported RTL: {target}")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -376,7 +385,8 @@ class _WrapperLayout:
             if target != binding.target or not project.connection_engine.validate_concat(target, binding.sources).ok:
                 continue
             names = []
-            for ref in binding.sources:
+            for term in binding.terms:
+                ref = term.source
                 if ref not in self.by_driver:
                     top, _, port_name = parse_endpoint_ref(ref)
                     if top:
@@ -385,7 +395,8 @@ class _WrapperLayout:
                         port = project.get_endpoint(ref)
                         kind = "wire" if language == "verilog" else "logic"
                         self.by_driver[ref] = self._declare_signal(port_name, port.width, port.signed, kind, used)
-                names.append(self.by_driver[ref])
+                name = self.by_driver[ref]
+                names.append(f"~{name}" if term.invert else name)
             self.concat_expressions[target] = "{" + ", ".join(names) + "}"
 
         for ref, value in sorted(project.tie_offs.items()):

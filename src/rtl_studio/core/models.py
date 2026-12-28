@@ -248,11 +248,29 @@ class Connection(_Serializable):
         self.status = _known_enum(ConnectionStatus, self.status)
 
 
+@dataclass(frozen=True)
+class ConcatTerm:
+    source: str
+    invert: bool = False
+
+
 @dataclass
 class ConcatBinding(_Serializable):
     target: str
     sources: list[str]
     comment: str = ""
+    inverted_terms: list[int] = field(default_factory=list)
+
+    @property
+    def terms(self) -> tuple[ConcatTerm, ...]:
+        inverted = set(self.inverted_terms)
+        return tuple(ConcatTerm(ref, index in inverted) for index, ref in enumerate(self.sources))
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        if not self.inverted_terms:
+            del data["inverted_terms"]
+        return data
 
 
 @dataclass

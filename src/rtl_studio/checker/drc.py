@@ -214,9 +214,11 @@ class _Audit:
             for port in instance.resolved_ports:
                 ref = make_inst_ref(instance.instance_name, port.port_name)
                 if port.direction == PortDirection.INPUT and port.type_ok:
-                    if ref not in self.destinations and ref not in self.project.tie_offs:
+                    if (ref not in self.destinations and ref not in self.project.tie_offs
+                            and ref not in self.project.source_glue_inputs):
                         findings.append(_finding("UNCONNECTED_INPUT", "Input has no driver or tie-off", ref))
-                if port.direction == PortDirection.OUTPUT and not self.driver_nets[ref] and ref not in self.concat_sources:
+                if (port.direction == PortDirection.OUTPUT and not self.driver_nets[ref]
+                        and ref not in self.concat_sources and ref not in self.project.source_glue_outputs):
                     findings.append(_finding("FLOATING_OUTPUT", "Output has no sinks", ref, severity=_WARNING))
                 if not port.type_ok and port.type_status == PortTypeStatus.UNKNOWN:
                     findings.append(_finding("UNKNOWN_WIDTH", port.type_reason or "Port width is unknown", ref))
@@ -228,7 +230,7 @@ class _Audit:
             ref = make_top_ref(port.port_name)
             used = {
                 PortDirection.INPUT: ref in self.concat_sources or any(net.sinks for net in self.driver_nets[ref]),
-                PortDirection.OUTPUT: ref in self.destinations,
+                PortDirection.OUTPUT: ref in self.destinations or ref in self.project.source_glue_inputs,
                 PortDirection.INOUT: ref in self.inout_nets,
             }[port.direction]
             if not used:
@@ -279,7 +281,8 @@ class _Audit:
                 expected = PortDirection.INPUT if top else PortDirection.OUTPUT
                 if driver.direction != expected:
                     findings.append(_finding("DIRECTION_MISMATCH", "Normal net has an invalid driver direction", net.driver, net))
-            if net.driver and not net.sinks and net.driver not in self.concat_sources:
+            if (net.driver and not net.sinks and net.driver not in self.concat_sources
+                    and net.driver not in self.project.source_glue_outputs):
                 findings.append(_finding("FLOATING_OUTPUT", "Output has no sinks", net.driver, net, severity=_WARNING))
         for ref, nets in self.sink_nets.items():
             if len(nets) > 1 and ref not in self.coverage:

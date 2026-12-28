@@ -154,8 +154,8 @@ def test_drc_block_preview_and_force_header(tmp_path):
         WrapperGenerator.save(project, path, no_header)
     assert not path.exists()
     preview = WrapperGenerator.preview(project, no_header)
-    assert preview.startswith("// RTL Integration Studio")
-    assert "// DRC STATUS : NOT PASSED - 1 error(s) remain - FORCE GENERATED WRAPPER" in preview
+    assert preview.startswith("// Chip Composer")
+    assert "// DRC STATUS : NOT PASSED - 1 error(s) remain - PREVIEW ONLY (GENERATION BLOCKED)" in preview
     code = WrapperGenerator.save(project, path, GenerationOptions(
         force=True, emit_header=False, include_drc_status=False,
     )).read_text()

@@ -49,6 +49,7 @@ class Project:
         "instances", "top_ports", "nets", "connections", "waivers", "tie_offs", "concats", "instance_packages",
         "floating_outputs", "top_parameters", "interface_bindings", "bus_templates", "naming_convention",
         "primitive_filter", "address_map", "power_domains", "io_pad_ring",
+        "source_glue_inputs", "source_glue_outputs",
     )
     _COLLECTIONS = {
         "modules": (ModuleDefinition, "module_name"),
@@ -69,6 +70,11 @@ class Project:
         self.project_name = project_name
         self.settings = settings if settings is not None else ProjectSettings()
         self.allow_mixed_timescales = False
+        self.lossless = True
+        self.original_rtl = ""
+        self.unmapped_sites: list[dict] = []
+        self.source_glue_inputs: dict[str, str] = {}
+        self.source_glue_outputs: dict[str, str] = {}
         self.modules: dict[str, ModuleDefinition] = {}
         self.ip_packages: dict[str, IpPackage] = {}
         self.source_fingerprints: dict[str, tuple[float, str]] = {}
@@ -99,6 +105,14 @@ class Project:
         self._snapshot = None
         self._rollback = False
         self.connection_engine = ConnectionEngine(self)
+
+    @property
+    def partial_import(self) -> bool:
+        return not self.lossless
+
+    @partial_import.setter
+    def partial_import(self, value: bool):
+        self.lossless = not value
 
     def _capture(self):
         return deepcopy(tuple(getattr(self, name) for name in self._EDITABLE))
@@ -405,6 +419,8 @@ class Project:
             net.sinks = [ref_mapping(ref) for ref in net.sinks]
             net.inout_members = [ref_mapping(ref) for ref in net.inout_members]
         self.tie_offs = {ref_mapping(ref): expr for ref, expr in self.tie_offs.items()}
+        self.source_glue_inputs = {ref_mapping(ref): desc for ref, desc in self.source_glue_inputs.items()}
+        self.source_glue_outputs = {ref_mapping(ref): desc for ref, desc in self.source_glue_outputs.items()}
         self.floating_outputs = {ref_mapping(ref) for ref in self.floating_outputs}
         for binding in self.concats.values():
             binding.target = ref_mapping(binding.target)
@@ -453,6 +469,12 @@ class Project:
                 key: waiver for key, waiver in self.waivers.items() if waiver.instance != instance_name
             }
             self.floating_outputs = {ref for ref in self.floating_outputs if not ref.startswith(prefix)}
+            self.source_glue_inputs = {
+                ref: desc for ref, desc in self.source_glue_inputs.items() if not ref.startswith(prefix)
+            }
+            self.source_glue_outputs = {
+                ref: desc for ref, desc in self.source_glue_outputs.items() if not ref.startswith(prefix)
+            }
             del self.instances[instance_name]
             self.instance_packages.pop(instance_name, None)
         return instance
@@ -498,7 +520,10 @@ class Project:
     def remove_top_port(self, port_name):
         with self.transaction("Remove top port"):
             port = self.top_ports.pop(port_name)
-            self.connection_engine.disconnect_endpoint(make_top_ref(port_name))
+            ref = make_top_ref(port_name)
+            self.connection_engine.disconnect_endpoint(ref)
+            self.source_glue_inputs.pop(ref, None)
+            self.source_glue_outputs.pop(ref, None)
             self._reorder_top_ports(list(self.top_ports.values()))
         return port
 
@@ -598,6 +623,9 @@ class Project:
         return next((net for net in self.nets.values() if net.driver == ref), None)
 
     def refresh_connection_states(self):
+        from .bit_slice import connection_slices, has_pin_slice_binding, slice_in_bounds, slice_mapping_pad
+        from .width_mapping import validate_width_mapping
+
         for conn in self.connections.values():
             verdict = self.connection_engine.validate(
                 conn.source,
@@ -611,7 +639,17 @@ class Project:
                 invert=conn.invert,
             )
             message = verdict.message
-            if verdict.ok:
+            if has_pin_slice_binding(conn) and (verdict.ok or verdict.error_code == "WIDTH_MISMATCH"):
+                source, target = self.get_endpoint(conn.source), self.get_endpoint(conn.destination)
+                src, dst = connection_slices(conn)
+                if (src and not slice_in_bounds(src, source.width)) or (dst and not slice_in_bounds(dst, target.width)):
+                    message = "Pin slice is outside its endpoint range"
+                else:
+                    _, message, _ = validate_width_mapping(
+                        conn.width_mapping, src.width if src else source.width, dst.width if dst else target.width,
+                        conn.mapping_msb, conn.mapping_lsb, slice_mapping_pad(conn),
+                    )
+            if not message:
                 expected = self.connection_engine.connection_type(conn.source, conn.destination)
                 if expected != conn.connection_type:
                     message = "Endpoint direction changed the connection type"
@@ -652,6 +690,8 @@ class Project:
             settings["output_dir"] = convert(settings["output_dir"])
         if "source_fingerprints" in data:
             data["source_fingerprints"] = {convert(path): value for path, value in data["source_fingerprints"].items()}
+        if data.get("original_rtl"):
+            data["original_rtl"] = convert(data["original_rtl"])
         for module in data["modules"]:
             if "source_file" in module:
                 module["source_file"] = convert(module["source_file"])
@@ -679,6 +719,16 @@ class Project:
             "concats": {target: binding.to_dict() for target, binding in self.concats.items()},
             "instance_packages": dict(self.instance_packages),
         }
+        if self.partial_import:
+            data["partial_import"] = True
+        if self.original_rtl:
+            data["original_rtl"] = self.original_rtl
+        if self.unmapped_sites:
+            data["unmapped_sites"] = deepcopy(self.unmapped_sites)
+        if self.source_glue_inputs:
+            data["source_glue_inputs"] = dict(self.source_glue_inputs)
+        if self.source_glue_outputs:
+            data["source_glue_outputs"] = dict(self.source_glue_outputs)
         if self.bus_templates:
             data["bus_templates"] = [tpl.to_dict() for tpl in self.bus_templates]
         if self.naming_convention is not None:
@@ -752,6 +802,11 @@ class Project:
             items = (model.from_dict(item) for item in data[name])
             setattr(project, name, {getattr(item, key): item for item in items})
         project.tie_offs = dict(data.get("tie_offs", {}))
+        project.partial_import = data.get("partial_import", False)
+        project.original_rtl = data.get("original_rtl", "")
+        project.unmapped_sites = deepcopy(data.get("unmapped_sites", []))
+        project.source_glue_inputs = dict(data.get("source_glue_inputs", {}))
+        project.source_glue_outputs = dict(data.get("source_glue_outputs", {}))
         project._explicit_floating_outputs = "floating_outputs" in data
         project.floating_outputs = set(data.get("floating_outputs", []))
         project.top_parameters = [ParameterInfo.from_dict(item) for item in data.get("top_parameters", [])]
