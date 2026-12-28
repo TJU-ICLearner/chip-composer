@@ -175,7 +175,10 @@ def test_header_and_partial_rtl_show_read_only_issues(tmp_path):
     saved = call("project.prepareSaveAs", filePath=str(tmp_path / "partial.soc.yaml"), text=partial["yamlText"],
                  bundleBuses=True, destination=str(tmp_path / "portable.soc.yaml"), originalRtl=str(wrapper))
     assert not saved["lossless"] and "partial_import: true" in saved["yamlText"]
-    call("project.generateWrapper", filePath=str(tmp_path / "portable.soc.yaml"), text=saved["yamlText"], error=-32011)
+    assert saved["state"]["rtlRenderMode"] == "original_exact"
+    assert saved["state"]["wrapperCode"].encode() == wrapper.read_bytes()
+    generated = call("project.generateWrapper", filePath=str(tmp_path / "portable.soc.yaml"), text=saved["yamlText"])
+    assert Path(generated["outputPath"]).read_bytes() == wrapper.read_bytes()
 
 
 def test_scan_limits_stale_inputs_expired_scans_and_invalid_params(example):

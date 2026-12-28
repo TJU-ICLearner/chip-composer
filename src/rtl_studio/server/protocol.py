@@ -25,7 +25,7 @@ from rtl_studio.parser.hierarchy import analyze_hierarchy, analyze_project_hiera
 from rtl_studio.parser.primitive_filter import filter_hierarchy_dict
 from rtl_studio.schematic.builder import _blocks, _mapping_label
 
-from .yaml_spec import LoadedSpec, _clock_kind, find_sub_spec, wrapper_path
+from .yaml_spec import LoadedSpec, RtlRender, _clock_kind, find_sub_spec, is_partial_import, wrapper_path
 
 
 _IRQ = re.compile(r"(^|_)(irq|intr|interrupt|err|pslverr|fault|evt|event)(_|$)", re.IGNORECASE)
@@ -729,7 +729,8 @@ class _Canvas:
     def __init__(self, loaded, report):
         self.loaded = loaded
         self.project = loaded.project
-        self.rtl_path = loaded.rtl_path or wrapper_path(self.project)
+        self.rtl_path = (wrapper_path(self.project) if getattr(self.project, "original_rtl", "")
+                         else loaded.rtl_path or wrapper_path(self.project))
         self.report = report
         self.positions = {"yaml": loaded.line_map, "verilog": loaded.verilog_line_map}
         self.index = {"yaml": defaultdict(dict), "verilog": defaultdict(dict)}
@@ -1147,6 +1148,9 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
     top = project.settings.top_module_name
     spec_path = str(loaded.yaml_path) if loaded.yaml_path else ""
     rtl_path = str(canvas.rtl_path)
+    render = loaded.rtl_render or RtlRender(loaded.wrapper_code)
+    source_path = str(render.original_path) if render.original_path else None
+    hierarchy_path = source_path or rtl_path
     return {
         "protocolVersion": 2, "topModule": top,
         "domainSummary": {
@@ -1163,9 +1167,13 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
         "dftPins": serialize_dft_pins(canvas.dft_pins),
         "language": "sv" if language == "systemverilog" else language, "yamlPath": spec_path,
         "wrapperPath": rtl_path, "wrapperCode": loaded.wrapper_code,
+        "originalRtlPath": source_path, "sourceLineMap": render.source_line_map,
+        "rtlRenderMode": render.mode, "sourceHasChanges": render.has_changes,
+        "patchHunkCount": render.hunk_count, "patchUnifiedDiff": render.unified_diff,
+        "patchFallbackReason": render.reason, "partialImport": is_partial_import(project),
         "hierarchyContext": {
-            "mode": "editable", "canPromoteEditable": False, "rtlFile": rtl_path, "specPath": spec_path,
-            "breadcrumb": [{"instance": top, "module": top, "sourceFile": rtl_path, "specPath": spec_path}],
+            "mode": "editable", "canPromoteEditable": False, "rtlFile": hierarchy_path, "specPath": spec_path,
+            "breadcrumb": [{"instance": top, "module": top, "sourceFile": hierarchy_path, "specPath": spec_path}],
         },
         "stats": {
             "ips": len(project.instances), "modules": len(project.modules),

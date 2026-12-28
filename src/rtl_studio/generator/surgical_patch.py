@@ -15,7 +15,7 @@ from rtl_studio.core.models import NetType, PortDirection, make_inst_ref
 from rtl_studio.core.naming import is_valid_identifier
 from rtl_studio.core.project import Project
 
-from .wrapper_gen import _normalize_language, _range, _WrapperLayout, has_intentional_float_waiver
+from .wrapper_gen import _normalize_language, _port_range, _range, _WrapperLayout, has_intentional_float_waiver
 
 
 @dataclass
@@ -141,6 +141,7 @@ class _Source:
         return re.match(rb"[ \t]*", self.data[self.line_start(offset):offset])[0]
 
     def expression_change(self, binding, replacement, description):
+        replacement = _NEWLINE.sub(self.newline, replacement)
         left = self.bounds(binding.openParen)[1]
         right = self.bounds(binding.closeParen)[0]
         self.guard(self.bounds(binding.name)[1], right)
@@ -430,6 +431,8 @@ def _index_source(tree):
 def _plan(original_rtl, edits, language, settings=None):
     language = _normalize_language(language)
     source = _Source(original_rtl, settings)
+    if not edits:
+        return SurgicalPatchResult(True, original_rtl, "", [], [], len(source.comments))
     modules, statements, instances = _index_source(source.tree)
     module = None
     if settings is not None:
@@ -538,6 +541,8 @@ def _binding(project, layout, instance, port):
             return "set_nc", ""
     elif name := layout.by_inout.get(ref):
         return "rebind_port", name
+    # Both omitted connections and source expressions the importer could not
+    # model have no project binding. A pair of absent bindings is no delta.
     return "rebind_port", ""
 
 
@@ -598,6 +603,21 @@ def diff_projects_to_patch_edits(old_project: Project, new_project: Project) -> 
     return _project_edits(old_project, new_project, old_layout, new_layout)
 
 
+def _port_shape(port):
+    # The YAML dialect omits the default wire/logic distinction.
+    kind = "" if port.data_type in ("wire", "logic") else port.data_type
+    return port.direction, port.width, _port_range(port), port.signed, kind
+
+
+def _interface_signature(project):
+    return {
+        (item.source, item.destination): (
+            item.interface_type, item.instance_name, item.source_modport, item.destination_modport, item.params,
+        )
+        for item in project.interface_bindings.values()
+    }
+
+
 def apply_project_surgical_patch(original_rtl: str, old_project: Project, new_project: Project) -> SurgicalPatchResult:
     """Plan project changes against the wrapper using its configured preprocessor options."""
     settings = new_project.settings
@@ -611,7 +631,12 @@ def apply_project_surgical_patch(original_rtl: str, old_project: Project, new_pr
         reasons.append("Adding, removing, or replacing instance declarations requires a structural edit")
     if old_project.top_ports.keys() - new_project.top_ports.keys():
         reasons.append("Removing a top-level port requires a structural edit")
-    if old_layout.assignments() != new_layout.assignments():
+    if any(_port_shape(old_project.top_ports[name]) != _port_shape(new_project.top_ports[name])
+           for name in old_project.top_ports.keys() & new_project.top_ports.keys()):
+        reasons.append("Changing a top-level port declaration requires a structural edit")
+    if _interface_signature(old_project) != _interface_signature(new_project):
+        reasons.append("Changing interface bindings requires editing an interface declaration")
+    if Counter(old_layout.assignments()) != Counter(new_layout.assignments()):
         reasons.append("Project changes require editing a top-level assign or tran statement")
     if reasons:
         count = len(_Source(original_rtl, settings).comments)

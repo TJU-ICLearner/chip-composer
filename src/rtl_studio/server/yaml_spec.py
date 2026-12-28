@@ -9,6 +9,8 @@ import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import chain, count
 from pathlib import Path
 
@@ -36,6 +38,7 @@ from rtl_studio.core.smart_wiring import (
     CLOCK_PATTERNS, RESET_PATTERNS, apply_wiring_plan, detect_bus_groups, plan_bus_bundle_match,
 )
 from rtl_studio.core.sv_interface import connect_interface
+from rtl_studio.generator.surgical_patch import apply_project_surgical_patch
 from rtl_studio.generator.wrapper_gen import (
     GenerationOptions, WrapperGenerator, _WrapperLayout, normalize_output_path,
 )
@@ -43,10 +46,31 @@ from rtl_studio.parser.dependency import RTL_SUFFIXES, collect_rtl_files, order_
 from rtl_studio.parser.hierarchy import analyze_hierarchy
 from rtl_studio.parser.ipxact import ipxact_to_ip_package, ipxact_to_module_info, parse_ipxact_file
 from rtl_studio.parser.primitive_filter import PrimitiveFilterConfig
+from rtl_studio.parser.reverse_import import ReverseImportReport, reverse_import_top
 from rtl_studio.parser.slang_parser import _compile, _line_at, _path_at, _read_sources, parse_files
 
 
 INTENTIONAL_NC_REASON = "Intentional NC"
+_GENERATED_BANNERS = {"// RTL Integration Studio", "// Chip Composer"}
+_RTL_RENDER_MODES = ("auto", "surgical_patch", "clean_wrapper")
+
+
+@dataclass(frozen=True)
+class RtlRender:
+    code: str
+    mode: str = "clean_wrapper"
+    original_path: Path | None = None
+    original_text: str = ""
+    source_line_map: dict[str, int] = field(default_factory=dict)
+    hunk_count: int = 0
+    unified_diff: str = ""
+    can_apply_patch: bool = False
+    reason: str | None = None
+    loss_summary: tuple[str, ...] = ()
+
+    @property
+    def has_changes(self) -> bool:
+        return self.hunk_count > 0
 
 
 @dataclass
@@ -61,6 +85,29 @@ class LoadedSpec:
     issues: list[dict] = field(default_factory=list)
     lossless: bool = True
     is_virtual_draft: bool = False
+    rtl_render: RtlRender | None = None
+
+
+def is_partial_import(project: Project) -> bool:
+    return bool(getattr(project, "partial_import", False)) or not bool(getattr(project, "lossless", True))
+
+
+def _set_lossless(project: Project, lossless: bool) -> None:
+    lossless = bool(lossless)
+    project.lossless = lossless
+    prop = getattr(type(project), "partial_import", None)
+    if not isinstance(prop, property) or prop.fset is not None:
+        project.partial_import = not lossless
+
+
+def _concat_inverted_terms(binding) -> list[int]:
+    raw = getattr(binding, "inverted_terms", None)
+    if raw:
+        return sorted({int(index) for index in raw})
+    terms = getattr(binding, "terms", None)
+    if terms:
+        return [index for index, term in enumerate(terms) if getattr(term, "invert", False)]
+    return []
 
 
 _WRAPPER_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_$]*"
@@ -573,7 +620,7 @@ def _generated_output_in(project, directory):
     if not output.is_relative_to(directory) or not output.is_file():
         return None
     with output.open(encoding="utf-8", errors="replace") as stream:
-        if stream.readline().strip() == "// RTL Integration Studio" and (
+        if stream.readline().strip() in _GENERATED_BANNERS and (
             stream.readline().strip() == f"// Top module  : {project.settings.top_module_name}"
         ):
             return str(output)
@@ -947,16 +994,25 @@ def _declare_concat(project, row):
         raise ValueError("Expected a concat target, a list of source endpoints, and an optional text comment")
     if target in project.concats:
         raise ValueError(f"Duplicate concatenation for {target!r}")
+    raw_indices = row.get("inverted_terms", [])
+    if not isinstance(raw_indices, list):
+        raise ValueError("inverted_terms must be a sequence of operand indices")
+    indices = [_optional_int(index, "inverted_terms") for index in raw_indices]
+    if any(index is None or not 0 <= index < len(sources) for index in indices):
+        raise ValueError("inverted_terms contains an invalid operand index")
     engine = project.connection_engine
     verdict = engine.validate_concat(target, sources)
     if verdict.ok:
-        return engine.set_concat(target, sources, comment=comment)
-    # Reopening a spec after re-elaboration should retain its width-invalid binding for DRC.
-    if verdict.error_code in ("WIDTH_MISMATCH", "UNKNOWN_WIDTH"):
+        binding = engine.set_concat(target, sources, comment=comment)
+    elif verdict.error_code in ("WIDTH_MISMATCH", "UNKNOWN_WIDTH"):
+        # Retain width-invalid bindings after re-elaboration for DRC.
         binding = ConcatBinding(target, sources, comment)
         project.concats[target] = binding
-        return binding
-    raise ConnectionValidationError(verdict)
+    else:
+        raise ConnectionValidationError(verdict)
+    if indices:
+        binding.inverted_terms = sorted(set(indices))
+    return binding
 
 
 def _identity(prefix, *parts):
@@ -1099,12 +1155,18 @@ def _load_yaml(text, path):
     ), doc.get("output", ""))
     project.document_includes = includes
     project.document_defines = defines
-    project.lossless = not _boolean(doc.get("partial_import", "false"))
+    _set_lossless(project, not _boolean(doc.get("partial_import", "false")))
     project.allow_mixed_timescales = _boolean(doc.get("allow_mixed_timescales", "false"))
     if original_rtl := doc.get("original_rtl", ""):
         if not isinstance(original_rtl, str):
             raise ValueError("original_rtl must be an RTL path")
         project.original_rtl = _resolve(path.parent, original_rtl)
+    for key in ("source_glue_inputs", "source_glue_outputs"):
+        if key in doc.root:
+            values = {ref: node.plain() for ref, node in doc.map(key).items()}
+            if any(not isinstance(description, str) for description in values.values()):
+                raise ValueError(f"{key} must map endpoints to text descriptions")
+            setattr(project, key, values)
     project.input_manifests = [_resolve(path.parent, item) for item in string_list("input_manifests")]
     project.source_module_scope = {
         _resolve(path.parent, source): _string_seq(node.plain(), "source_module_scope entries")
@@ -1331,16 +1393,17 @@ def _load_legacy(path, text, from_disk):
     return _EditorProject.from_dict(json.loads(text), path=path)
 
 
-def wrapper_path(project, *, language=None, base_dir=None):
+def wrapper_path(project, *, language=None, base_dir=None, resolve=True):
     language = language or project.settings.wrapper_language
     base = project.path.parent if project.path else base_dir or Path.cwd()
-    output = getattr(project, "output", "") or (
-        Path(project.settings.output_dir) / project.settings.top_module_name
-    )
+    name = project.settings.top_module_name
+    if getattr(project, "original_rtl", ""):
+        name += ".generated" + normalize_output_path(name, language).suffix
+    output = getattr(project, "output", "") or Path(project.settings.output_dir) / name
     target = normalize_output_path(base / output, language)
     if Path(os.path.abspath(target)) == project.path:
         return project.path
-    return target.resolve()
+    return target.resolve() if resolve else target
 
 
 def render_wrapper(project, options=None, report: DrcReport | None = None, *, preview=True):
@@ -1351,6 +1414,98 @@ def render_wrapper(project, options=None, report: DrcReport | None = None, *, pr
     if isinstance(project, _StitchProject):
         code = _restore_net_identifiers(project, code, language)
     return re.sub(r"^// Generated   : .*\n", "", code, flags=re.MULTILINE)
+
+
+def _file_version(path):
+    try:
+        status = Path(path).stat()
+        return status.st_mtime_ns, status.st_size
+    except FileNotFoundError:
+        return None
+
+
+@lru_cache(maxsize=8)
+def _source_baseline(origin, top, files, includes, defines, dependency_versions):
+    # The origin includes its content hash, so even same-size, same-mtime
+    # external edits invalidate the cache. The remaining inputs affect elaboration.
+    path = origin[0]
+    baseline, report = reverse_import_top(files, top, include_paths=includes, defines=defines, smart_open=True)
+    lines = _rtl_source_lines(baseline, path, files, include_paths=includes, defines=defines)
+    return baseline, report, lines
+
+
+def import_loss_summary(report: ReverseImportReport) -> tuple[str, ...]:
+    return tuple(dict.fromkeys([
+        *(item.reason for item in report.unmapped_expressions),
+        *(item["message"] for item in report.issues if item["severity"] == "error"),
+    ]))
+
+
+def render_project_rtl(
+    project: Project, *, mode="auto", baseline_project=None, original_rtl_text=None,
+    source_line_map=None, loss_summary=(), options=None, preview=True,
+) -> RtlRender:
+    """Render the modeled edits over handwritten RTL, or explicitly reconstruct it."""
+    if mode not in _RTL_RENDER_MODES:
+        raise ValueError(f"Unsupported RTL render mode: {mode!r}")
+    origin = getattr(project, "original_rtl", "")
+    if not origin:
+        code = render_wrapper(project, options, preview=preview)
+        reason = "Surgical patching requires an original RTL file" if mode == "surgical_patch" else None
+        loss = ("The project contains a partial RTL import.",) if is_partial_import(project) else ()
+        return RtlRender(code, reason=reason, loss_summary=loss)
+
+    path = Path(origin).resolve()
+    reason = None
+    text = ""
+    data = b""
+    status = None
+    try:
+        if original_rtl_text is None:
+            with path.open("rb") as stream:
+                data = stream.read()
+                status = os.fstat(stream.fileno())
+            text = data.decode("utf-8")
+        else:
+            text = original_rtl_text
+            data = text.encode("utf-8")
+    except (OSError, UnicodeError) as error:
+        reason = f"Cannot read original RTL {path}: {error}"
+        path = path if path.is_file() else None
+
+    if reason is None and baseline_project is None:
+        try:
+            if status is None:
+                status = path.stat()
+            settings = project.settings
+            files = tuple(dict.fromkeys([*project.ordered_rtl_files(), str(path)]))
+            versions = tuple((dep, _file_version(dep)) for dep in sorted({
+                *files, *project.source_fingerprints,
+            } - {str(path)}))
+            original_key = (path, status.st_mtime_ns, status.st_size, hashlib.sha256(data).hexdigest())
+            baseline_project, report, source_line_map = _source_baseline(
+                original_key, settings.top_module_name, files, tuple(settings.include_paths), tuple(settings.defines),
+                versions,
+            )
+            loss_summary = import_loss_summary(report)
+        except (OSError, ValueError, RuntimeError, StopIteration) as error:
+            reason = f"Cannot reverse-import original RTL {path}: {error or 'top module was not elaborated'}"
+    if is_partial_import(project) and not loss_summary:
+        loss_summary = ("The project contains a partial RTL import.",)
+
+    source = dict(original_path=path, original_text=text, source_line_map=dict(source_line_map or {}),
+                  loss_summary=loss_summary)
+    if mode == "clean_wrapper":
+        return RtlRender(render_wrapper(project, options, preview=preview), **source, reason=reason)
+    if reason:
+        return RtlRender(text, "original_exact", **source, reason=reason)
+    result = apply_project_surgical_patch(text, baseline_project, project)
+    if not result.ok:
+        return RtlRender(text, "original_exact", **source, reason="\n".join(result.unpatchable_reasons))
+    if not result.hunks:
+        return RtlRender(text, "original_exact", **source, can_apply_patch=True)
+    return RtlRender(result.patched_text, "surgical_patch", **source, can_apply_patch=True,
+                     hunk_count=len(result.hunks), unified_diff=result.unified_diff)
 
 
 def _wrapper_net_names(project, language):
@@ -1466,8 +1621,7 @@ def _wrapper_lines(project, code):
     return lines
 
 
-def load_rtl_preview(project, source_file, rtl_files, *, include_paths, defines, warnings):
-    """Use the original source and its syntax locations for an imported RTL preview."""
+def _rtl_source_lines(project, source_file, rtl_files, *, include_paths, defines):
     path = Path(source_file).resolve()
     top = project.settings.top_module_name
     manager, trees, _, _ = _read_sources(rtl_files, include_paths, defines)
@@ -1511,7 +1665,36 @@ def load_rtl_preview(project, source_file, rtl_files, *, include_paths, defines,
                 mark(symbol.syntax.getFirstToken().location, f"assignment:{left.symbol.name}")
                 if f"TOP:{left.symbol.name}" in project.concats:
                     mark(symbol.syntax.getFirstToken().location, f"concat:TOP:{left.symbol.name}")
-    return LoadedSpec(project, None, {}, lines, read_project_text(path), warnings, rtl_path=path)
+    return lines
+
+
+def load_rtl_preview(project, source_file, rtl_files, *, include_paths, defines, warnings):
+    """Use the original source and its syntax locations for an imported RTL preview."""
+    path = Path(source_file).resolve()
+    lines = _rtl_source_lines(project, path, rtl_files, include_paths=include_paths, defines=defines)
+    code = read_project_text(path)
+    return LoadedSpec(project, None, {}, lines, code, warnings, rtl_path=path,
+                      rtl_render=RtlRender(code, "original_exact", path, code, lines))
+
+
+def update_rtl_preview(loaded, rendered):
+    loaded.rtl_render = rendered
+    loaded.wrapper_code = rendered.code
+    if rendered.mode == "original_exact":
+        loaded.verilog_line_map = dict(rendered.source_line_map)
+    else:
+        loaded.verilog_line_map = _wrapper_lines(loaded.project, rendered.code)
+        if rendered.mode == "surgical_patch":
+            # Preserve the AST locations when inserted RTL changes line numbers.
+            before = rendered.original_text.splitlines(keepends=True)
+            after = rendered.code.splitlines(keepends=True)
+            line_numbers = {}
+            for _, start, end, new_start, new_end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+                for index in range(min(end - start, new_end - new_start)):
+                    line_numbers[start + index + 1] = new_start + index + 1
+            loaded.verilog_line_map.update({
+                key: line_numbers[line] for key, line in rendered.source_line_map.items() if line in line_numbers
+            })
 
 
 def promote_top_port(project, endpoint, name=None):
@@ -1591,7 +1774,7 @@ def reconcile_wrapper(project, imported):
     project.concats = imported.concats
 
 
-def load_spec(path: str | Path, *, text_override: str | None = None) -> LoadedSpec:
+def load_spec(path: str | Path, *, text_override: str | None = None, render_mode="auto") -> LoadedSpec:
     """Load a Chip Composer manifest or a compatible legacy project."""
     path = Path(path).resolve() if text_override is None else Path(os.path.abspath(path))
     text = read_project_text(path) if text_override is None else text_override
@@ -1600,9 +1783,9 @@ def load_spec(path: str | Path, *, text_override: str | None = None) -> LoadedSp
         lines, warnings = {}, []
     else:
         project, lines, warnings = _load_yaml(text, path)
-    code = render_wrapper(project)
-    return LoadedSpec(project, path, lines, _wrapper_lines(project, code), code, warnings,
-                      lossless=getattr(project, "lossless", True))
+    loaded = LoadedSpec(project, path, lines, {}, "", warnings, lossless=not is_partial_import(project))
+    update_rtl_preview(loaded, render_project_rtl(project, mode=render_mode))
+    return loaded
 
 
 load_stitch_yaml = load_spec
@@ -1772,6 +1955,7 @@ def _sections(project, base):
         } or None,
         "concats": {
             target: {"target": target, "sources": binding.sources,
+                     **({"inverted_terms": indices} if (indices := _concat_inverted_terms(binding)) else {}),
                      **({"comment": binding.comment} if binding.comment else {})}
             for target, binding in project.concats.items()
         } or None,
@@ -1946,12 +2130,16 @@ def dump_stitch_yaml(project: Project, *, base_dir: Path | None = None) -> str:
         f"top: {_scalar(settings.top_module_name)}", f"language: {language}",
         f"ansi: {_scalar(settings.ansi_style)}", f"output: {_scalar(_relative(base, wrapper_path(project, base_dir=base)))}",
     ]
-    if not getattr(project, "lossless", True):
+    if is_partial_import(project):
         rows.append("partial_import: true")
     if project.allow_mixed_timescales:
         rows.append("allow_mixed_timescales: true")
     if original_rtl := getattr(project, "original_rtl", ""):
         rows.append(f"original_rtl: {_scalar(_relative(base, original_rtl))}")
+    for key in ("source_glue_inputs", "source_glue_outputs"):
+        if values := getattr(project, key, {}):
+            rows.append(f"{key}:")
+            rows.extend(f"  {_scalar(ref)}: {_scalar(description)}" for ref, description in values.items())
     if manifests := getattr(project, "input_manifests", []):
         rows.append(f"input_manifests: {_scalar([_relative(base, path) for path in manifests])}")
     if scope := getattr(project, "source_module_scope", {}):
