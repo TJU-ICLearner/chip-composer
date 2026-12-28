@@ -165,7 +165,7 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   const nlsEn = require("../package.nls.json");
   const nlsZh = require("../package.nls.zh-cn.json");
   const lock = require("../package-lock.json");
-  assert.equal(pkg.version, "3.4.3");
+  assert.equal(pkg.version, "3.4.4");
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[""].version, pkg.version);
   assert.equal(pkg.name, "chip-composer");
@@ -347,7 +347,7 @@ test("TreeView lifecycle commands edit placed instances with context and honor d
   ]);
 });
 
-test("table, diagram, search, saveDraft, previewWrapper, and reverseImport commands route properly", async (t) => {
+test("table, diagram, search, Save As, RTL source and preview, and reverse import commands route properly", async (t) => {
   const calls = [];
   const rtl = file("examples", "subsys_demo", "peri_subsys_top.sv");
   t.mock.method(CanvasPanel.prototype, "exportTable", async () => { calls.push("exportTable"); });
@@ -356,14 +356,19 @@ test("table, diagram, search, saveDraft, previewWrapper, and reverseImport comma
   t.mock.method(CanvasPanel.prototype, "openSearch", () => { calls.push("openSearch"); });
   t.mock.method(CanvasPanel.prototype, "saveDraft", async () => { calls.push("saveDraft"); });
   t.mock.method(CanvasPanel.prototype, "showWrapperPreview", async () => { calls.push("previewWrapper"); });
+  t.mock.method(CanvasPanel.prototype, "openOriginalRtl", async () => { calls.push("openOriginalRtl"); });
+  t.mock.method(CanvasPanel.prototype, "previewRtlChanges", async () => { calls.push("previewRtlChanges"); });
+  t.mock.method(CanvasPanel.prototype, "regenerateCleanWrapperPreview", async () => { calls.push("regenerateCleanWrapperPreview"); });
   const { handlers, opened, smartCalls } = activateCommands(t, {
     showOpenDialog: async () => [rtl],
   });
-  for (const action of ["exportTable", "importTable", "exportDiagramSvg", "exportDiagramPng", "searchCanvas", "saveDraft", "previewWrapper", "reverseImportTop"]) {
+  for (const action of ["exportTable", "importTable", "exportDiagramSvg", "exportDiagramPng", "searchCanvas", "saveDraft",
+    "previewWrapper", "openOriginalRtl", "previewRtlChanges", "regenerateCleanWrapperPreview", "reverseImportTop"]) {
     await handlers.get(`socComposer.${action}`)();
   }
   assert.deepEqual(opened, [acceptance]);
-  assert.deepEqual(calls, ["exportTable", "importTable", "svg", "png", "openSearch", "saveDraft", "previewWrapper"]);
+  assert.deepEqual(calls, ["exportTable", "importTable", "svg", "png", "openSearch", "saveDraft", "previewWrapper",
+    "openOriginalRtl", "previewRtlChanges", "regenerateCleanWrapperPreview"]);
   assert.deepEqual(smartCalls, [{ clicked: rtl.fsPath, selected: [rtl.fsPath], adding: false }]);
 });
 

@@ -172,7 +172,7 @@ export interface CanvasNode {
 
 export type PinFilterState = { mode: 'all' | 'unconnected' | 'issues' | 'input' | 'output'; query: string; page: number };
 
-export type SourceLines = Pick<PinPort, 'yamlLine' | 'verilogLine'>;
+export type SourceLines = Pick<PinPort, 'yamlLine' | 'verilogLine'> & { id?: string; endpoint?: string };
 
 export interface CanvasNodeData extends Record<string, unknown> {
   card: CanvasNode;
@@ -432,6 +432,14 @@ export interface HierarchyContext {
 }
 
 export interface CanvasState {
+  originalRtlPath?: string | null;
+  sourceLineMap?: Record<string, number>;
+  rtlRenderMode?: 'original_exact' | 'surgical_patch' | 'clean_wrapper';
+  sourceHasChanges?: boolean;
+  patchHunkCount?: number;
+  patchUnifiedDiff?: string;
+  patchFallbackReason?: string | null;
+  partialImport?: boolean;
   protocolVersion: 2;
   domainSummary?: { clockDomains: string[]; resetDomains: string[]; filteredPrimitiveCount?: number };
   clockResetTrees?: ClockResetTreeReport;
@@ -581,7 +589,9 @@ export type ConnectMessage = {
 
 type LegacyHostMessage =
   | { type: 'ready'; api?: 1 }
-  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number }
+  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number; key?: string }
+  | { type: 'openOriginalRtl' }
+  | { type: 'previewRtlChanges' }
   | ConnectMessage
   | { type: 'disconnect'; connIds?: string[]; endpoint?: string }
   | { type: 'setTieOff'; endpoint: string; value: string }

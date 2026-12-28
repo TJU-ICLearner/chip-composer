@@ -440,6 +440,15 @@ button.port-stub:hover { border-color: currentColor; }
   padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--text);
 }
 .smart-open-bar .issue-count { color: var(--amber); }
+.smart-open-bar .rtl-protection {
+  border-radius: 10px; background: color-mix(in srgb, var(--cyan) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--cyan) 32%, var(--border));
+  color: var(--muted); font-weight: 600; font-size: 11px; line-height: 16px; padding: 2px 8px; white-space: nowrap;
+}
+.smart-open-bar button > .rtl-diff-count {
+  display: inline-block; border-radius: 10px; background: color-mix(in srgb, var(--cyan) 14%, var(--surface));
+  color: var(--cyan); font-size: 10px; font-weight: 700; line-height: 14px; padding: 1px 5px; margin-left: 5px; white-space: nowrap;
+}
 .smart-open-progress ol { display: flex; flex-wrap: wrap; gap: 4px 7px; padding: 0; margin: 0; list-style: none; }
 .smart-open-progress li { color: var(--muted); }
 .smart-open-progress li + li::before { content: '→ '; color: var(--muted); }

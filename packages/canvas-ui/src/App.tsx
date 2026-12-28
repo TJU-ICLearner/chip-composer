@@ -780,12 +780,13 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   };
 
   const reveal = useCallback((source: SourceLines) => {
-    if (source.verilogLine) {
-      bridge.post({ type: 'revealSource', file: 'verilog', line: source.verilogLine });
+    const key = state?.originalRtlPath ? source.endpoint ?? source.id : undefined;
+    if (source.verilogLine || key) {
+      bridge.post({ type: 'revealSource', file: 'verilog', line: source.verilogLine || 1, ...(key && { key }) });
     } else if (source.yamlLine) {
       bridge.post({ type: 'revealSource', file: 'yaml', line: source.yamlLine });
     }
-  }, [bridge]);
+  }, [bridge, state?.originalRtlPath]);
 
   const promote = (endpoint: string) => sendRequest('canvas', { type: 'promoteToTop', endpoint });
 
@@ -1756,6 +1757,10 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             onLanguage={(next) => { setLanguage(next); bridge.post({ type: 'toggleLanguage', language: next }); }}>
             <SmartOpenBar progress={openProgress} mode={mode} issues={state?.issues} language={language}
               pending={feedback.open?.pending} error={feedback.open?.error}
+              rtlSource={state?.originalRtlPath ? {
+                path: state.originalRtlPath, hunkCount: state.patchHunkCount, partialImport: state.partialImport,
+                onOpen: () => bridge.openOriginalRtl(), onPreviewDiff: () => bridge.previewRtlChanges(),
+              } : undefined}
               onCancel={(scanId) => {
                 cancelledScan.current = scanId;
                 setOpenProgress(undefined);
