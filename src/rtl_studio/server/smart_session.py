@@ -29,8 +29,9 @@ from rtl_studio.parser.slang_parser import _read_sources
 
 from .protocol import resolve_bus_groups, spec_issues
 from .yaml_spec import (
-    _Document, _StitchProject, _clock_kind, dump_stitch_yaml, import_stitch_ip, load_rtl_preview,
-    load_stitch_yaml, read_project_text, snapshot_spec, wrapper_path,
+    _Document, _StitchProject, _clock_kind, _concat_inverted_terms, _set_lossless, dump_stitch_yaml,
+    import_loss_summary, import_stitch_ip, is_partial_import, load_rtl_preview, load_stitch_yaml,
+    read_project_text, render_project_rtl, snapshot_spec, update_rtl_preview, wrapper_path,
 )
 
 
@@ -739,9 +740,13 @@ def _open_wrapper(design, path, scan_issues):
     loaded.yaml_path = path
     loaded.is_virtual_draft = True
     loaded.issues = [*scan_issues, *reverse_issues(report, original)]
-    loaded.lossless = project.lossless = getattr(
-        report, "lossless", not (report.warnings or report.unmapped_expressions),
-    ) and not candidate["unresolved"]
+    report_lossless = getattr(report, "lossless", not (report.warnings or report.unmapped_expressions))
+    loaded.lossless = bool(report_lossless) and not is_partial_import(project) and not candidate["unresolved"]
+    _set_lossless(project, loaded.lossless)
+    update_rtl_preview(loaded, render_project_rtl(
+        project, baseline_project=project, original_rtl_text=loaded.wrapper_code,
+        source_line_map=loaded.verilog_line_map, loss_summary=import_loss_summary(report),
+    ))
     loaded.rtl_root = design.root
     # Partially mapped imports can be saved as labeled models. Their source
     # view remains available even when the current graph cannot be serialized.
@@ -754,6 +759,7 @@ def _open_wrapper(design, path, scan_issues):
         loaded.issues.append(issue("UNSERIALIZABLE_IMPORT", str(error), path=original))
         text = ""
         loaded.lossless = False
+        _set_lossless(project, False)
     return loaded, text, "inspect", original
 
 
@@ -775,7 +781,11 @@ def _design_signature(project):
         {(conn.source, conn.destination, conn.width_mapping, conn.mapping_msb, conn.mapping_lsb,
           conn.mapping_custom, conn.invert, project.nets[conn.net_id].net_name)
          for conn in project.connections.values()},
-        project.tie_offs, project.concats, project.waivers, getattr(project, "saved_positions", None),
+        project.tie_offs,
+        {target: (binding.sources, binding.comment, _concat_inverted_terms(binding))
+         for target, binding in project.concats.items()},
+        project.waivers, getattr(project, "saved_positions", None),
+        is_partial_import(project), getattr(project, "source_glue_inputs", {}), getattr(project, "source_glue_outputs", {}),
         getattr(project, "port_order", None) or {}, getattr(project, "edge_waypoints", None) or {},
     )
 

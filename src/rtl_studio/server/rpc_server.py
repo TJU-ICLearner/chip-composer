@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import tempfile
 from collections import OrderedDict
@@ -54,7 +55,7 @@ from rtl_studio.generator.sdc_upf import build_sdc_upf, write_sdc_upf
 from rtl_studio.generator.smoke_tb import SmokeTbOptions, run_smoke_simulation
 from rtl_studio.generator.surgical_patch import apply_project_surgical_patch
 from rtl_studio.generator.verilator import run_verilator_lint, verilator_version
-from rtl_studio.generator.wrapper_gen import GenerationOptions, normalize_output_path
+from rtl_studio.generator.wrapper_gen import DrcBlockedError, GenerationOptions, normalize_output_path
 from rtl_studio.parser.dependency import collect_source_inputs
 from rtl_studio.parser.hierarchy import analyze_hierarchy, analyze_project_hierarchy
 from rtl_studio.parser.ipxact import ipxact_to_ip_package, ipxact_to_module_info, parse_ipxact_file
@@ -71,12 +72,13 @@ from .smart_session import (
     reverse_issues, snapshot_fingerprint, stitch_plan, validate_choices, validate_doc, validate_tie_off_literal,
 )
 from .yaml_spec import (
-    INTENTIONAL_NC_REASON, _StitchProject, _editor_name_available, _existing_package_for, _wrapper_lines,
+    INTENTIONAL_NC_REASON, _StitchProject, _editor_name_available, _existing_package_for,
     connect_bus, dump_stitch_yaml, edit_layout, edit_regions, edit_stitch_yaml, find_sub_spec, import_stitch_ip,
     import_stitch_sources, is_legacy_text, layout_edge_waypoints, layout_port_order, layout_positions,
-    load_rtl_preview, load_stitch_yaml, normalize_regions,
+    is_partial_import, load_rtl_preview, load_stitch_yaml, normalize_regions,
     parse_bus_template_dict, parse_naming_dict, promote_top_port, read_project_text, reconcile_wrapper,
-    rename_stitch_net, rename_top_port, render_wrapper, require_instance_port, snapshot_spec, wrapper_path,
+    rename_stitch_net, rename_top_port, render_project_rtl, require_instance_port, snapshot_spec,
+    update_rtl_preview, wrapper_path,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -87,20 +89,29 @@ _BASELINE_CACHE = OrderedDict()
 _NOTIFY = ContextVar("rpc_notify", default=lambda method, params: None)
 
 
-def _atomic_write(path, content, *, replace=True):
+def _atomic_write(path, content, *, replace=True, protect_symlinks=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False,
+            mode="w", encoding="utf-8", newline="", dir=path.parent, prefix=f".{path.name}.", delete=False,
         ) as stream:
             temporary = Path(stream.name)
-            if replace and path.exists():
-                temporary.chmod(path.stat().st_mode & 0o777)
+            if replace:
+                try:
+                    mode = (path.lstat() if protect_symlinks else path.stat()).st_mode
+                except FileNotFoundError:
+                    pass
+                else:
+                    if protect_symlinks and stat.S_ISLNK(mode):
+                        raise ValueError(f"Wrapper output cannot be a symbolic link: {path}")
+                    temporary.chmod(mode & 0o777)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         if replace:
+            if protect_symlinks and path.is_symlink():
+                raise ValueError(f"Wrapper output cannot be a symbolic link: {path}")
             os.replace(temporary, path)
         else:
             os.link(temporary, path)
@@ -109,11 +120,11 @@ def _atomic_write(path, content, *, replace=True):
             temporary.unlink(missing_ok=True)
 
 
-def _loaded(filePath, text=None):
+def _loaded(filePath, text=None, *, render_mode="auto"):
     if text is None:
         filePath = Path(filePath).resolve()
     text = read_project_text(filePath) if text is None else text
-    return load_stitch_yaml(filePath, text_override=text), text
+    return load_stitch_yaml(filePath, text_override=text, render_mode=render_mode), text
 
 
 def _state(loaded, bundle_buses):
@@ -196,7 +207,7 @@ def _ping():
 
 def _capabilities():
     return {"api": 1, "canvas": 2, "methods": sorted(_METHODS), "pyslang": version("pyslang"),
-            "backendVersion": __version__}
+            "backendVersion": __version__, "previewRtlChanges": True, "losslessSurgicalDefault": True}
 
 
 def _inspect_targets(scanId, targets, limits):
@@ -313,7 +324,8 @@ def _project_instance_rtl(project, name):
 def _sub_project_target(loaded, instance_path):
     project = loaded.project
     top = project.settings.top_module_name
-    breadcrumb = [{"instance": top, "module": top, "sourceFile": str(wrapper_path(project)),
+    source = loaded.rtl_render.original_path if loaded.rtl_render else None
+    breadcrumb = [{"instance": top, "module": top, "sourceFile": str(source or wrapper_path(project)),
                    "specPath": str(loaded.yaml_path)}]
     for index, name in enumerate(instance_path):
         if project is not None:
@@ -338,7 +350,7 @@ def _sub_project_target(loaded, instance_path):
 
 def _hierarchy_result(loaded, breadcrumb, mode, bundle_buses):
     state = _state(loaded, bundle_buses)
-    rtl_file, spec_path = state["wrapperPath"], state["yamlPath"]
+    rtl_file, spec_path = state["originalRtlPath"] or state["wrapperPath"], state["yamlPath"]
     state["hierarchyContext"] = {
         "mode": mode, "canPromoteEditable": mode == "readonly_rtl", "rtlFile": rtl_file,
         "specPath": spec_path, "breadcrumb": breadcrumb,
@@ -383,10 +395,9 @@ def _save_p0_edit(loaded, files, response):
         refreshed, _ = _loaded(loaded.yaml_path, response["yamlText"])
         project = refreshed.project
         report = DrcChecker.run(project)
-        if report.passed:
-            target = wrapper_path(project)
-            _check_wrapper_output(refreshed, response["yamlText"], target)
-            files.set(target, render_wrapper(project, report=report, preview=False))
+        if report.passed and not refreshed.rtl_render.reason:
+            target = _check_wrapper_output(refreshed, response["yamlText"], wrapper_path(project, resolve=False))
+            files.set(target, refreshed.wrapper_code)
         files.commit()
     return {**response, "canvasState": response["state"]}
 
@@ -403,8 +414,7 @@ def _insert_synchronizer(filePath, netName, dstEndpoint=None, syncKind="2ff_sync
         return {**response, "canvasState": response["state"]}
 
     project = loaded.project
-    target = wrapper_path(project)
-    _check_wrapper_output(loaded, original, target)
+    target = _check_wrapper_output(loaded, original, wrapper_path(project, resolve=False))
     files.read(target)
     before = None if is_legacy_text(loaded.yaml_path, original) else snapshot_spec(project)
     generated = None
@@ -424,8 +434,8 @@ def _insert_synchronizer(filePath, netName, dstEndpoint=None, syncKind="2ff_sync
         revised = edit_stitch_yaml(loaded, original, before)
         staged = load_stitch_yaml(loaded.yaml_path, text_override=revised)
         report = DrcChecker.run(staged.project)
-        if report.passed:
-            files.set(target, render_wrapper(staged.project, report=report, preview=False))
+        if report.passed and not staged.rtl_render.reason:
+            files.set(target, staged.wrapper_code)
         if generated is not None:
             old_source = str(result.rtl_path)
             project.modules[result.module_name].source_file = str(generated)
@@ -1067,9 +1077,7 @@ def _apply_sync_diff(filePath, text=None, acceptRenames=None, bundleBuses=True, 
             summary["removed_connections"] = removed_conns
     revised = edit_stitch_yaml(loaded, original, before)
     if fileOverrides:
-        code = render_wrapper(loaded.project)
-        loaded.wrapper_code = code
-        loaded.verilog_line_map = _wrapper_lines(loaded.project, code)
+        update_rtl_preview(loaded, render_project_rtl(loaded.project))
         return {**_response(loaded, revised, bundleBuses, cache=False), "summary": summary}
     current = load_stitch_yaml(file_path, text_override=revised)
     return {**_response(current, revised, bundleBuses), "summary": summary}
@@ -1442,32 +1450,60 @@ def _import_table(filePath, tablePath, text=None, replaceExisting=False, bundleB
 
 
 def _check_wrapper_output(loaded, original, target):
+    if target.is_symlink():
+        raise ValueError(f"Wrapper output cannot be a symbolic link: {target}")
+    target = target.resolve()
     project = loaded.project
     sources = set(project_inputs(loaded, original))
-    if target == loaded.yaml_path or str(target) in sources or any(
+    if target == loaded.yaml_path.resolve() or str(target) in sources or any(
         module.source_file and target == Path(module.source_file).resolve() for module in project.modules.values()
     ):
         raise ValueError(f"Wrapper output would overwrite a project input: {target}")
+    return target
 
 
-def _generate(filePath, text=None, outputPath=None, language=None, ansiStyle=None, force=False):
-    loaded, original = _loaded(filePath, text)
+def _preview_rtl_changes(filePath, text=None, mode="auto", bundleBuses=True):
+    loaded, _ = _loaded(filePath, text, render_mode=mode)
+    render = loaded.rtl_render
+    return {
+        "originalRtlPath": str(render.original_path) if render.original_path else None,
+        "originalText": render.original_text, "proposedText": render.code,
+        "wrapperPath": str(wrapper_path(loaded.project)), "renderMode": render.mode,
+        "hasChanges": render.has_changes, "hunkCount": render.hunk_count, "unifiedDiff": render.unified_diff,
+        "canApplyPatch": render.can_apply_patch, "reason": render.reason,
+        "partialImport": is_partial_import(loaded.project), "lossSummary": list(render.loss_summary),
+    }
+
+
+def _generate(filePath, text=None, outputPath=None, language=None, ansiStyle=None, force=False,
+              mode="auto", allowPartialReconstruction=False):
+    loaded, original = _loaded(filePath, text, render_mode=mode)
     project = loaded.project
-    if not loaded.lossless:
-        raise _RpcError(-32011, "A partial model cannot generate replacement RTL")
+    render = loaded.rtl_render
+    if render.mode == "clean_wrapper" and is_partial_import(project):
+        if mode != "clean_wrapper" or allowPartialReconstruction is not True:
+            raise _RpcError(-32011, "Clean reconstruction of a partial model requires allowPartialReconstruction")
+    if mode != "clean_wrapper" and render.reason:
+        raise _RpcError(-32011, render.reason)
     options = GenerationOptions.from_project(project)
     options.language = language or options.language
     options.force = force
     if ansiStyle is not None:
         options.ansi_style = ansiStyle
     if outputPath:
-        target = normalize_output_path(loaded.yaml_path.parent / outputPath, options.language).resolve()
+        target = normalize_output_path(loaded.yaml_path.parent / outputPath, options.language)
     else:
-        target = wrapper_path(project, language=options.language)
-    _check_wrapper_output(loaded, original, target)
-    code = render_wrapper(project, options, preview=False)
-    _atomic_write(target, code)
-    return {"outputPath": str(target), "wrapperCode": code}
+        target = wrapper_path(project, language=options.language, resolve=False)
+    target = _check_wrapper_output(loaded, original, target)
+    if render.mode == "clean_wrapper":
+        code = render_project_rtl(project, mode="clean_wrapper", options=options, preview=False).code
+    else:
+        report = DrcChecker.run(project)
+        if not report.passed and not force:
+            raise DrcBlockedError(report)
+        code = render.code
+    _atomic_write(target, code, protect_symlinks=True)
+    return {"outputPath": str(target), "wrapperCode": code, "renderMode": render.mode}
 
 
 def _lint(filePath, text=None, language=None):
@@ -1476,7 +1512,7 @@ def _lint(filePath, text=None, language=None):
     options = GenerationOptions.from_project(loaded.project)
     if language:
         options.language = language
-    code = render_wrapper(loaded.project, options) if language else loaded.wrapper_code
+    code = render_project_rtl(loaded.project, options=options).code if language else loaded.wrapper_code
     report = run_verilator_lint(loaded.project, code, language=options.language)
     return {
         "available": report.available, "passed": report.passed, "walltimeMs": round((perf_counter() - start) * 1000),
@@ -1574,20 +1610,11 @@ def _save_team_conventions(
         if loaded.lossless:
             refreshed = load_stitch_yaml(loaded.yaml_path, text_override=response["yamlText"])
             report = DrcChecker.run(refreshed.project)
-            target = wrapper_path(refreshed.project)
-            sources = set(project_inputs(refreshed, response["yamlText"]))
-            safe_target = (
-                target != loaded.yaml_path
-                and str(target) not in sources
-                and not any(
-                    module.source_file and target == Path(module.source_file).resolve()
-                    for module in refreshed.project.modules.values()
-                )
-            )
-            if report.passed and safe_target:
-                options = GenerationOptions.from_project(refreshed.project)
-                code = render_wrapper(refreshed.project, options, report, preview=False)
-                _atomic_write(target, code)
+            if report.passed and not refreshed.rtl_render.reason:
+                target = wrapper_path(refreshed.project, resolve=False)
+                with contextlib.suppress(ValueError):
+                    target = _check_wrapper_output(refreshed, response["yamlText"], target)
+                    _atomic_write(target, refreshed.wrapper_code, protect_symlinks=True)
     return {
         **response,
         "canvasState": response["state"],
@@ -1897,6 +1924,7 @@ _METHODS = {
     "project.planStitch": _plan_stitch,
     "project.applyStitch": _apply_stitch,
     "project.previewInstance": _preview_instance,
+    "project.previewRtlChanges": _preview_rtl_changes,
     "project.inspectHierarchy": _inspect_hierarchy,
     "project.insertSynchronizer": _insert_synchronizer,
     "project.updateBitSlice": _update_bit_slice,
