@@ -466,6 +466,7 @@ def reverse_import_top(
     rtl_files: Sequence[str | Path], top_module: str, *,
     include_paths: Sequence[str | Path] = (), defines: Sequence[str] = (), project_name: str = "",
     overrides: Mapping[str, str] | None = None,
+    smart_open: bool = False,
 ) -> tuple[Project, ReverseImportReport]:
     """Read a wrapper's direct IP instances, ports, and representable wiring."""
     files = list(dict.fromkeys(str(Path(path).resolve()) for path in rtl_files))
@@ -496,6 +497,7 @@ def reverse_import_top(
         wrapper_language="sv" if Path(wrapper_file).suffix.lower() == ".sv" else "verilog", ansi_style=is_ansi,
     )
     project = Project(project_name or top_module, settings=settings)
+    project.allow_mixed_timescales = smart_open
     parsed = parse_files(files, includes, defines)
     project.modules = {name: module for name, module in parsed.modules.items() if name != top_module}
     project.source_fingerprints = parsed.file_fingerprints
@@ -505,10 +507,12 @@ def reverse_import_top(
         {"code": "unreadable_source", "severity": "error", "message": message}
         for message in read_result.diagnostics
     )
-    report.issues.extend(_diagnostic_issues(manager, diagnostics))
-    report.lossless = not report.issues
+    report.issues.extend(_diagnostic_issues(manager, diagnostics, smart_open=smart_open))
+    report.lossless = not any(issue["severity"] == "error" for issue in report.issues)
     report.parameters = _parameter_metadata(top.body, manager)
     report.hierarchy = _hierarchy_node(top, manager, "", 32, set()).to_dict()
+    if smart_open:
+        diagnostics = [diag for diag in diagnostics if diag.code != slang.Diags.MissingTimeScale]
     if diagnostics:
         report.warnings.append(slang.DiagnosticEngine.reportAll(manager, diagnostics).strip())
     bindings = _WrapperBindings(project, report, manager, top)

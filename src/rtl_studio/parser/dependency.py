@@ -118,6 +118,72 @@ def project_rtl_files(settings) -> list[str]:
     return order_files(collect_rtl_files(settings.rtl_files))
 
 
+def reachable_modules(root):
+    """Yield the module names in the active elaborated hierarchy."""
+    if not root.is_blackbox:
+        yield root.module_name
+        for child in root.children:
+            yield from reachable_modules(child)
+
+
+def smart_library_sources(files, anchor, root, include_paths, defines):
+    """Narrow an opened filelist to local sources and active library dependencies."""
+    from pyslang import syntax
+
+    from .slang_parser import _declared_modules, _path_at, _read_sources
+
+    if root is None or root.truncated or all(Path(path).is_relative_to(anchor) for path in files):
+        return files, include_paths, {}
+
+    reachable = set(reachable_modules(root))
+    manager, trees, _, read = _read_sources(files, include_paths, defines)
+    kept = {path for path in files if Path(path).is_relative_to(anchor)}
+    modules_by_path = {}
+    included = set()
+    for path, tree in zip(read.source_paths, trees):
+        modules = _declared_modules([tree])
+        members = tree.root.members if isinstance(tree.root, syntax.CompilationUnitSyntax) else [tree.root]
+        has_support_code = any(member.kind not in {
+            syntax.SyntaxKind.ModuleDeclaration, syntax.SyntaxKind.PackageImportDeclaration,
+        } for member in members)
+        if path not in kept and not (modules.keys() & reachable or has_support_code or not modules):
+            continue
+        kept.add(path)
+        included.update(Path(manager.getFullPath(item.buffer.id)) for item in tree.getIncludeDirectives() if item.buffer)
+        for name, declarations in modules.items():
+            for declaration in declarations:
+                origin = _path_at(manager, declaration.header.name.location)
+                if origin and not Path(origin).is_relative_to(anchor):
+                    modules_by_path.setdefault(origin, set()).add(name)
+
+    # If an include was found through a dropped source's directory, keep the
+    # original include search order. The header remains available on disk.
+    if any(header.is_relative_to(Path(path).parent) for path in set(files) - kept for header in included):
+        include_paths = list(dict.fromkeys([*include_paths, *(str(Path(path).parent) for path in files)]))
+
+    # A file shared by multiple definitions must stay intact for compilation.
+    # Record its visible module names so reloading YAML keeps the same catalog.
+    scope = {path: sorted(names & reachable) for path, names in modules_by_path.items() if names - reachable}
+    return [path for path in files if path in kept], include_paths, scope
+
+
+def restrict_source_modules(project, scope):
+    """Apply a Smart Open catalog scope while honoring explicit package tops."""
+    if not scope:
+        return
+    required = {package.top_module for package in project.ip_packages.values()}
+    hidden = {
+        name for name, module in project.modules.items() if name not in required
+        and module.source_file in scope and name not in scope[module.source_file]
+    }
+    for name in hidden:
+        del project.modules[name]
+    for package in project.ip_packages.values():
+        package.module_names = [name for name in package.module_names if name not in hidden]
+        package.candidate_tops = [name for name in package.candidate_tops if name not in hidden]
+        package.internal_modules = [name for name in package.internal_modules if name not in hidden]
+
+
 def collect_source_inputs(sources):
     """Collect RTL sources and compilation options from paths and filelists."""
     from rtl_studio.parser.filelist import parse_filelist

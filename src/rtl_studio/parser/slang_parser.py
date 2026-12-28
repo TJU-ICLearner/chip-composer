@@ -246,7 +246,7 @@ def _declared_modules(trees):
     return declarations
 
 
-def _diagnostic_issues(manager, diagnostics):
+def _diagnostic_issues(manager, diagnostics, *, smart_open=False):
     engine = slang.DiagnosticEngine(manager)
     issues = []
     for diagnostic in diagnostics:
@@ -255,6 +255,8 @@ def _diagnostic_issues(manager, diagnostics):
             "severity": "error" if diagnostic.isError() else "warning",
             "message": engine.formatMessage(diagnostic),
         }
+        if smart_open and diagnostic.code == slang.Diags.MissingTimeScale:
+            issue["severity"] = "info"
         location = diagnostic.location
         path = _path_at(manager, location)
         if path and Path(path).is_absolute():
@@ -526,7 +528,9 @@ def _rewrite_defaults(tree, replacements):
     return printer.str()
 
 
-def elaborate_instance(module_name, parameter_overrides, rtl_files, include_paths=(), defines=()):
+def elaborate_instance(
+    module_name, parameter_overrides, rtl_files, include_paths=(), defines=(), *, allow_mixed_timescales=False,
+):
     manager, trees, options, result = _read_sources(rtl_files, include_paths, defines)
     if not trees:
         return InstanceStatus.ERROR, "\n".join(result.diagnostics) or "No RTL sources", []
@@ -563,6 +567,7 @@ def elaborate_instance(module_name, parameter_overrides, rtl_files, include_path
         errors = [
             diag for diag in compilation.getAllDiagnostics()
             if diag.isError() and _in_definition(manager, diag, definition)
+            and not (allow_mixed_timescales and diag.code == slang.Diags.MissingTimeScale)
         ]
         ports = _module_ports(body, manager, is_ansi)
         invalid = [port.port_name for port in ports if port.type_status in (

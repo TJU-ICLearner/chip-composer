@@ -19,7 +19,9 @@ from rtl_studio.core.connection_engine import ConnectionValidationError
 from rtl_studio.core.models import ProjectSettings, WidthMapping, parse_endpoint_ref
 from rtl_studio.core.smart_wiring import allowed_width_mappings, detect_bus_groups
 from rtl_studio.generator.wrapper_gen import has_intentional_float_waiver
-from rtl_studio.parser.dependency import HEADER_SUFFIXES, RTL_SUFFIXES, order_files
+from rtl_studio.parser.dependency import (
+    HEADER_SUFFIXES, RTL_SUFFIXES, order_files, reachable_modules, restrict_source_modules, smart_library_sources,
+)
 from rtl_studio.parser.filelist import parse_filelist
 from rtl_studio.parser.hierarchy import HierarchyNode, analyze_hierarchy
 from rtl_studio.parser.reverse_import import reverse_import_top
@@ -578,7 +580,7 @@ def _resolve_native(scan, scan_id, candidate_ids, intent):
     return designs
 
 
-def _make_composition(designs, draft_path, project=None):
+def _make_composition(designs, draft_path, project=None, *, prune_libraries=False):
     tops = [design.candidate["top"] for design in designs]
     if len(set(tops)) != len(tops):
         raise RpcError(-32012, "Selected candidates contain competing definitions of the same top")
@@ -586,7 +588,7 @@ def _make_composition(designs, draft_path, project=None):
         reserved = set(tops)
         for design in designs:
             if design.root:
-                reserved.update(_module_names(design.root))
+                reserved.update(reachable_modules(design.root))
         top = next(name for index in count() if (name := f"soc_top_{index}" if index else "soc_top") not in reserved)
         project = _StitchProject(draft_path, ProjectSettings(top_module_name=top, wrapper_language="sv"),
                                  f"{top}.generated.sv")
@@ -600,6 +602,14 @@ def _make_composition(designs, draft_path, project=None):
             raise RpcError(-32011, f"Unresolved dependencies for {candidate['top']!r}", retryable=True)
         try:
             source = design.manifest or _module_sources(design)
+            if prune_libraries and design.manifest:
+                files, includes, scope = _library_inputs(design)
+                if files != design.files or scope:
+                    source = files
+                    project.input_manifests = [design.manifest]
+                    project.document_includes = includes
+                    project.document_defines = design.defines
+                    project.source_module_scope = scope
             package = next((package for package in project.ip_packages.values()
                             if package.top_module == candidate["top"] and (
                                 package.filelist_path == source if isinstance(source, str)
@@ -616,13 +626,18 @@ def _make_composition(designs, draft_path, project=None):
             project.saved_positions = {**positions, instance.instance_name: {
                 "x": 360 * (index % 2), "y": 360 * (index // 2),
             }}
+    if prune_libraries:
+        restrict_source_modules(project, project.source_module_scope)
     return project
 
 
-def _module_names(root):
-    yield root.module_name
-    for child in root.children:
-        yield from _module_names(child)
+def _library_inputs(design):
+    if not design.manifest:
+        return design.files, design.include_paths, {}
+    from rtl_studio.parser.smart_open import _infer_filelist_anchor_dir
+
+    anchor = _infer_filelist_anchor_dir(Path(design.manifest))
+    return smart_library_sources(design.files, anchor, design.root, design.include_paths, design.defines)
 
 
 def _module_sources(design):
@@ -696,7 +711,7 @@ def open_smart(scan_id, fingerprint, intent, candidate_ids, draft_path, bundle_b
         return loaded, "", "inspect", None
     if intent == "wrapper":
         return _open_wrapper(design, path, scan.result["issues"])
-    project = _make_composition(designs, path)
+    project = _make_composition(designs, path, prune_libraries=intent == "leaf")
     text = dump_stitch_yaml(project)
     loaded = load_stitch_yaml(path, text_override=text)
     loaded.is_virtual_draft = True
@@ -707,15 +722,18 @@ def open_smart(scan_id, fingerprint, intent, candidate_ids, draft_path, bundle_b
 def _open_wrapper(design, path, scan_issues):
     candidate = design.candidate
     original = candidate["path"]
-    options = {"include_paths": design.include_paths, "defines": design.defines}
     try:
-        project, report = reverse_import_top(design.files, candidate["top"], **options)
-        loaded = load_rtl_preview(project, original, design.files, warnings=[], **options)
+        files, includes, scope = _library_inputs(design)
+        options = {"include_paths": includes, "defines": design.defines}
+        project, report = reverse_import_top(files, candidate["top"], smart_open=True, **options)
+        restrict_source_modules(project, scope)
+        loaded = load_rtl_preview(project, original, files, warnings=[], **options)
     except (ValueError, OSError, StopIteration) as error:
         raise RpcError(-32011, str(error), issues=scan_issues, retryable=True) from error
     project.path = path
     project.original_rtl = original
     project.input_manifests = [design.manifest] if design.manifest else []
+    project.source_module_scope = scope
     suffix = ".v" if project.settings.wrapper_language == "verilog" else ".sv"
     project.output = f"{candidate['top']}.generated{suffix}"
     loaded.yaml_path = path

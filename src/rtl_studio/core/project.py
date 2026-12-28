@@ -68,6 +68,7 @@ class Project:
         self.path = Path(path).resolve() if path is not None else None
         self.project_name = project_name
         self.settings = settings if settings is not None else ProjectSettings()
+        self.allow_mixed_timescales = False
         self.modules: dict[str, ModuleDefinition] = {}
         self.ip_packages: dict[str, IpPackage] = {}
         self.source_fingerprints: dict[str, tuple[float, str]] = {}
@@ -313,6 +314,7 @@ class Project:
                 files,
                 package.include_paths if package is not None else self.settings.include_paths,
                 package.defines if package is not None else self.settings.defines,
+                allow_mixed_timescales=self.allow_mixed_timescales,
             )
         elif instance.parameter_overrides:
             instance.status = InstanceStatus.ERROR

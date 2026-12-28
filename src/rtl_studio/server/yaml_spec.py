@@ -39,7 +39,7 @@ from rtl_studio.core.sv_interface import connect_interface
 from rtl_studio.generator.wrapper_gen import (
     GenerationOptions, WrapperGenerator, _WrapperLayout, normalize_output_path,
 )
-from rtl_studio.parser.dependency import RTL_SUFFIXES, collect_rtl_files, order_files
+from rtl_studio.parser.dependency import RTL_SUFFIXES, collect_rtl_files, order_files, restrict_source_modules
 from rtl_studio.parser.hierarchy import analyze_hierarchy
 from rtl_studio.parser.ipxact import ipxact_to_ip_package, ipxact_to_module_info, parse_ipxact_file
 from rtl_studio.parser.primitive_filter import PrimitiveFilterConfig
@@ -94,6 +94,7 @@ class _StitchProject(_EditorProject):
         self.output = output
         self.original_rtl = ""
         self.input_manifests: list[str] = []
+        self.source_module_scope: dict[str, list[str]] = {}
         self.lossless = True
         self.package_sources: dict[str, str | list[str]] = {}
         self.instance_packages: dict[str, str] = {}
@@ -1099,11 +1100,16 @@ def _load_yaml(text, path):
     project.document_includes = includes
     project.document_defines = defines
     project.lossless = not _boolean(doc.get("partial_import", "false"))
+    project.allow_mixed_timescales = _boolean(doc.get("allow_mixed_timescales", "false"))
     if original_rtl := doc.get("original_rtl", ""):
         if not isinstance(original_rtl, str):
             raise ValueError("original_rtl must be an RTL path")
         project.original_rtl = _resolve(path.parent, original_rtl)
     project.input_manifests = [_resolve(path.parent, item) for item in string_list("input_manifests")]
+    project.source_module_scope = {
+        _resolve(path.parent, source): _string_seq(node.plain(), "source_module_scope entries")
+        for source, node in doc.map("source_module_scope").items()
+    }
     if "layout" in doc.root:
         positions, port_order, edge_waypoints = parse_layout_section(
             {key: node.plain() for key, node in doc.map("layout").items()}, from_yaml=True,
@@ -1195,8 +1201,10 @@ def _load_yaml(text, path):
                         if fields.get("top", package.top_module) != package.top_module:
                             raise ValueError(f"Instances must use the IP top {package.top_module!r}")
                         raw_params = fields.get("params") or {}
-                        project.add_instance(package.top_module, name, {key: str(value) for key, value in raw_params.items()})
-                        project.instance_packages[name] = package.ip_name
+                        project.add_instance(
+                            package.top_module, name, {key: str(value) for key, value in raw_params.items()},
+                            package_id=package.ip_name,
+                        )
                         lines[f"ip:{name}"] = node.line
                 except (KeyError, AttributeError, OSError, TypeError, ValueError) as error:
                     raise ValueError(f"Line {node.line}: {error}") from error
@@ -1283,6 +1291,7 @@ def _load_yaml(text, path):
                     lines[f"waiver:{waiver.waiver_id}"] = node.line
             except (TypeError, ValueError) as error:
                 raise ValueError(f"Line {node.line}: {error}") from error
+    restrict_source_modules(project, project.source_module_scope)
     _stabilize_ids(project)
     for conn in project.connections.values():
         line = lines[_connection_marker(_connection_key(conn))]
@@ -1718,6 +1727,9 @@ def _sections(project, base):
     }
     ips = {}
     files = project.ordered_rtl_files()
+    # Each reverse-imported boundary shares the pruned filelist's compile
+    # context. Re-parsing a leaf alone can change its interface or diagnostics.
+    filelist_wrapper = bool(getattr(project, "original_rtl", "") and getattr(project, "input_manifests", []))
     represented = {path for package in packages.values() for path in package.rtl_files}
     for name, instance in project.instances.items():
         module = project.modules.get(instance.module_name)
@@ -1732,7 +1744,7 @@ def _sections(project, base):
         else:
             if module is None or not module.source_file:
                 raise ValueError(f"No RTL source for module {instance.module_name!r}")
-            use_files = files if module.dependencies or module.package_dependencies else [module.source_file]
+            use_files = files if filelist_wrapper or module.dependencies or module.package_dependencies else [module.source_file]
             use_files = use_files or [module.source_file]
             represented.update(use_files)
             paths = [_relative(base, path) for path in use_files]
@@ -1936,10 +1948,15 @@ def dump_stitch_yaml(project: Project, *, base_dir: Path | None = None) -> str:
     ]
     if not getattr(project, "lossless", True):
         rows.append("partial_import: true")
+    if project.allow_mixed_timescales:
+        rows.append("allow_mixed_timescales: true")
     if original_rtl := getattr(project, "original_rtl", ""):
         rows.append(f"original_rtl: {_scalar(_relative(base, original_rtl))}")
     if manifests := getattr(project, "input_manifests", []):
         rows.append(f"input_manifests: {_scalar([_relative(base, path) for path in manifests])}")
+    if scope := getattr(project, "source_module_scope", {}):
+        rows.append("source_module_scope:")
+        rows.extend(f"  {_scalar(_relative(base, path))}: {_scalar(names)}" for path, names in scope.items())
     for key, values in (
         ("include_paths", [_relative(base, path) for path in getattr(project, "document_includes", settings.include_paths)]),
         ("defines", getattr(project, "document_defines", settings.defines)),

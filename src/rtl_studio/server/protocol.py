@@ -187,6 +187,8 @@ def _ip_tree(project, hierarchy):
 
 def _design_hierarchy(canvas, hierarchy):
     project = canvas.project
+    original = getattr(canvas.loaded, "rtl_root", None)
+    original_children = {child.instance_name: child for child in original.children} if original else {}
     top_ports = []
     for port in project.top_ports.values():
         endpoint = f"TOP:{port.port_name}"
@@ -202,7 +204,7 @@ def _design_hierarchy(canvas, hierarchy):
         key = f"ip:{inst.instance_name}"
         module = project.modules.get(inst.module_name)
         package = instance_package(project, inst)
-        actual = hierarchy.actual(package, inst)
+        actual = original_children.get(inst.instance_name) or hierarchy.actual(package, inst)
         instances.append({
             "instance": inst.instance_name, "module": inst.module_name,
             "ipPackage": package.ip_name if package else "", "ports": len(inst.resolved_ports),
@@ -213,14 +215,12 @@ def _design_hierarchy(canvas, hierarchy):
                 actual.children if actual is not None else hierarchy.children(package, inst.module_name)
             )],
         })
-    if original := getattr(canvas.loaded, "rtl_root", None):
+    if original:
         mapped = {instance["instance"]: instance for instance in instances}
-        instance_names = {child.instance_name for child in original.children}
         instances = [
-            {**mapped[child.instance_name], "children": [_hierarchy(item) for item in child.children]}
-            if child.instance_name in mapped else _hierarchy(child)
+            mapped[child.instance_name] if child.instance_name in mapped else _hierarchy(child)
             for child in original.children
-        ] + [instance for instance in instances if instance["instance"] not in instance_names]
+        ] + [instance for instance in instances if instance["instance"] not in original_children]
     return {
         "topModule": project.settings.top_module_name, "wrapperFile": str(canvas.rtl_path),
         "wrapperLine": canvas._line("verilog", "top") or 1, "topPorts": top_ports, "instances": instances,

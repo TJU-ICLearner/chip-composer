@@ -36,7 +36,26 @@ _INCOMPLETE_FILELIST = {
 }
 _TB_NAME = re.compile(r"^(?:tb|testbench)(?:_|$)|(?:_tb|_testbench)$", re.I)
 _TB_BEHAVIOR = re.compile(r"\b(?:initial|final)\b|\$(?:finish|stop|dumpfile)\b")
+_FILELIST_DIRECTORIES = {
+    "filelist", "filelists", "flist", "lists", "sim", "lint", "syn", "scripts", "cfg", "config", "f",
+}
+_FILELIST_SUFFIXES = {
+    "sim", "lint", "syn", "synth", "rtl", "top", "flist", "filelist", "tb", "netlist", "full", "all", "asic", "chip",
+}
 
+
+def _infer_filelist_anchor_dir(filelist_path: Path) -> Path:
+    directory = filelist_path.parent
+    return directory.parent if directory.name.lower() in _FILELIST_DIRECTORIES else directory
+
+
+def _normalize_filelist_stem(filelist_path: Path) -> str:
+    stem = filelist_path.stem
+    while True:
+        name, _, suffix = stem.rpartition("_")
+        if not name or suffix.lower() not in _FILELIST_SUFFIXES:
+            return stem
+        stem = name
 
 
 def _digest(value):
@@ -323,7 +342,7 @@ def _unresolved_count(node):
     return int(node.is_blackbox) + sum(_unresolved_count(child) for child in node.children)
 
 
-def _collect_unit_candidates(unit, explicit_rtl, manager, issues, hierarchies, max_depth):
+def _collect_unit_candidates(unit, explicit_rtl, manager, issues, hierarchies, max_depth, in_scope=None):
     modules = _module_nodes(unit.primary)
     known = _module_nodes(unit.sources)
     refs = {name: set().union(*(_module_references(node) for node, _ in definitions))
@@ -347,9 +366,18 @@ def _collect_unit_candidates(unit, explicit_rtl, manager, issues, hierarchies, m
     tops.update(name for name, definitions in modules.items() if len(definitions) > 1)
     if not tops:
         tops.update(modules)
+    if in_scope is not None:
+        scoped_tops = explicit | {
+            name for name in tops if any(
+                in_scope(_path_at(manager, node.header.name.location) or source.path, name)
+                for node, source in modules[name]
+            )
+        }
+        if roots & scoped_tops:
+            tops = scoped_tops
     compilation = _compile([source.tree for source in unit.sources], tops)
     tops_by_name = {instance.name: instance for instance in compilation.getRoot().topInstances}
-    issues.extend(_diagnostic_issues(manager, compilation.getAllDiagnostics()))
+    issues.extend(_diagnostic_issues(manager, compilation.getAllDiagnostics(), smart_open=True))
 
     result = []
     for name in sorted(tops):
@@ -428,7 +456,9 @@ def _scan_paths(targets, inventory, progress):
 
     lookup = list(dict.fromkeys(path.parent for path in selected if path.suffix.lower() in RTL_SUFFIXES))
     scopes = sorted(set([*roots, *lookup]), key=lambda path: (len(path.parts), str(path)))
-    inventory.scopes = list(dict.fromkeys([*scopes, *(path.parent for path in files)]))
+    inventory.scopes = list(dict.fromkeys([
+        *scopes, *(_infer_filelist_anchor_dir(path) if path.suffix.lower() == ".f" else path.parent for path in files),
+    ]))
     visited = set()
     for root in scopes:
         for path in walk_files(
@@ -543,11 +573,58 @@ def _is_targeted(record, source_path, folders, explicit, unit_manifests):
     return False
 
 
+def _filelist_scope(unit_manifests, folders):
+    anchors = folders | {_infer_filelist_anchor_dir(path) for path in unit_manifests.values()}
+    stems = {_normalize_filelist_stem(path).casefold() for path in unit_manifests.values()}
+
+    def in_scope(path, name):
+        return name.casefold() in stems or any(Path(path).is_relative_to(anchor) for anchor in anchors)
+
+    return in_scope
+
+
+def _scope_filelist_candidates(modules, unit_manifests, in_scope, referenced):
+    def scoped(record, direct):
+        return direct or in_scope(record["path"], record["top"])
+
+    if not any(
+        root and record["unitId"] in unit_manifests and (record["unitId"], record["top"]) not in referenced
+        and scoped(record, direct) for record, root, direct, _ in modules
+    ):
+        return modules
+    return [
+        (record, root, direct, source) for record, root, direct, source in modules
+        if record["unitId"] not in unit_manifests or scoped(record, direct)
+    ]
+
+
+def _deduplicate_filelist_candidates(modules, units, unit_manifests, explicit):
+    """Prefer the most complete folder-discovered view of each RTL definition."""
+    definitions = defaultdict(list)
+    for record, _, _, _ in modules:
+        unit_id = record["unitId"]
+        if unit_id in unit_manifests and unit_manifests[unit_id] not in explicit:
+            key = record["top"], record["path"], record["line"]
+            definitions[key].append(record)
+
+    def rank(record):
+        return record["unresolved"], -len(units[record["unitId"]].sources)
+
+    redundant = set()
+    compatible_units = set()
+    for records in definitions.values():
+        best = min(records, key=rank)
+        for record in records:
+            if rank(record) > rank(best):
+                redundant.add(record["id"])
+                compatible_units.add(frozenset((record["unitId"], best["unitId"])))
+    return [entry for entry in modules if entry[0]["id"] not in redundant], compatible_units
+
+
 def _classify(
     projects, folders, explicit, selected, rtl_paths, modules, headers, referenced, inventory,
-    unit_manifests=None,
+    unit_manifests,
 ):
-    unit_manifests = unit_manifests or {}
     records = [record for record, _, _, _ in modules]
     explicit_rtl = {path for path in explicit if path.suffix.lower() in RTL_SUFFIXES}
     incomplete = inventory.truncated or any(
@@ -587,8 +664,20 @@ def _classify(
         if matching_headers:
             return ("choose", []) if incomplete else ("header", [matching_headers[0]["id"]])
 
-    if incomplete or any("Possible simulation top" in candidate["reasons"] for candidate in boundaries):
+    if incomplete:
         return ("choose", []) if records or headers or projects else ("empty", [])
+    if len(boundaries) > 1:
+        stem_matches = [
+            record for record in boundaries if (manifest := unit_manifests.get(record["unitId"]))
+            and record["top"].casefold() == _normalize_filelist_stem(manifest).casefold()
+        ]
+        if len(stem_matches) == 1:
+            match = stem_matches[0]
+            if (match["kind"] == "wrapper" and not match["unresolved"]
+                    and "Possible simulation top" not in match["reasons"]):
+                return "wrapper", [match["id"]]
+    if any("Possible simulation top" in candidate["reasons"] for candidate in boundaries):
+        return "choose", []
     if len(boundaries) == 1:
         root = boundaries[0]
         if root["unresolved"]:
@@ -596,9 +685,10 @@ def _classify(
         return root["kind"], [root["id"]]
     if len(boundaries) > 1:
         wrappers = [record for record in boundaries if record["kind"] == "wrapper"]
-        if len(wrappers) == 1 and len(set(selected)) == 1 and all(
-            record["unitId"] == wrappers[0]["unitId"] for record in boundaries
-        ):
+        unit_ids = {record["unitId"] for record in boundaries}
+        if len(unit_ids) == 1 and (next(iter(unit_ids)) in unit_manifests or (
+            len(wrappers) == 1 and len(set(selected)) == 1
+        )):
             return "choose", []
         return "composition", [record["id"] for record in boundaries]
     if records:
@@ -672,22 +762,36 @@ def inspect_targets(scan_id: str, targets: list[dict], limits: dict | None = Non
     for unit in units.values():
         _complete_unit(unit, providers, manager, inventory)
 
+    unit_manifests = {
+        unit.id: Path(unit.manifest.filelist_path) for unit in units.values() if unit.manifest is not None
+    }
+    targeted_manifests = {
+        key: path for key, path in unit_manifests.items()
+        if path in explicit or any(path.is_relative_to(folder) for folder in folders)
+    }
+    in_scope = _filelist_scope(targeted_manifests, folders)
     progress("elaborate", 0, len(units))
     module_records, referenced, hierarchies = [], set(), {}
     for index, unit in enumerate(units.values(), 1):
         candidates, foreign = _collect_unit_candidates(
             unit, explicit, manager, inventory.issues, hierarchies, limits["depth"],
+            in_scope=in_scope if unit.id in targeted_manifests else None,
         )
         module_records.extend(candidates)
         referenced.update((unit.foreign[name], name) for name in foreign)
         progress("elaborate", index, len(units))
+    module_records = _scope_filelist_candidates(module_records, targeted_manifests, in_scope, referenced)
+    module_records, compatible_units = _deduplicate_filelist_candidates(
+        module_records, units, targeted_manifests, explicit,
+    ) if folders else (module_records, set())
     for name, declarations in providers.items():
-        origins = {unit.id for unit, source in declarations if _module_nodes([source]).get(name)}
-        if len(origins) > 1:
-            for unit, source in declarations:
+        origins = [(unit.id, source.path) for unit, source in declarations if _module_nodes([source]).get(name)]
+        for unit_id, path in origins:
+            if any(other != unit_id and (other_path != path or frozenset((unit_id, other)) not in compatible_units)
+                   for other, other_path in origins):
                 inventory.issues.append(_issue(
                     "competing_configurations", f"Module {name!r} is declared by multiple compilation units",
-                    source.path, severity="error",
+                    path, severity="error",
                 ))
     if any(issue["code"] == "hierarchy_truncated" for issue in inventory.issues):
         inventory.truncated = True
@@ -698,12 +802,9 @@ def inspect_targets(scan_id: str, targets: list[dict], limits: dict | None = Non
         if path.suffix.lower() in HEADER_SUFFIXES and path not in module_paths
         and (path in explicit or not module_records)
     ]
-    unit_manifests = {
-        unit.id: Path(unit.manifest.filelist_path) for unit in units.values() if unit.manifest is not None
-    }
     intent, chosen = _classify(
         projects, folders, explicit, selected, set(rtl) | owned, module_records, headers, referenced, inventory,
-        unit_manifests=unit_manifests,
+        unit_manifests,
     )
     candidates = [*project_records, *(record for record, _, _, _ in module_records), *headers]
     candidates.sort(key=lambda item: (
