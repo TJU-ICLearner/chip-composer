@@ -281,6 +281,50 @@ export interface DftPinMatch {
 }
 export type DftBroadcast = { signalKind: string; topPortName?: string; targets?: string[] };
 
+export type PadSide = 'NORTH' | 'SOUTH' | 'EAST' | 'WEST';
+export type PadIoType = 'IN' | 'OUT' | 'INOUT' | 'PWR' | 'GND' | 'ANALOG';
+export interface IoPadEntry {
+  pinNumber: number;
+  side: PadSide;
+  padName: string;
+  portName: string | null;
+  padCell?: string | null;
+  ioType: PadIoType;
+  driveMa?: number | null;
+  pull?: 'none' | 'up' | 'down';
+  powerDomain?: string;
+  altFuncs?: string[];
+}
+export interface IoPadIssue {
+  code: string;
+  message: string;
+  severity?: Issue['severity'] | Uppercase<Issue['severity']>;
+  pinNumber?: number | null;
+  padName?: string | null;
+  portName?: string | null;
+}
+export interface IoPadRingReport {
+  packageName: string;
+  entries: IoPadEntry[];
+  sides: Partial<Record<PadSide, IoPadEntry[]>>;
+  issues: IoPadIssue[];
+  summary: Record<string, number>;
+}
+
+type HostIoPadEntry = Omit<IoPadEntry, 'pinNumber' | 'padName' | 'portName' | 'padCell' | 'ioType' | 'driveMa' | 'powerDomain' | 'altFuncs'> & {
+  pin_number: number; pad_name: string; port_name: string | null; pad_cell?: string; io_type: PadIoType;
+  drive_ma?: number; power_domain?: string; alt_funcs?: string[];
+};
+export interface HostIoPadRingReport {
+  package_name: string;
+  entries: HostIoPadEntry[];
+  sides: Partial<Record<PadSide, HostIoPadEntry[]>>;
+  issues: (Pick<IoPadIssue, 'code' | 'severity' | 'message'> & {
+    pad_name?: string | null; pin_number?: number | null; port_name?: string | null;
+  })[];
+  summary: Record<string, number>;
+}
+
 export type DiffStatus = 'added' | 'removed' | 'modified' | 'unchanged';
 
 export interface GitRefOption {
@@ -391,6 +435,7 @@ export interface CanvasState {
   addressMap?: AddressMapReport;
   powerSummary?: { domains: { name: string; voltage: number; alwaysOn: boolean }[]; unprotectedCount: number };
   dftPins?: DftPinMatch[];
+  ioPadRing?: IoPadRingReport;
   topModule: string;
   language: string;
   yamlPath: string;
@@ -420,10 +465,13 @@ export interface CanvasState {
   teamConventions?: TeamConventions;
   syncDiff?: IpSyncDiffPayload;
   drcFindings: DrcFinding[];
+  drcIssues?: (Issue & { endpoint?: string; instance?: string; nodeId?: string; edgeId?: string;
+    connId?: string; net?: string; waived?: boolean })[];
   lineIndex: { yaml: Record<string, string[]>; verilog: Record<string, string[]> };
 }
 
-export type HostCanvasState = Omit<CanvasState, 'nodes'> & {
+export type HostCanvasState = Omit<CanvasState, 'nodes' | 'ioPadRing'> & {
+  ioPadRing?: IoPadRingReport | HostIoPadRingReport;
   nodes: (Omit<CanvasNode, 'kind' | 'fsms'> & {
     kind: CanvasNode['kind'] | 'top_input' | 'top_inout' | 'top_output';
     fsms?: (CanvasFsmInfo | HostFsmInfo)[];
@@ -601,6 +649,9 @@ export type EditMessage = Extract<LegacyHostMessage, { type: 'connect' | 'discon
 
 export type HostMessage =
   | Exclude<LegacyHostMessage, EditMessage>
+  | { type: 'exportSdcUpf' }
+  | { type: 'exportPadWrapper' }
+  | { type: 'runSmokeSim' }
   | (EditMessage & Partial<RequestContext>)
   | ({ type: 'traceCrossHierarchy'; payload: { endpointOrNet: string; levelPath: string[]; direction?: TraceDirection } } & Partial<RequestContext>)
   | ({ type: 'bubbleUpToTop'; payload: { instancePath: string[]; portName: string; topPortName?: string } } & Partial<RequestContext>)
@@ -620,6 +671,22 @@ export type HostMessage =
 export type VerilatorResult = { type: 'verilatorResult'; passed: boolean; walltimeMs?: number; message: string;
   ctx?: CanvasContext; fingerprint?: string };
 
+export interface SmokeSimResult {
+  passed: boolean;
+  exitCode: number | null;
+  topModule: string;
+  cyclesRun: number;
+  clocksDriven: string[];
+  resetsDriven: string[];
+  outputsChecked: number;
+  summary: string;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}
+
+export type SdcUpfResult = { sdcPath?: string; upfPath?: string; summary: string; issueCount: number };
+
 export type CanvasMessage =
   | { type: 'state'; state: HostCanvasState; language?: Language; bundleBuses?: boolean; theme?: Theme;
     ctx?: CanvasContext; mode?: SessionMode; dirty?: boolean; lossless?: boolean; canUndo?: boolean; canRedo?: boolean;
@@ -636,6 +703,8 @@ export type CanvasMessage =
   | { type: 'widthMismatch'; prompt: WidthMismatchPrompt }
   | { type: 'smartConnectResult'; applied: number; skipped: number; widthMismatches: SmartConnectMismatch[] }
   | VerilatorResult
+  | { type: 'smokeSimResult'; payload: SmokeSimResult }
+  | { type: 'sdcUpfResult'; payload: SdcUpfResult }
   | { type: 'languageChanged'; language: Language }
   | { type: 'themeChanged'; theme: Theme }
   | { type: 'requestExportDiagram'; format: DiagramFormat }

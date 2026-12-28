@@ -1,16 +1,21 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { busToggleLabel, strings } from '../i18n';
 import type { ColorMode, DiagramFormat, FileKind, Language, Theme, VerilatorResult } from '../types';
 
 const colorModes = ['semantic', 'clock', 'reset', 'power'] as const;
-export type SignoffView = 'clockResetTrees' | 'addressMapMatrix' | 'dftBroadcast' | 'archDiff';
-const signoffViews = ['clockResetTrees', 'addressMapMatrix', 'dftBroadcast', 'archDiff'] as const;
+export type SignoffView = 'clockResetTrees' | 'addressMapMatrix' | 'dftBroadcast' | 'archDiff' | 'ioPadRing';
+const signoffViews = ['clockResetTrees', 'addressMapMatrix', 'dftBroadcast', 'archDiff', 'ioPadRing'] as const;
+export type ToolbarHandle = { dismissMenu: () => boolean };
 
 interface Props {
   language: Language;
   colorMode: ColorMode;
   onColorMode: (mode: ColorMode) => void;
   onOpenView: (view: SignoffView) => void;
+  onExportSdcUpf?: () => void;
+  onRunSmokeSim?: () => void;
+  smokeRunning?: boolean;
+  ref?: Ref<ToolbarHandle>;
   theme: Theme;
   folded: boolean;
   cursor?: { fileKind: FileKind; line: number };
@@ -48,6 +53,21 @@ export function TopToolbar(props: Props) {
   const [viewsOpen, setViewsOpen] = useState(false);
   const toolbar = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
+  useImperativeHandle(props.ref, () => ({
+    dismissMenu() {
+      if (viewsOpen) {
+        setViewsOpen(false);
+        viewsButton.current?.focus();
+        return true;
+      }
+      if (menu.current?.open) {
+        menu.current.open = false;
+        menu.current.querySelector('summary')?.focus();
+        return true;
+      }
+      return false;
+    },
+  }), [viewsOpen]);
   useLayoutEffect(() => {
     const area = toolbar.current;
     if (!area) return;
@@ -67,6 +87,11 @@ export function TopToolbar(props: Props) {
     element.ownerDocument.addEventListener('pointerdown', dismiss);
     return () => element.ownerDocument.removeEventListener('pointerdown', dismiss);
   }, [viewsOpen]);
+  function chooseView(action: () => void) {
+    setViewsOpen(false);
+    viewsButton.current?.focus();
+    action();
+  }
   const secondaryActions = <>
     {props.onSyncDiff && <button type="button" aria-expanded={Boolean(props.syncDiffOpen)}
       onClick={props.onSyncDiff}>{copy.syncDiff}</button>}
@@ -128,11 +153,11 @@ export function TopToolbar(props: Props) {
               {copy.views} <span aria-hidden="true">▾</span>
             </button>
             {viewsOpen && <div className="toolbar-more-items">
-              {signoffViews.map((view) => <button key={view} type="button" aria-haspopup="dialog" onClick={() => {
-                setViewsOpen(false);
-                viewsButton.current?.focus();
-                props.onOpenView(view);
-              }}>{copy[view]}</button>)}
+              {signoffViews.map((view) => <button key={view} type="button" aria-haspopup="dialog"
+                onClick={() => chooseView(() => props.onOpenView(view))}>{copy[view]}</button>)}
+              {props.onExportSdcUpf && <button type="button" onClick={() => chooseView(props.onExportSdcUpf!)}>{copy.exportSdcUpf}</button>}
+              {props.onRunSmokeSim && <button type="button" aria-haspopup="dialog" disabled={props.smokeRunning}
+                onClick={() => chooseView(props.onRunSmokeSim!)}>{copy.runSmokeSim}</button>}
             </div>}
           </div>
           {narrow ? <details ref={menu} className="toolbar-more" onKeyDown={(event) => {

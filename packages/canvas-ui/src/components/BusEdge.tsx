@@ -23,6 +23,7 @@ export type BusFlowEdge = Edge<{
   wire: CanvasEdge;
   protocol: string;
   active: boolean;
+  focused?: boolean;
   route?: Point[];
   waypoints?: Point[];
   diffStatus?: DiffStatus;
@@ -307,6 +308,7 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const hasBadges = Boolean(label || wire.invert || isInterface || (!powerMode && (status || rdc)) || slice || powerBadges.length > 0 || diffKind);
   return (
     <>
+      {data.focused && <path d={path} className="canvas-wire-focus" fill="none" strokeDasharray="none" aria-hidden="true" />}
       {!powerMode && !diffKind && status === 'unplanned' && <>
         <path d={path} className={`cdc-halo cdc-outer-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
           stroke={crossingColors.cdcHalo[theme]} />

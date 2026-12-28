@@ -2,11 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { HostBridge } from './bridge';
-import { allGroups, expandBundles } from './graph';
+import { allGroups, expandBundles, structuredMembers } from './graph';
 import { groupKey, sockets, visibleEdges, type OpenGroups } from './layout/geometry';
 import { acceptanceEdges, acceptanceNodes, acceptanceState, previewSubCanvas } from './preview/fixture';
-import { createPreviewState } from './standalone/previewState';
-import type { CanvasMessage, HierarchyContext, SmartConnectMismatch } from './types';
+import { createPreviewArchDiff, createPreviewState } from './standalone/previewState';
+import type { CanvasMessage, HierarchyContext, SmartConnectMismatch, SmokeSimResult } from './types';
 
 afterEach(() => {
   cleanup();
@@ -943,4 +943,181 @@ it('posts v3.1 commands from crossing badges, slice badges, and pin context menu
     payload: { instancePath: ['u_sub', 'u_sram_ctrl'], portName: 'sample_data' } });
   push({ type: 'bubbleUpResult', payload: { ok: true, topPortName: 'sample_data' } });
   expect(screen.getByText('已引出为顶层端口 sample_data。')).toBeTruthy();
+});
+
+it('shows the four package sides, filters pinmux entries, exports the pad wrapper and focuses a packed top port', async () => {
+  const { container, postMessage, push } = connectedCanvas();
+  const preview = createPreviewState();
+  const { state } = acceptanceState(preview.connections, true, preview.nodes);
+  push({ type: 'state', state: { ...state, ioPadRing: preview.ioPadRing } });
+  expect(screen.queryByRole('button', { name: 'IO Pad Ring' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Views' }));
+  fireEvent.click(screen.getByRole('button', { name: 'IO Pad Ring' }));
+  const dialog = screen.getByRole('dialog', { name: 'IO Pad Ring' });
+  const svg = within(dialog).getByRole('group', { name: 'Package pin diagram · QFN48' });
+  for (const side of ['NORTH', 'SOUTH', 'EAST', 'WEST']) expect(within(svg).getByText(side)).toBeTruthy();
+  expect(within(svg).getByText(state.topModule)).toBeTruthy();
+  expect(svg.querySelectorAll('.pad-ring-pin rect')).toHaveLength(preview.ioPadRing.entries.length);
+  expect(svg.querySelector('[stroke-dasharray]:not([stroke-dasharray="none"])')).toBeNull();
+  expect(within(dialog).getByText('PAD_UNMAPPED_PORT')).toBeTruthy();
+
+  const table = within(dialog).getByRole('table');
+  fireEvent.change(within(dialog).getByRole('combobox', { name: 'Side' }), { target: { value: 'SOUTH' } });
+  fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'uart0_tx' } });
+  expect(within(table).getAllByRole('row')).toHaveLength(2);
+  expect(within(table).getByText('SPI0_MOSI, UART0_TX')).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Export Pad Wrapper' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'exportPadWrapper' });
+  fireEvent.click(within(table).getByRole('button', { name: 'gpio[0]' }));
+  expect(screen.queryByRole('dialog', { name: 'IO Pad Ring' })).toBeNull();
+  await waitFor(() => expect(container.querySelector('.canvas-node-focus[data-id="top_inouts"]')).toBeTruthy());
+});
+
+it('filters active diagnostics and pans to the exact wire and IP with a temporary focus pulse', async () => {
+  const { container, push } = connectedCanvas();
+  const preview = createPreviewState();
+  const { state } = acceptanceState(preview.connections, false, preview.nodes);
+  const cdc = state.edges.find(({ targetEndpoint }) => targetEndpoint === 'u_gpio.apb_fault')!;
+  const activeDrc = { ruleId: 'DRC_NET', description: 'APB fault requires review', severity: 'WARNING' as const,
+    instance: cdc.targetNode, port: 'apb_fault', endpoint: cdc.targetEndpoint, net: cdc.netName, rtlFile: '', rtlLine: 0,
+    yamlLine: 0, verilogLine: 0, waived: false, quickFixes: [] };
+  push({ type: 'state', state: { ...state, ioPadRing: preview.ioPadRing,
+    drcFindings: [activeDrc, { ...activeDrc, ruleId: 'WAIVED', waived: true }] }, bundleBuses: false });
+  const pill = () => screen.getByRole('button', { name: /Issues.*DRC 1.*CDC.*RDC.*PWR.*FSM.*PAD 1/ });
+  const path = () => container.querySelector(`[data-testid="rf__edge-${cdc.id}"] .bus-edge`);
+  await waitFor(() => expect(path()).toBeTruthy());
+  fireEvent.click(pill());
+  const dialog = () => screen.getByRole('dialog', { name: 'Diagnostics' });
+  expect(within(dialog()).queryByText('WAIVED')).toBeNull();
+  fireEvent.change(within(dialog()).getByRole('combobox', { name: 'Filter diagnostics' }), { target: { value: 'DRC' } });
+  expect(within(dialog()).queryByText('FSM_UNREACHABLE_STATE')).toBeNull();
+  const viewport = () => container.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+  const before = viewport();
+  fireEvent.click(within(dialog()).getByRole('button', { name: /APB fault requires review/ }));
+  await waitFor(() => expect(path()?.parentElement?.querySelector('.canvas-wire-focus[stroke-dasharray="none"]')).toBeTruthy());
+  await waitFor(() => expect(viewport()).not.toBe(before));
+  fireEvent.click(pill());
+  fireEvent.change(within(dialog()).getByRole('combobox', { name: 'Filter diagnostics' }), { target: { value: 'FSM' } });
+  fireEvent.click(within(dialog()).getByRole('button', { name: /FSM_UNREACHABLE_STATE/ }));
+  expect(container.querySelector('.canvas-node-focus[data-id="u_gpio"]')).toBeTruthy();
+  await waitFor(() => expect(container.querySelector('.canvas-node-focus')).toBeNull(), { timeout: 2500 });
+});
+
+it('uses keyboard overlays and fit, guards editor focus, and deletes selected IPs with successive host revisions', async () => {
+  const { container, postMessage, push } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), false);
+  const ctx = { sessionId: 'shortcuts', revision: 1, instancePath: [] };
+  push({ type: 'state', state, ctx, bundleBuses: false });
+  const toolbar = screen.getByRole('toolbar');
+  for (const [key, overlay] of [['2', 'Clock'], ['3', 'Reset'], ['4', 'Power'], ['1', 'Semantic']]) {
+    fireEvent.keyDown(window, { key });
+    fireEvent.keyUp(window, { key });
+    expect(within(toolbar).getByRole('button', { name: overlay }).getAttribute('aria-pressed')).toBe('true');
+  }
+  const first = () => container.querySelector('.react-flow__node[data-id="u_fifo"] .ip-header')!;
+  const second = () => container.querySelector('.react-flow__node[data-id="u_apb"] .ip-header')!;
+  await waitFor(() => expect(first()).toBeTruthy());
+  const canvas = container.querySelector('.canvas-area')!;
+  Object.defineProperties(canvas, { clientWidth: { value: 1000 }, clientHeight: { value: 700 } });
+  const viewport = () => container.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+  const before = viewport();
+  fireEvent.keyDown(window, { key: 'F' });
+  fireEvent.keyUp(window, { key: 'F' });
+  await waitFor(() => expect(viewport()).not.toBe(before));
+
+  fireEvent.click(first());
+  fireEvent.keyDown(window, { key: 'Control', ctrlKey: true });
+  fireEvent.click(second(), { ctrlKey: true });
+  fireEvent.keyUp(window, { key: 'Control' });
+  expect(container.querySelectorAll('.react-flow__node.selected')).toHaveLength(2);
+  const editors = render(<div><input /><textarea /><select /><div contentEditable suppressContentEditableWarning><span>RTL</span></div></div>);
+  for (const editor of editors.container.querySelectorAll<HTMLElement>('input, textarea, select, [contenteditable]')) {
+    editor.focus();
+    for (const key of ['2', '3', '4', 'f', 'Backspace', 'Delete', 'Escape']) expect(fireEvent.keyDown(window, { key })).toBe(true);
+    expect(within(toolbar).getByRole('button', { name: 'Semantic' }).getAttribute('aria-pressed')).toBe('true');
+  }
+  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'removeInstance' }));
+  editors.unmount();
+  fireEvent.keyDown(window, { key: 'Backspace' });
+  const sent = postMessage.mock.calls.at(-1)![0];
+  expect(sent).toMatchObject({ type: 'removeInstance', instanceName: 'u_apb', ctx });
+  expect(postMessage.mock.calls.filter(([message]) => message.type === 'removeInstance')).toHaveLength(1);
+  const nextCtx = { ...ctx, revision: 2 };
+  push({ type: 'state', state: { ...state, nodes: state.nodes.filter(({ id }) => id !== 'u_apb') }, ctx: nextCtx });
+  push({ type: 'operationResult', requestId: sent.requestId, ctx: nextCtx, ok: true, issues: [] });
+  expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'removeInstance', instanceName: 'u_fifo', ctx: nextCtx }));
+});
+
+it('opens a folded bus to pulse the specific member of an active crossing', async () => {
+  const { container, push } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), true);
+  const bus = state.edges.find((wire) => wire.isBus && structuredMembers(wire).some((member) => member.targetEndpoint === 'u_apb.pwrite'))!;
+  const member = structuredMembers(bus).find((wire) => wire.targetEndpoint === 'u_apb.pwrite')!;
+  member.cdcCrossing = { sourceDomain: 'clk_core', targetDomain: 'clk_peri' };
+  member.cdcClassification = 'unplanned';
+  push({ type: 'state', state, bundleBuses: true });
+  await waitFor(() => expect(container.querySelector(`[data-testid="rf__edge-${bus.id}"]`)).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: /Issue.*CDC/ }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'Diagnostics' })).getByRole('button', { name: /clk_core.*clk_peri/ }));
+  const memberEdge = `${bus.id}/${member.connId}`;
+  await waitFor(() => expect(container.querySelector(`[data-testid="rf__edge-${memberEdge}"] .canvas-wire-focus`)).toBeTruthy());
+  expect(container.querySelectorAll('.canvas-wire-focus')).toHaveLength(1);
+});
+
+it('closes the Views menu and Arch Diff drawer before exiting the overlay and leaving the hierarchy', () => {
+  const { postMessage, push } = connectedCanvas();
+  const hierarchy: HierarchyContext = { mode: 'editable', canPromoteEditable: false, breadcrumb: [
+    { instance: 'acceptance_top', module: 'acceptance_top' }, { instance: 'u_cluster', module: 'cluster' },
+  ] };
+  push({ type: 'state', state: acceptanceState([], false, [], hierarchy).state });
+  const escape = () => fireEvent.keyDown(window, { key: 'Escape' });
+  const views = screen.getByRole('button', { name: 'Views' });
+  fireEvent.click(views);
+  escape();
+  expect(views.getAttribute('aria-expanded')).toBe('false');
+  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'navigateBreadcrumb' }));
+  fireEvent.click(views);
+  fireEvent.click(screen.getByRole('button', { name: 'Arch Diff (Git)' }));
+  push({ type: 'archDiffResult', payload: createPreviewArchDiff() });
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  escape();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Exit Diff' })).toBeTruthy();
+  escape();
+  expect(screen.queryByRole('button', { name: 'Exit Diff' })).toBeNull();
+  expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'navigateBreadcrumb' }));
+  escape();
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'navigateBreadcrumb', depth: 0 });
+});
+
+it('keeps tape-out IPC actions in the localized Views menu and renders host results', () => {
+  const { postMessage, push } = connectedCanvas();
+  push({ type: 'state', language: 'zh', state: acceptanceState([], false, []).state });
+  const openViews = () => fireEvent.click(screen.getByRole('button', { name: 'IC 视图' }));
+  expect(screen.getByRole('button', { name: '0 告警' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '运行 Smoke 仿真' })).toBeNull();
+  openViews();
+  fireEvent.click(screen.getByRole('button', { name: '导出 SDC / UPF' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'exportSdcUpf' });
+  push({ type: 'sdcUpfResult', payload: { summary: '约束已导出', issueCount: 1, sdcPath: 'top.sdc', upfPath: 'top.upf' } });
+  expect(screen.getByText('top.sdc')).toBeTruthy();
+  expect(screen.getByText('top.upf')).toBeTruthy();
+  openViews();
+  fireEvent.click(screen.getByRole('button', { name: '运行 Smoke 仿真' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'runSmokeSim' });
+  expect(screen.getByText('正在运行 Smoke 仿真…')).toBeTruthy();
+  const result: SmokeSimResult = { passed: false, exitCode: 1, topModule: 'acceptance_top', cyclesRun: 16,
+    clocksDriven: ['clk_in'], resetsDriven: ['arst_n'], outputsChecked: 2, summary: '输出检查失败', stdout: '',
+    stderr: '%Error: X on gpio_irq', durationMs: 245 };
+  push({ type: 'smokeSimResult', payload: result });
+  const dialog = screen.getByRole('dialog', { name: 'Smoke 仿真' });
+  for (const text of ['FAIL', '16', 'clk_in', 'arst_n', '245 ms', 'Verilator 日志摘录']) {
+    expect(within(dialog).getByText(text)).toBeTruthy();
+  }
+  expect(dialog.querySelector('details')?.open).toBe(false);
+  fireEvent.click(within(dialog).getByText('Verilator 日志摘录'));
+  expect(dialog.querySelector('details')?.open).toBe(true);
+  expect(within(dialog).getByText('%Error: X on gpio_irq')).toBeTruthy();
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: 'Smoke 仿真' })).toBeNull();
 });

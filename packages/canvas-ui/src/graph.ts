@@ -1,6 +1,7 @@
 import type { Connection } from '@xyflow/react';
 import { groupKey, isIndividualGroup, layoutGroups, sockets, type OpenGroups } from './layout/geometry';
-import type { BusGroup, CanvasEdge, CanvasEdgeMember, CanvasNode, CanvasState, FileKind, HostCanvasState, PinPort, SignalKind } from './types';
+import type { BusGroup, CanvasEdge, CanvasEdgeMember, CanvasNode, CanvasState, FileKind, HostCanvasState, IoPadRingReport,
+  PinPort, SignalKind } from './types';
 
 export type DisplayEdge = CanvasEdge & { originId?: string };
 
@@ -54,6 +55,18 @@ function interfaceLabel(node: CanvasNode, group: BusGroup) {
   return group.label;
 }
 
+function presentationPadRing(report: HostCanvasState['ioPadRing']): IoPadRingReport | undefined {
+  if (!report || 'packageName' in report) return report;
+  const entries = report.entries.map((entry) => ({
+    side: entry.side, pull: entry.pull, pinNumber: entry.pin_number, padName: entry.pad_name, portName: entry.port_name,
+    padCell: entry.pad_cell, ioType: entry.io_type, driveMa: entry.drive_ma, powerDomain: entry.power_domain, altFuncs: entry.alt_funcs,
+  }));
+  const sides = Object.fromEntries(Object.keys(report.sides).map((side) => [side, entries.filter((entry) => entry.side === side)]));
+  return { packageName: report.package_name, entries, sides, summary: report.summary,
+    issues: report.issues.map(({ pad_name, pin_number, port_name, ...issue }) =>
+      ({ ...issue, padName: pad_name, pinNumber: pin_number, portName: port_name })) };
+}
+
 export function presentationState(state: HostCanvasState): CanvasState {
   const nodes = state.nodes.map((node) => {
     const { fsms: hostFsms, ...fields } = node;
@@ -80,7 +93,7 @@ export function presentationState(state: HostCanvasState): CanvasState {
     const order = state.portOrder?.[card.id];
     return order?.length ? applyPortOrder(card, order) : card;
   });
-  return { ...state, nodes };
+  return { ...state, nodes, ioPadRing: presentationPadRing(state.ioPadRing) };
 }
 
 export function applyPortOrder(node: CanvasNode, order?: string[]): CanvasNode {

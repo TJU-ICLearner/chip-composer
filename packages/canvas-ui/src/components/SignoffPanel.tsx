@@ -2,8 +2,8 @@ import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { strings } from '../i18n';
 import type { Language } from '../types';
 
-export function SignoffPanel({ title, language, onClose, modal, children }: {
-  title: string; language: Language; onClose: () => void; modal?: boolean; children: ReactNode;
+export function SignoffPanel({ title, language, onClose, modal, className = '', children }: {
+  title: string; language: Language; onClose: () => void; modal?: boolean; className?: string; children: ReactNode;
 }) {
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -27,10 +27,17 @@ export function SignoffPanel({ title, language, onClose, modal, children }: {
     </header>
     {children}
   </>;
-  return modal ? <dialog className="signoff-panel signoff-modal nodrag nopan" ref={dialog} aria-labelledby={id}
+  function handleEscape(event: React.KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
+  }
+  return modal ? <dialog className={`signoff-panel signoff-modal nodrag nopan ${className}`} ref={dialog} aria-labelledby={id}
+    onKeyDown={handleEscape}
     onCancel={(event) => { event.preventDefault(); onClose(); }}>{content}</dialog> :
-    <aside className="signoff-panel signoff-drawer nodrag nopan" role="dialog" aria-labelledby={id}
-      onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>{content}</aside>;
+    <aside className={`signoff-panel signoff-drawer nodrag nopan ${className}`} role="dialog" aria-labelledby={id}
+      onKeyDown={handleEscape}>{content}</aside>;
 }
 
 export function SignoffTabs({ labels, selected, onSelect, children, title }: {
