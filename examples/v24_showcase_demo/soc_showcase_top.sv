@@ -6,7 +6,7 @@
 // ============================================================
 // verilator lint_off PINCONNECTEMPTY
 
-// RTL Integration Studio
+// Chip Composer
 // Top module  : soc_showcase_top
 // Language    : SystemVerilog
 // Project     : soc_showcase_top

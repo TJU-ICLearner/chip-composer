@@ -223,7 +223,7 @@ def _generated(path, issues):
     try:
         with path.open("rb") as stream:
             return (
-                stream.readline(256).strip() == b"// RTL Integration Studio"
+                stream.readline(256).strip() in {b"// RTL Integration Studio", b"// Chip Composer"}
                 and stream.readline(256).startswith(b"// Top module  : ")
             )
     except OSError as error:

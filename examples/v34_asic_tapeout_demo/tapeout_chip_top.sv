@@ -3,7 +3,7 @@
 // tapeout_chip_top (SystemVerilog) | Chip Composer v3.4.0
 // ============================================================
 
-// RTL Integration Studio
+// Chip Composer
 // Top module  : tapeout_chip_top
 // Language    : SystemVerilog
 // Project     : tapeout_chip_top

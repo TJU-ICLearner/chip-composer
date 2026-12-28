@@ -19,6 +19,9 @@ const commands = [
   "socComposer.runSmokeSim",
   "socComposer.configureBusTemplates",
   "socComposer.viewInChipComposer",
+  "socComposer.openOriginalRtl",
+  "socComposer.previewRtlChanges",
+  "socComposer.regenerateCleanWrapperPreview",
 ];
 
 async function run() {

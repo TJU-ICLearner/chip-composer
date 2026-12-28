@@ -4,7 +4,7 @@
 // ============================================================
 // verilator lint_off PINCONNECTEMPTY
 
-// RTL Integration Studio
+// Chip Composer
 // Top module  : asic_chip_top
 // Language    : SystemVerilog
 // Project     : asic_chip_top

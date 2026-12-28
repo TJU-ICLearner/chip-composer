@@ -729,7 +729,7 @@ class _Canvas:
     def __init__(self, loaded, report):
         self.loaded = loaded
         self.project = loaded.project
-        self.rtl_path = (wrapper_path(self.project) if getattr(self.project, "original_rtl", "")
+        self.rtl_path = (wrapper_path(self.project) if loaded.yaml_path and getattr(self.project, "original_rtl", "")
                          else loaded.rtl_path or wrapper_path(self.project))
         self.report = report
         self.positions = {"yaml": loaded.line_map, "verilog": loaded.verilog_line_map}

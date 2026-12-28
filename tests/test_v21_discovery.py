@@ -74,6 +74,9 @@ def test_single_read_only_walk_prunes_and_deduplicates(tmp_path):
     write(tmp_path, "rtl/preview.sv", (
         "// RTL Integration Studio\n// Top module  : preview\nmodule preview; endmodule\n"
     ))
+    write(tmp_path, "rtl/preview_v344.sv", (
+        "// Chip Composer\n// Top module  : preview_v344\nmodule preview_v344; endmodule\n"
+    ))
     before = {
         str(path): (path.stat().st_mtime_ns, path.read_bytes())
         for path in tmp_path.rglob("*") if path.is_file()

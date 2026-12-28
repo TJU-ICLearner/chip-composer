@@ -333,12 +333,17 @@ concats:
     assert not yaml_spec.is_partial_import(reloaded)
     assert reloaded.partial_import is False and reloaded.lossless is True
 
+    from types import SimpleNamespace
+
+    assert [term.invert for term in reloaded.concats["u.data"].terms] == [True, False]
+
     class _Term:
         def __init__(self, invert):
             self.invert = invert
 
-    del reloaded.concats["u.data"].inverted_terms
-    reloaded.concats["u.data"].terms = [_Term(False), _Term(True)]
+    reloaded.concats["u.data"] = SimpleNamespace(
+        target="u.data", sources=["TOP:a", "TOP:b"], comment="", terms=[_Term(False), _Term(True)],
+    )
     saved_terms = yaml_spec.dump_stitch_yaml(reloaded)
     reloaded_terms = yaml_spec.load_spec(path, text_override=saved_terms).project
     assert reloaded_terms.concats["u.data"].inverted_terms == [1]

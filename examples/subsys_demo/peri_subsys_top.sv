@@ -1,4 +1,4 @@
-// RTL Integration Studio
+// Chip Composer
 // Top module  : peri_subsys_top
 // Language    : SystemVerilog
 // Project     : peri_subsys_top

@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { existsSync } = require("node:fs");
-const { cp, mkdtemp, readdir, readFile, rm, stat, writeFile } = require("node:fs/promises");
+const { cp, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
 const { test } = require("node:test");
@@ -1111,4 +1111,134 @@ test("v2.4.0 real Python RPC supports team conventions, IP-XACT round-trip, and 
   assert.doesNotMatch(html, /绑值/);
   assert.doesNotMatch(md, /绑值/);
   assert.doesNotMatch(html, /stroke-dasharray/);
+});
+
+test("v3.4.4 real Python RPC preserves originalRtlPath/sourceLineMap and previews 0-edit exact vs 1-pin surgical_patch diff", { timeout: 60_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v344-rpc-"));
+  let backendLog = "";
+  const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => { backendLog += line; } });
+  t.after(async () => {
+    rpc.dispose();
+    await rm(workspace, { recursive: true, force: true });
+    if (backendLog) t.diagnostic(backendLog);
+  });
+
+  const caps = await rpc.request("backend.capabilities", {});
+  assert.ok(caps.methods.includes("project.previewRtlChanges"));
+  assert.equal(caps.previewRtlChanges, true);
+  assert.equal(caps.losslessSurgicalDefault, true);
+
+  const leafRtl = join(workspace, "wdt_leaf.v");
+  await writeFile(leafRtl, [
+    "module wdt_leaf (",
+    "  input  wire clk,",
+    "  input  wire scan_en,",
+    "  input  wire psel,",
+    "  output wire irq_o",
+    ");",
+    "  assign irq_o = clk & (scan_en | psel);",
+    "endmodule",
+    "",
+  ].join("\n"));
+
+  const originalRtlPath = join(workspace, "handwritten_top.v");
+  const originalRtl = [
+    "// Handwritten top header comment — must be preserved verbatim",
+    "module handwritten_top (",
+    "  input  wire clk,",
+    "  input  wire scan_en,",
+    "  input  wire psel,",
+    "  output wire irq_o",
+    ");",
+    "  // Inline glue logic comment",
+    "  wire glued_irq;",
+    "  assign irq_o = glued_irq ^ psel;",
+    "",
+    "  wdt_leaf u_core (",
+    "    .clk     (clk),",
+    "    .scan_en (scan_en),",
+    "    .psel    (psel),",
+    "    .irq_o   (glued_irq)",
+    "  );",
+    "endmodule",
+    "",
+  ].join("\n");
+  await writeFile(originalRtlPath, originalRtl);
+  const resolvedOriginalRtlPath = await realpath(originalRtlPath);
+
+  const scan = await rpc.request("workspace.inspectTargets", {
+    scanId: "v344-e2e-scan",
+    targets: [{ path: workspace, kind: "folder", explicit: true }],
+    limits: {},
+  });
+  assert.equal(scan.intent, "wrapper");
+
+  const draftPath = join(workspace, "draft.chip.yaml");
+  const opened = await rpc.request("project.openSmart", {
+    scanId: scan.scanId,
+    fingerprint: scan.fingerprint,
+    intent: scan.intent,
+    candidateIds: scan.selectedIds,
+    draftPath,
+    bundleBuses: false,
+  });
+  assert.equal(opened.state.originalRtlPath, resolvedOriginalRtlPath);
+  assert.equal(opened.state.rtlRenderMode, "original_exact");
+  assert.equal(opened.state.wrapperCode, originalRtl);
+
+  const specPath = join(workspace, "handwritten_top.chip.yaml");
+  const prepared = await rpc.request("project.prepareSaveAs", {
+    filePath: draftPath,
+    text: opened.yamlText,
+    bundleBuses: false,
+    destination: specPath,
+  });
+  await writeFile(specPath, prepared.yamlText);
+
+  const loaded = await rpc.request("project.load", { filePath: specPath, bundleBuses: false });
+  assert.equal(loaded.state.originalRtlPath, resolvedOriginalRtlPath);
+  assert.equal(loaded.state.rtlRenderMode, "original_exact");
+  assert.equal(loaded.state.sourceHasChanges, false);
+  assert.equal(loaded.state.wrapperCode, originalRtl);
+  assert.equal(loaded.state.stats.drcErrors, 0);
+  const scanEnLine = originalRtl.split("\n").findIndex((line) => line.includes(".scan_en (scan_en),")) + 1;
+  assert.equal(loaded.state.sourceLineMap["pin:u_core.scan_en"], scanEnLine);
+
+  // 0 edits -> original_exact
+  const previewZero = await rpc.request("project.previewRtlChanges", {
+    filePath: specPath,
+    text: loaded.yamlText,
+    bundleBuses: false,
+  });
+  assert.equal(previewZero.renderMode, "original_exact");
+  assert.equal(previewZero.hasChanges, false);
+  assert.equal(previewZero.hunkCount, 0);
+  assert.equal(previewZero.originalText, originalRtl);
+  assert.equal(previewZero.proposedText, originalRtl);
+
+  // 1-pin rebind -> surgical_patch with 1-line diff preserving handwritten comments & inline glue logic
+  const rebound = await rpc.request("project.connect", {
+    filePath: specPath,
+    text: loaded.yamlText,
+    source: "TOP:psel",
+    target: "u_core.scan_en",
+    replaceExisting: true,
+    bundleBuses: false,
+  });
+  const previewOne = await rpc.request("project.previewRtlChanges", {
+    filePath: specPath,
+    text: rebound.yamlText,
+    bundleBuses: false,
+  });
+  assert.equal(previewOne.renderMode, "surgical_patch");
+  assert.equal(previewOne.hasChanges, true);
+  assert.equal(previewOne.hunkCount, 1);
+  assert.match(previewOne.proposedText, /\/\/ Handwritten top header comment — must be preserved verbatim/);
+  assert.match(previewOne.proposedText, /assign irq_o = glued_irq \^ psel;/);
+  assert.match(previewOne.proposedText, /\.scan_en \(psel\),/);
+  const diffLines = previewOne.unifiedDiff
+    .split("\n")
+    .filter((line) => (line.startsWith("+") || line.startsWith("-")) && !line.startsWith("+++") && !line.startsWith("---"));
+  assert.deepEqual(diffLines, ["-    .scan_en (scan_en),", "+    .scan_en (psel),"]);
+  assert.equal(await readFile(originalRtlPath, "utf8"), originalRtl);
 });

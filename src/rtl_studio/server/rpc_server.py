@@ -350,7 +350,7 @@ def _sub_project_target(loaded, instance_path):
 
 def _hierarchy_result(loaded, breadcrumb, mode, bundle_buses):
     state = _state(loaded, bundle_buses)
-    rtl_file, spec_path = state["originalRtlPath"] or state["wrapperPath"], state["yamlPath"]
+    rtl_file, spec_path = state["wrapperPath"], state["yamlPath"]
     state["hierarchyContext"] = {
         "mode": mode, "canPromoteEditable": mode == "readonly_rtl", "rtlFile": rtl_file,
         "specPath": spec_path, "breadcrumb": breadcrumb,

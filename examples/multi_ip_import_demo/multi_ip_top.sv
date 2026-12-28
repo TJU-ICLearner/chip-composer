@@ -1,4 +1,4 @@
-// RTL Integration Studio
+// Chip Composer
 // Top module  : multi_ip_top
 // Language    : SystemVerilog
 // Project     : multi_ip_top
