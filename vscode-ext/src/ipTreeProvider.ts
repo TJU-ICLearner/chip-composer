@@ -1,5 +1,6 @@
 import { basename, dirname, relative, resolve } from "node:path";
 import * as vscode from "vscode";
+import { originalRtlLine, topPortSourceKeys } from "./sessionStore";
 import type { DesignHierarchy, HierarchyNode, IpTreeEntry, Issue, Language, SessionContext, WorkspaceScanResult } from "./types";
 
 export class IpTreeItem extends vscode.TreeItem {
@@ -44,7 +45,8 @@ function hierarchyItem(node: HierarchyNode, basePath: string, id: string, langua
 }
 
 interface TreeSourceOptions {
-  wrapperUri?: vscode.Uri;
+  originalRtlPath?: string;
+  sourceLineMap?: Record<string, number>;
   issues?: Issue[];
   editable?: boolean;
 }
@@ -54,6 +56,8 @@ function buildDesignTree(
 ): IpTreeItem[] {
   const basePath = dirname(projectPath);
   const wrapper = resolve(basePath, design.wrapperFile);
+  const originalUri = options?.originalRtlPath ? vscode.Uri.file(options.originalRtlPath) : undefined;
+  const sourceMap = options?.sourceLineMap;
   const prefix = `${ctx?.sessionId ?? projectPath}#design/${ctx?.instancePath.join("/") ?? ""}`;
   const parentPath = ctx?.instancePath ?? [];
   const zh = language === "zh";
@@ -62,8 +66,9 @@ function buildDesignTree(
     const range = port.range || (port.width && port.width > 1 ? `[${port.width - 1}:0]` : "");
     const item = new IpTreeItem(`${directions[port.direction]} ${port.name}${range ? ` ${range}` : ""}`, []);
     item.id = `${prefix}/port/${port.endpoint}`;
-    if (port.verilogLine > 0) {
-      item.command = sourceCommand(wrapper, port.verilogLine, language, undefined, options?.wrapperUri);
+    const line = originalUri ? originalRtlLine(sourceMap, topPortSourceKeys(port.endpoint), port.verilogLine || 1) : port.verilogLine;
+    if (line > 0) {
+      item.command = sourceCommand(wrapper, line, language, undefined, originalUri);
     }
     return item;
   }));
@@ -84,7 +89,8 @@ function buildDesignTree(
     if (instance.sourceFile && instance.sourceLine > 0) {
       item.command = sourceCommand(resolve(basePath, instance.sourceFile), instance.sourceLine, language, instance.wrapperLine);
     } else if (instance.wrapperLine > 0) {
-      item.command = sourceCommand(wrapper, instance.wrapperLine, language, instance.wrapperLine, options?.wrapperUri);
+      const line = originalUri ? originalRtlLine(sourceMap, [`ip:${instance.instance}`], instance.wrapperLine) : instance.wrapperLine;
+      item.command = sourceCommand(wrapper, line, language, instance.wrapperLine, originalUri);
     }
     return item;
   });
@@ -93,8 +99,9 @@ function buildDesignTree(
   top.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
   top.iconPath = new vscode.ThemeIcon("circuit-board");
   top.description = `${zh ? "顶层封装" : "Top Wrapper"} · ${instances.length} IPs`;
-  if (design.wrapperLine > 0) {
-    top.command = sourceCommand(wrapper, design.wrapperLine, language, undefined, options?.wrapperUri);
+  const line = originalUri ? originalRtlLine(sourceMap, ["top"], design.wrapperLine || 1) : design.wrapperLine;
+  if (line > 0) {
+    top.command = sourceCommand(wrapper, line, language, undefined, originalUri);
   }
 
   const library = new IpTreeItem(zh ? "IP 库" : "IP Library", buildIpTree(entries, basePath, language, ctx, options?.editable));

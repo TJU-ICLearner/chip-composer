@@ -156,6 +156,14 @@ export class HostBridge {
     else this.preview?.receive(message);
   }
 
+  openOriginalRtl() {
+    this.post({ type: 'openOriginalRtl' });
+  }
+
+  previewRtlChanges() {
+    this.post({ type: 'previewRtlChanges' });
+  }
+
   subscribe(receiver: Receiver) {
     if (!this.subscribers.size && this.api) this.hostWindow.addEventListener('message', this.onMessage);
     this.subscribers.add(receiver);

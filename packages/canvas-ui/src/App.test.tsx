@@ -112,7 +112,7 @@ it('reveals verilog line first on clicks and falls back to yaml only when verilo
 });
 
 it('filters the rendered preview wires by legend kind and restores the full set', async () => {
-  const { container, push } = connectedCanvas();
+  const { container, push, postMessage } = connectedCanvas();
   const { state } = acceptanceState(acceptanceEdges(), true);
   push({ type: 'state', state });
   await waitFor(() => expect(container.querySelectorAll('.bus-edge')).toHaveLength(state.edges.length));
@@ -126,6 +126,72 @@ it('filters the rendered preview wires by legend kind and restores the full set'
   fireEvent.click(clock);
   await waitFor(() => expect(container.querySelectorAll('.bus-edge')).toHaveLength(paths.length));
   expect(container.querySelector('.bus-edge.dimmed, .bus-edge.filtered-match')).toBeNull();
+  const legend = within(screen.getByRole('region', { name: 'Signal Legend' }));
+  postMessage.mockClear();
+  fireEvent.click(clock);
+  fireEvent.click(legend.getByRole('button', { name: 'Collapse Signal Legend' }));
+  fireEvent.click(legend.getByRole('button', { name: 'Expand Signal Legend' }));
+  expect(postMessage.mock.calls).toEqual([]);
+});
+
+it.each([
+  { mode: 'inspect', language: 'en', original: 'Original RTL', diff: 'Preview Diff', hunks: '2 patch hunks',
+    protection: 'Handwritten RTL · Surgical Patch Protected' },
+  { mode: 'existing', language: 'zh', original: '打开原 RTL', diff: '预览补丁 Diff', hunks: '2 处补丁',
+    protection: '含手写逻辑 · 无损补丁保护' },
+] as const)('exposes RTL source and patch actions in $mode mode without widening TopToolbar', ({ mode, language, original, diff, hunks, protection }) => {
+  const { container, postMessage, push } = connectedCanvas();
+  const { state } = acceptanceState([], true, []);
+  push({ type: 'state', mode, language, state });
+  const toolbar = within(screen.getByRole('toolbar'));
+  expect(screen.queryByRole('button', { name: original })).toBeNull();
+  expect(screen.queryByRole('button', { name: diff })).toBeNull();
+  const originalRtlPath = '/project/apb_wdt_asild.v';
+  push({ type: 'state', mode, language, state: { ...state, originalRtlPath, partialImport: true, patchHunkCount: 2 } });
+  const bar = within(container.querySelector<HTMLElement>('.smart-open-bar')!);
+  expect(bar.getByRole('status').textContent).toBe(protection);
+  expect(toolbar.queryByRole('button', { name: original })).toBeNull();
+  expect(toolbar.queryByRole('status')).toBeNull();
+  const open = bar.getByRole('button', { name: original });
+  expect(open.getAttribute('title')).toBe(originalRtlPath);
+  fireEvent.click(open);
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'openOriginalRtl' });
+  fireEvent.click(bar.getByRole('button', { name: `${diff} (${hunks})` }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'previewRtlChanges' });
+  expect(container.querySelector('.smart-open-bar .rtl-diff-count')?.textContent).toBe('2');
+  push({ type: 'state', mode, language, state: { ...state, originalRtlPath, partialImport: false, patchHunkCount: 0 } });
+  const updatedBar = within(container.querySelector<HTMLElement>('.smart-open-bar')!);
+  expect(updatedBar.getByRole('button', { name: diff })).toBeTruthy();
+  expect(updatedBar.queryByRole('status')).toBeNull();
+  expect(container.querySelector('.rtl-diff-count')).toBeNull();
+});
+
+it('sends original-RTL source keys for boundary titles, pins, and wires', async () => {
+  const { container, postMessage, push } = connectedCanvas();
+  const { state } = acceptanceState(acceptanceEdges(), false);
+  const top = state.nodes.find((node) => node.kind === 'top_inputs')!;
+  const pin = top.busGroups[0].pins[0];
+  push({ type: 'state', state: { ...state, originalRtlPath: '/project/top.v' }, mode: 'inspect', bundleBuses: false });
+  const rail = await waitFor(() => {
+    const element = container.querySelector(`.react-flow__node[data-id="${top.id}"]`);
+    expect(element).toBeTruthy();
+    return element!;
+  });
+  fireEvent.click(rail.querySelector('.boundary-title')!);
+  expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'revealSource', file: 'verilog', key: top.id }));
+  const pinRow = rail.querySelector(`[data-pin-endpoint="${pin.endpoint}"] button`)
+    ?? (fireEvent.click(rail.querySelector('.boundary-bus button')!), rail.querySelector(`[data-pin-endpoint="${pin.endpoint}"] button`));
+  fireEvent.click(pinRow!);
+  expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'revealSource', file: 'verilog', key: pin.endpoint }));
+  const edge = await waitFor(() => {
+    const element = container.querySelector('.react-flow__edge');
+    expect(element).toBeTruthy();
+    return element!;
+  });
+  fireEvent.doubleClick(edge);
+  expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+    type: 'revealSource', file: 'verilog', key: edge.getAttribute('data-id'),
+  }));
 });
 
 it('reattaches wires on each side when a group toggles individually or from the toolbar', async () => {

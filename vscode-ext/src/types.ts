@@ -494,7 +494,33 @@ export interface IoPadRingReport {
   summary: Record<string, number>;
 }
 
+export type RtlRenderMode = 'original_exact' | 'surgical_patch' | 'clean_wrapper';
+export type RtlPreviewMode = 'auto' | Exclude<RtlRenderMode, 'original_exact'>;
+
+export interface PreviewRtlChangesResult {
+  originalRtlPath?: string | null;
+  originalText: string;
+  proposedText: string;
+  wrapperPath: string;
+  renderMode: RtlRenderMode;
+  hasChanges: boolean;
+  hunkCount: number;
+  unifiedDiff: string;
+  canApplyPatch: boolean;
+  reason?: string | null;
+  partialImport?: boolean;
+  lossSummary?: string[];
+}
+
 export interface CanvasState {
+  originalRtlPath?: string | null;
+  sourceLineMap?: Record<string, number>;
+  rtlRenderMode?: RtlRenderMode;
+  sourceHasChanges?: boolean;
+  patchHunkCount?: number;
+  patchUnifiedDiff?: string;
+  patchFallbackReason?: string | null;
+  partialImport?: boolean;
   domainSummary?: { clockDomains: string[]; resetDomains: string[]; filteredPrimitiveCount: number };
   clockResetTrees?: ClockResetTreeReport;
   addressMap?: AddressMapReport;
@@ -707,7 +733,9 @@ type BubbleUpResult = { ok: boolean; topPortName?: string; error?: string };
 
 type LegacyHostMessage =
   | { type: 'ready'; api?: number }
-  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number }
+  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number; key?: string }
+  | { type: 'openOriginalRtl' }
+  | { type: 'previewRtlChanges' }
   | { type: 'drillDown'; instance: string; module: string }
   | { type: 'navigateBreadcrumb'; depth: number }
   | { type: 'promoteSubProject' }
@@ -1024,8 +1052,12 @@ export interface RpcMethods {
     params: ProjectParams & { mode?: 'auto' | 'clk-rst' | 'exact' | 'bus'; dryRun?: boolean };
     result: MutationResponse & { connectedCount: number; planSummary: string };
   };
+  'project.previewRtlChanges': {
+    params: Omit<Doc, 'bundleBuses'> & { mode?: RtlPreviewMode; bundleBuses?: boolean };
+    result: PreviewRtlChangesResult;
+  };
   'project.generateWrapper': {
-    params: ProjectSource & { outputPath?: string; language?: string; ansiStyle?: boolean; force?: boolean };
+    params: ProjectSource & { mode?: RtlPreviewMode; outputPath?: string; language?: string; ansiStyle?: boolean; force?: boolean };
     result: { outputPath: string; wrapperCode: string };
   };
   'project.runVerilator': {

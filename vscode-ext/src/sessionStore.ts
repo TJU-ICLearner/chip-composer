@@ -7,6 +7,39 @@ import type { Doc, SessionContext, Snapshot } from "./types";
 
 export const PREVIEW_SCHEME = "chip-composer-preview";
 
+// Legacy project.load omits origin metadata. Save As persists this top-level field.
+export function savedOriginalRtl(text: string, projectPath: string): string | undefined {
+  let value: unknown;
+  if (text.trimStart().startsWith("{")) {
+    try { value = JSON.parse(text).original_rtl; } catch { return undefined; }
+  } else {
+    const scalar = /^original_rtl:[ \t]*(.+)$/m.exec(text)?.[1].trim();
+    if (!scalar) return undefined;
+    if (scalar.startsWith('"')) {
+      const quoted = /^"(?:[^"\\]|\\.)*"/.exec(scalar)?.[0];
+      try { value = quoted && JSON.parse(quoted); } catch { return undefined; }
+    } else if (scalar.startsWith("'")) {
+      value = /^'((?:[^']|'')*)'/.exec(scalar)?.[1].replace(/''/g, "'");
+    } else {
+      value = scalar.replace(/\s+#.*$/, "").trimEnd();
+    }
+  }
+  return typeof value === "string" && value && value !== "null" && value !== "~"
+    ? resolve(dirname(projectPath), value) : undefined;
+}
+
+export function originalRtlLine(map: Record<string, number> | undefined, keys: string[], fallback: number): number {
+  for (const key of keys) {
+    const line = map && Object.hasOwn(map, key) ? map[key] : undefined;
+    if (line !== undefined && Number.isInteger(line) && line > 0) return line;
+  }
+  return fallback;
+}
+
+export function topPortSourceKeys(endpoint: string): string[] {
+  return [endpoint, `port:${endpoint}`, `top_port:${endpoint.slice(4)}`];
+}
+
 export function sameContext(left: SessionContext | undefined, right: SessionContext | undefined): boolean {
   return Boolean(left && right && left.sessionId === right.sessionId && left.revision === right.revision
     && Array.isArray(left.instancePath) && left.instancePath.length === right.instancePath.length

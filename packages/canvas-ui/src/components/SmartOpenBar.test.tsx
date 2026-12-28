@@ -61,3 +61,29 @@ it('shows draft and inspect status pills with Save as .chip.yaml and expandable 
   rerender(<SmartOpenBar mode="existing" language="en" onCancel={vi.fn()} />);
   expect(screen.queryByRole('button')).toBeNull();
 });
+
+it('shows Original RTL, Preview Diff with hunk badge, and surgical patch protection pill in inspect and existing modes', () => {
+  const onOpen = vi.fn();
+  const onPreviewDiff = vi.fn();
+  const rtlSource = { path: '/repo/apb_wdt_asild.v', hunkCount: 3, partialImport: true, onOpen, onPreviewDiff };
+  const { rerender } = render(
+    <SmartOpenBar mode="existing" language="en" onCancel={vi.fn()} rtlSource={rtlSource} />,
+  );
+
+  expect(screen.getByRole('status').textContent).toBe('Handwritten RTL · Surgical Patch Protected');
+  const openEn = screen.getByRole('button', { name: 'Original RTL' });
+  expect(openEn.getAttribute('title')).toBe('/repo/apb_wdt_asild.v');
+  fireEvent.click(openEn);
+  expect(onOpen).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Preview Diff (3 patch hunks)' }));
+  expect(onPreviewDiff).toHaveBeenCalledOnce();
+
+  rerender(
+    <SmartOpenBar mode="inspect" language="zh" onCancel={vi.fn()} onSave={vi.fn()}
+      rtlSource={{ ...rtlSource, hunkCount: 0, partialImport: true }} />,
+  );
+  expect(screen.getByText('只读透视')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe('含手写逻辑 · 无损补丁保护');
+  expect(screen.getByRole('button', { name: '打开原 RTL' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '预览补丁 Diff' })).toBeTruthy();
+});

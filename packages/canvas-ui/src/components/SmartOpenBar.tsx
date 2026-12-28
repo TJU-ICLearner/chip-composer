@@ -1,5 +1,14 @@
 import { useState } from 'react';
+import { strings } from '../i18n';
 import type { Issue, Language, OpenProgress, SessionMode } from '../types';
+
+export interface RtlSourceActions {
+  path: string;
+  hunkCount?: number;
+  partialImport?: boolean;
+  onOpen: () => void;
+  onPreviewDiff: () => void;
+}
 
 const labels = {
   en: {
@@ -14,16 +23,19 @@ const labels = {
   },
 };
 
-export function SmartOpenBar({ progress, mode, issues = [], language, onCancel, onSave, pending, error }: {
+export function SmartOpenBar({ progress, mode, issues = [], language, onCancel, onSave, pending, error, rtlSource }: {
   progress?: OpenProgress; mode?: SessionMode; issues?: Issue[]; language: Language;
   onCancel: (scanId: string) => void; onSave?: () => void; pending?: boolean; error?: string;
+  rtlSource?: RtlSourceActions;
 }) {
   const [cancelledScan, setCancelledScan] = useState<string>();
   const [showIssues, setShowIssues] = useState(false);
   const copy = labels[language];
+  const i18n = strings(language);
   const phase = progress ? Math.max(0, ['walk', 'parse', 'elaborate'].indexOf(progress.phase)) : -1;
   const canSave = mode === 'draft' || mode === 'inspect';
-  if (!progress && !canSave && !issues.length && !error) return null;
+  const hunkCount = rtlSource?.hunkCount ?? 0;
+  if (!progress && !canSave && !rtlSource && !issues.length && !error) return null;
 
   return <div className="smart-open-bar">
     {progress && <section className="smart-open-progress" aria-label={copy.phases[phase]}>
@@ -36,9 +48,17 @@ export function SmartOpenBar({ progress, mode, issues = [], language, onCancel, 
         onCancel(progress.scanId);
       }}>{cancelledScan === progress.scanId ? copy.cancelling : copy.cancel}</button>
     </section>}
-    {(canSave || issues.length > 0) && <div className="smart-open-status">
+    {(canSave || rtlSource || issues.length > 0) && <div className="smart-open-status">
       {canSave && <><span>{copy[mode]}</span>
         <button type="button" disabled={pending || !onSave} onClick={onSave}>{copy.save}</button></>}
+      {rtlSource && <>
+        <button type="button" onClick={rtlSource.onOpen} title={rtlSource.path}>{i18n.originalRtl}</button>
+        <button type="button" onClick={rtlSource.onPreviewDiff}
+          aria-label={hunkCount > 0 ? `${i18n.previewRtlDiff} (${i18n.patchHunks(hunkCount)})` : undefined}>
+          {i18n.previewRtlDiff}{hunkCount > 0 && <span className="rtl-diff-count" aria-hidden="true">{hunkCount}</span>}
+        </button>
+        {rtlSource.partialImport && <span className="rtl-protection" role="status">{i18n.surgicalPatchProtection}</span>}
+      </>}
       {issues.length > 0 && <button type="button" className="issue-count" aria-expanded={showIssues}
         onClick={() => setShowIssues(!showIssues)}>{copy.issues(issues.length)}</button>}
     </div>}

@@ -8,6 +8,7 @@ const { setTimeout: wait } = require("node:timers/promises");
 const { contentProviders, diagnosticsByUri, requireWithVscode, vscode } = require("./vscodeStub");
 const { CanvasPanel } = requireWithVscode("../out/canvasPanel");
 const { DrcDiagnosticsManager } = requireWithVscode("../out/diagnostics");
+const { IpTreeProvider, REVEAL_RTL_SOURCE } = requireWithVscode("../out/ipTreeProvider");
 const { RpcError } = require("../out/rpcClient");
 const { logicalDraftPath, PREVIEW_SCHEME } = requireWithVscode("../out/sessionStore");
 
@@ -73,6 +74,7 @@ function mockWorkbench() {
       onDidChangeActiveColorTheme(listener) { themeChanged = listener; return disposable(); },
       setStatusBarMessage(message) { log.push(message); return disposable(); },
       showInformationMessage(message) { log.push(message); },
+      async showWarningMessage(message) { log.push(message); },
       async showTextDocument(resource, options) {
         const document = resource.uri ? resource : await open(resource);
         const editor = { document, selection: options.selection ?? { active: new vscode.Position(0, 0) },
@@ -283,6 +285,185 @@ async function mutationWorkbench(t, suffix, original, respond, { output = true, 
   return { ...workbench, panel, posts, calls, columns, reveals, yamlPath, wrapperPath,
     ready: (api) => receive({ type: "ready", api }), send: (message) => receive(message) };
 }
+
+async function sourceWorkbench(t, respond, mode = "inspect") {
+  const originalText = "// handwritten\n\nmodule apb_wdt_asild(\n  input clk\n);\nwire tap = clk;\nalways @* begin end\nendmodule\n";
+  const lossyText = "module apb_wdt_asild(input clk); endmodule\n";
+  const yamlText = "top: apb_wdt_asild\noriginal_rtl: handwritten.v\n";
+  let originalRtlPath;
+  let wrapperPath;
+  let originalMetadata;
+  const stateFor = (yamlPath, metadata = {}) => ({
+    protocolVersion: 2, topModule: "apb_wdt_asild", yamlPath, wrapperPath, wrapperCode: lossyText,
+    ipTree: [], nodes: [{ id: "top_inputs", kind: "top_inputs" }], drcFindings: [], lineIndex: { yaml: {}, verilog: {} },
+    edges: [{ id: "edge_tap", connIds: ["tap-clock"], netName: "tap", sourceEndpoint: "TOP:clk", targetEndpoint: "u_ip.clk" }],
+    designHierarchy: { topModule: "apb_wdt_asild", wrapperFile: wrapperPath, wrapperLine: 1, instances: [],
+      topPorts: [{ name: "clk", endpoint: "TOP:clk", direction: "INPUT", verilogLine: 1 }] },
+    ...metadata,
+  });
+  const snapshot = (yamlPath, metadata) => ({ state: stateFor(yamlPath, metadata), yamlText, inputPaths: [originalRtlPath],
+    lossless: true, fingerprint: "fixture", issues: [] });
+  const workbench = await mutationWorkbench(t, "chip", yamlText, (method, params) => {
+    if (method === "project.load" || method === "project.updateText") return snapshot(params.filePath, mode === "existing" ? originalMetadata : {});
+    if (method === "project.prepareSaveAs") return { ...snapshot(params.destination), outputPath: wrapperPath };
+    if (respond) return respond(method, params);
+    throw new Error(`Unexpected RPC: ${method}`);
+  }, { output: false, openCanvas: false });
+  const { panel, yamlPath } = workbench;
+  const directory = dirname(yamlPath);
+  originalRtlPath = join(directory, "handwritten.v");
+  wrapperPath = join(directory, "apb_wdt_asild.generated.v");
+  originalMetadata = {
+    originalRtlPath, partialImport: true, sourceLineMap: { top: 3, "top_port:clk": 4, "net:tap": 6 },
+  };
+  await writeFile(originalRtlPath, originalText);
+  const tree = new IpTreeProvider();
+  panel.tree = tree;
+  t.after(() => tree.dispose());
+  if (mode === "existing" || mode === "legacy") await panel.open(vscode.Uri.file(yamlPath));
+  else {
+    const draftPath = logicalDraftPath(directory);
+    await panel.acceptSmart({ mode, ...snapshot(draftPath, originalMetadata) }, draftPath);
+  }
+  workbench.ready(1);
+  return { ...workbench, tree, originalRtlPath, originalText, wrapperPath, lossyText };
+}
+
+for (const mode of ["inspect", "existing"]) {
+  test(`reveals original top, boundary pin, and wire source lines in ${mode} mode`, async (t) => {
+    const { panel, shown, tree, originalRtlPath, originalText, wrapperPath } = await sourceWorkbench(t, undefined, mode);
+    const check = (line) => {
+      const { editor, options } = shown.at(-1);
+      assert.equal(editor.document.uri.toString(), vscode.Uri.file(originalRtlPath).toString());
+      assert.equal(editor.document.uri.scheme, "file");
+      assert.notEqual(editor.document.uri.fsPath, wrapperPath);
+      assert.equal(editor.document.getText(), originalText);
+      assert.equal(options.viewColumn, vscode.ViewColumn.One);
+      assert.equal(options.selection.active.line + 1, line);
+    };
+    for (const [key, line] of [["top_inputs", 3], ["TOP:clk", 4], ["edge_tap", 6]]) {
+      await panel.handleMessage({ type: "revealSource", file: "verilog", line: 1, key });
+      check(line);
+    }
+    const [top] = tree.getChildren();
+    const [[port]] = tree.getChildren(top).map((item) => tree.getChildren(item));
+    for (const [item, line] of [[top, 3], [port, 4]]) {
+      assert.equal(item.command.command, REVEAL_RTL_SOURCE);
+      await panel.revealRtl(...item.command.arguments);
+      check(line);
+    }
+    await panel.handleMessage({ type: "navigateBreadcrumb", depth: 0 });
+    check(3);
+  });
+}
+
+test("keeps the original RTL on Save As, refresh, and breadcrumb navigation with legacy snapshots", async (t) => {
+  const { panel, calls, posts, shown, yamlPath, originalRtlPath, originalText } = await sourceWorkbench(t);
+  const savedPath = join(dirname(yamlPath), "saved.chip.yaml");
+  vscode.window.showSaveDialog = async () => vscode.Uri.file(savedPath);
+  await panel.saveDraft();
+  assert.equal(calls.find(([method]) => method === "project.prepareSaveAs")[1].originalRtl, originalRtlPath);
+  assert.match(await readFile(savedPath, "utf8"), /original_rtl: handwritten\.v/);
+  await panel.refresh();
+  const { mode, state } = posts.findLast(({ type }) => type === "state");
+  assert.equal(mode, "existing");
+  assert.equal(state.originalRtlPath, originalRtlPath);
+  assert.equal(state.sourceLineMap.top, 3);
+  await panel.handleMessage({ type: "navigateBreadcrumb", depth: 0 });
+  assert.equal(shown.at(-1).editor.document.uri.fsPath, originalRtlPath);
+  assert.equal(shown.at(-1).options.selection.active.line, 2);
+  assert.equal(await readFile(originalRtlPath, "utf8"), originalText);
+});
+
+test("opens saved original RTL from legacy YAML and safely handles an older preview backend", async (t) => {
+  const { panel, calls, shown, posts, log, originalRtlPath } = await sourceWorkbench(t, (method) => {
+    assert.equal(method, "project.previewRtlChanges");
+    throw new RpcError(-32601, "Method not found");
+  }, "legacy");
+  assert.equal(posts.findLast(({ type }) => type === "state").state.originalRtlPath, originalRtlPath);
+  await panel.handleMessage({ type: "openOriginalRtl" });
+  assert.equal(shown.at(-1).editor.document.uri.fsPath, originalRtlPath);
+  const warning = t.mock.method(vscode.window, "showWarningMessage", async () => {});
+  await panel.showWrapperPreview();
+  assert.match(warning.mock.calls[0].arguments[0], /cannot provide a lossless RTL patch/);
+  assert.deepEqual(calls.map(([method]) => method), ["project.load", "project.previewRtlChanges"]);
+  assert.equal(shown.at(-1).editor.document.uri.scheme, "file");
+  assert.ok(log.every((message) => !message.includes("identical")));
+});
+
+test("shows no-edit information and opens a native RTL diff only for a safe patch", async (t) => {
+  let response;
+  const { panel, calls, shown, log, originalRtlPath, originalText, wrapperPath, settings } = await sourceWorkbench(t, (method) => {
+    assert.equal(method, "project.previewRtlChanges");
+    return response;
+  });
+  const execute = t.mock.method(vscode.commands, "executeCommand", async () => {});
+  const base = { originalRtlPath, originalText, proposedText: originalText, wrapperPath,
+    renderMode: "original_exact", hasChanges: false, hunkCount: 0, unifiedDiff: "", canApplyPatch: true };
+  response = base;
+  await panel.handleMessage({ type: "previewRtlChanges" });
+  assert.ok(log.includes("No RTL edits — identical to original RTL"));
+  assert.equal(shown.at(-1).editor.document.uri.fsPath, originalRtlPath);
+  assert.equal(execute.mock.callCount(), 0);
+  settings.language = "zh";
+  await panel.previewRtlChanges();
+  assert.ok(log.includes("当前无 RTL 修改，与原文件完全一致"));
+  settings.language = "en";
+
+  const proposedText = originalText.replace("tap = clk", "tap = ~clk");
+  response = { ...base, proposedText, renderMode: "surgical_patch", hasChanges: true, hunkCount: 1 };
+  await panel.showWrapperPreview();
+  const [command, original, patched, title] = execute.mock.calls[0].arguments;
+  assert.equal(command, "vscode.diff");
+  assert.equal(original.toString(), vscode.Uri.file(originalRtlPath).toString());
+  assert.match(patched.toString(), /^chip-composer-preview:\/[^/]+\/handwritten\.patched\.v$/);
+  assert.equal(contentProviders.get(PREVIEW_SCHEME).provideTextDocumentContent(patched), proposedText);
+  assert.match(title, /RTL Changes/);
+  assert.deepEqual(calls.map(([method]) => method), Array(3).fill("project.previewRtlChanges"));
+  assert.equal(calls.at(-1)[1].mode, "auto");
+
+  vscode.window.showWarningMessage = async (message) => { log.push(message); };
+  response = { ...response, renderMode: "clean_wrapper", canApplyPatch: false, reason: "Unsupported handwritten construct" };
+  await panel.previewRtlChanges();
+  assert.match(log.at(-1), /Unsupported handwritten construct/);
+  assert.equal(execute.mock.callCount(), 1);
+  assert.equal(await readFile(originalRtlPath, "utf8"), originalText);
+});
+
+test("requires confirmation before reconstructing a partial wrapper in a distinct read-only preview", async (t) => {
+  const { panel, calls, shown, lossyText, wrapperPath, originalRtlPath, originalText } = await sourceWorkbench(t, (method) => {
+    assert.equal(method, "project.previewRtlChanges");
+    return { proposedText: lossyText, wrapperPath, renderMode: "clean_wrapper" };
+  });
+  const warnings = [];
+  let accepted;
+  vscode.window.showWarningMessage = async (...args) => {
+    warnings.push(args);
+    return accepted ? args[2] : undefined;
+  };
+  await panel.regenerateCleanWrapperPreview();
+  assert.equal(calls.length, 0);
+  assert.match(warnings[0][0], /handwritten comments, always blocks, and glue logic/);
+  assert.deepEqual(warnings[0][1], { modal: true });
+  accepted = true;
+  await panel.regenerateCleanWrapperPreview();
+  assert.equal(calls[0][1].mode, "clean_wrapper");
+  const { document } = shown.at(-1).editor;
+  assert.match(document.uri.toString(), /^chip-composer-preview:\/[^/]+\/handwritten\.clean-wrapper-preview\.v$/);
+  assert.equal(document.getText(), lossyText);
+  assert.equal(await readFile(originalRtlPath, "utf8"), originalText);
+});
+
+test("requests auto-mode generation for saved source-backed RTL", async (t) => {
+  const { panel, calls, originalRtlPath, originalText, wrapperPath } = await sourceWorkbench(t, (method) => {
+    assert.equal(method, "project.generateWrapper");
+    return { outputPath: wrapperPath };
+  }, "existing");
+  await panel.generateWrapper();
+  assert.equal(calls.at(-1)[0], "project.generateWrapper");
+  assert.equal(calls.at(-1)[1].mode, "auto");
+  assert.equal(await readFile(originalRtlPath, "utf8"), originalText);
+});
 
 test("reveals the existing canvas beside the source and delivers viewSymbol after the snapshot", async (t) => {
   const { panel, posts, ready, reveals, wrapperPath } = await mutationWorkbench(

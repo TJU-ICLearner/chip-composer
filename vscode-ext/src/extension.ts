@@ -216,7 +216,10 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   register("socComposer.addTargets", (clicked?: unknown, selected?: unknown) => smartOpen(clicked, selected, true));
   register("socComposer.saveDraft", () => canvas.saveDraft());
+  register("socComposer.openOriginalRtl", () => canvas.openOriginalRtl());
+  register("socComposer.previewRtlChanges", () => canvas.previewRtlChanges());
   register("socComposer.previewWrapper", () => canvas.showWrapperPreview());
+  register("socComposer.regenerateCleanWrapperPreview", () => canvas.regenerateCleanWrapperPreview());
   register("socComposer.importIpFilelist", importIp);
   register("socComposer.importSelectedFiles", importIp);
   register("socComposer.switchProject", switchProject);
@@ -321,7 +324,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   register("socComposer.searchCanvas", () => canvas.openSearch());
   register("socComposer.generateWrapper", async () => {
-    if (await openCanvas()) {
+    if (canvas.projectPath || await openCanvas()) {
       await canvas.generateWrapper();
     }
   });
