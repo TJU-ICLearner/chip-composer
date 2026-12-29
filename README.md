@@ -1,13 +1,19 @@
-# Chip Composer v3.4.0
+# Chip Composer v3.5.0
 
 Chip Composer is an RTL-first integration workbench for digital IC and ASIC design in VS Code. Right-click a folder, filelist (`.f`), Verilog/SystemVerilog file, project manifest, or IEEE 1685 IP-XACT XML to open an interactive schematic. The Python backend elaborates RTL with `pyslang`, previews auto-stitching, checks clock/reset/power crossings, analyzes address maps and bus matrices, compares architecture changes across Git revisions, and runs Verilator on generated wrappers.
 
-## What's new in v3.4.0
+## What's new in v3.5.0
+
+- **Source-backed edits.** Preview a surgical patch to the original RTL and apply it explicitly. The backend checks the source SHA-256 before writing and uses the reviewed RTL for smoke simulation.
+- **Digital ASIC signoff.** Review CDC, RDC, and power crossings through bound SystemVerilog interfaces. Export endpoint-scoped SDC 2.1 exceptions, UPF 2.1 power states, and pad ring reports that flag missing clock or reset assignments.
+- **Faster canvas startup.** Parser analysis is reused for unchanged input files, Git refs load when requested, and the canvas loads layout and drawers on demand.
+
+## Highlights from v3.4.0
 
 - **ASIC timing and power handoff.** Export SDC 2.1 clocks, asynchronous groups and CDC exceptions alongside IEEE 1801 UPF 2.1 power domains, isolation and level-shifter intent from **Views ▾**. The Markdown and HTML Design Review Packs now include timing, power and pad-ring validation summaries.
 - **IO pad ring and pinout.** Inspect a four-sided package diagram, filter physical pins and jump to their core ports. Save assignments and pinmux alternate functions in `io_pad_ring` or preview automatically assigned pads. Export a SystemVerilog pad wrapper, behavioral pad cells, and CSV and Markdown pinouts.
 - **Diagnostics and smoke simulation.** Click a diagnostic to focus the affected connection or IP. Run a generated SystemVerilog/C++ smoke testbench with Verilator to drive the top-level clocks, resets and inputs in an isolated build. Review the result and tool output in the canvas.
-- **Playable ASIC tape-out demo.** Open `examples/v34_asic_tapeout_demo/tapeout_chip_top.chip.yaml` for a dual-clock, dual-voltage design with a QFN48 pad ring, two reviewed CDC paths through asynchronous FIFOs, and a direct alarm crossing for diagnostics practice. [Demo walkthrough](examples/v34_asic_tapeout_demo/README.md)
+- **Playable ASIC tape-out demo.** Open `examples/v34_asic_tapeout_demo/tapeout_chip_top.chip.yaml` for a dual-clock, dual-voltage design with a QFN48 pad ring, two reviewed CDC paths through asynchronous FIFOs, and unplanned crossings on the direct alarm and both AXIS directions for diagnostics practice. [Demo walkthrough](examples/v34_asic_tapeout_demo/README.md)
 
 ## Highlights from v3.3.0 (P2)
 

@@ -159,7 +159,7 @@ const zh: typeof en = {
   openYaml: '打开 YAML', switchLight: '切换至浅色主题', switchDark: '切换至深色主题',
   originalRtl: '打开原 RTL', previewRtlDiff: '预览补丁 Diff',
   patchHunks: (count: number) => `${count} 处补丁`,
-  surgicalPatchProtection: '含手写逻辑 · 无损补丁保护',
+  surgicalPatchProtection: '含手写逻辑·无损补丁保护',
   top_inputs: 'TOP INPUTS', top_outputs: 'TOP OUTPUTS', top_inouts: 'TOP INOUTS', miscPorts: '其他端口',
   promoteTop: '↗ 引出', promotePin: (name) => `引出 ${name} 至顶层`,
   renamePort: (name) => `重命名顶层端口 ${name}`, removePort: (name) => `删除顶层端口 ${name}`,

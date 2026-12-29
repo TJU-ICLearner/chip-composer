@@ -200,7 +200,7 @@ def test_git_arch_diff_rpc_against_two_commit_repo_and_graceful_non_git(tmp_path
         netName=alarm_edge["netName"],
         syncKind="2ff_sync",
     )
-    assert sync_res["result"]["remaining_unplanned_cdc"] == 0
+    assert sync_res["result"]["remaining_unplanned_cdc"] == 2
 
     refs_res = rpc("project.listGitRefs", filePath=str(spec))
     refs = refs_res["gitRefs"]
@@ -208,10 +208,9 @@ def test_git_arch_diff_rpc_against_two_commit_repo_and_graceful_non_git(tmp_path
     assert any(item["ref"] == "main" for item in refs)
     assert len(refs) >= 3  # HEAD + main + commits
 
-    # CanvasState exposes gitRefs when backed by Git
+    # The load snapshot leaves Git refs to project.listGitRefs.
     state_in_git = rpc("project.load", filePath=str(spec), bundleBuses=False)["state"]
-    assert state_in_git.get("gitRefs")
-    assert state_in_git["gitRefs"][0]["ref"] == "HEAD"
+    assert "gitRefs" not in state_in_git
 
     # Diff working tree against HEAD~1 (captures DFT broadcast + synchronizer insertion!)
     diff_res = rpc("project.computeArchDiff", filePath=str(spec), gitRef="HEAD~1", bundleBuses=False)
@@ -242,7 +241,7 @@ def test_v33_full_asic_demo_end_to_end_signoff_ipxact_review_pack_and_verilator(
     project = loaded.project
     drc = DrcChecker.run(project)
     assert drc.error_count == 0
-    assert drc.warning_count == 2  # Deliberate unplanned CDC + RDC on u_uart.ext_alarm_in
+    assert drc.warning_count == 6  # Alarm and both AXIS directions cross clock and reset domains
 
     state = build_canvas_state(loaded, drc, bundle_buses=False)
     assert state["topModule"] == "asic_chip_top"

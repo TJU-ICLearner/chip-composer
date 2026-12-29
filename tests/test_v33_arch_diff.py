@@ -401,19 +401,17 @@ regions:
 
     cdc_resolved = [c for c in report.crossing_diffs if c.kind == "cdc" and c.status == "resolved"]
     rdc_resolved = [c for c in report.crossing_diffs if c.kind == "rdc" and c.status == "resolved"]
-    assert len(cdc_resolved) == 1
-    assert cdc_resolved[0].net_name == "raw_status_err"
-    assert len(rdc_resolved) == 1
-    assert rdc_resolved[0].net_name == "raw_status_err"
+    for crossings in (cdc_resolved, rdc_resolved):
+        assert sorted(c.net_name for c in crossings) == ["raw_status_err", "u_axis", "u_axis"]
     assert report.summary["addedInstances"] == 1
     assert report.summary["removedInstances"] == 1
     assert report.summary["modifiedInstances"] == 1
     assert report.summary["introducedCrossings"] == 0
-    assert report.summary["resolvedCrossings"] == 2
+    assert report.summary["resolvedCrossings"] == 6
 
     # Reverse diff must detect the reintroduced unplanned CDC & RDC crossings.
     reverse_report = compute_architecture_diff(head_project, base_project, base_label="fixed", head_label="raw")
-    assert reverse_report.summary["introducedCrossings"] == 2
+    assert reverse_report.summary["introducedCrossings"] == 6
     assert reverse_report.summary["resolvedCrossings"] == 0
     assert any(c.kind == "cdc" and c.status == "introduced" and c.net_name == "raw_status_err"
                for c in reverse_report.crossing_diffs)

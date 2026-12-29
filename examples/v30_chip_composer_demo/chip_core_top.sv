@@ -8,7 +8,7 @@
 // Top module  : chip_core_top
 // Language    : SystemVerilog
 // Project     : chip_core_top
-// DRC STATUS : PASSED (0 error(s), 2 warning(s))
+// DRC STATUS : PASSED (0 error(s), 6 warning(s))
 
 module chip_core_top (
   input  logic clk_core,

@@ -1,22 +1,13 @@
 """Verify source-backed previews, rebasing, and generation through JSON-RPC."""
 
-import hashlib
 import os
 import re
-import sys
 from pathlib import Path
 
 import pytest
 
 from rtl_studio.generator.surgical_patch import plan_surgical_patch
 from rtl_studio.server import rpc_server, yaml_spec
-
-
-PRODUCTION = Path("/Users/mxt/Documents/ChatGPT/ic-agent-antigravity")
-WATCHDOG = PRODUCTION / "apb_wdt_asild/de"
-FILELIST = WATCHDOG / "filelist/apb_wdt_asild_sim.f"
-WATCHDOG_RTL = WATCHDOG / "rtl/apb_wdt_asild.v"
-BINDING = re.compile(r"^\s+\.\w+\s*\(", re.MULTILINE)
 
 
 def rpc(method, *, error=None, **params):
@@ -36,62 +27,40 @@ def open_smart(source, draft):
                candidateIds=scan["selectedIds"], draftPath=str(draft), bundleBuses=True)
 
 
-@pytest.fixture
-def production_read_only():
-    active = True
-    attempts = []
-    mutating_events = {
-        "os.chmod", "os.chown", "os.link", "os.mkdir", "os.remove", "os.rename",
-        "os.rmdir", "os.symlink", "os.truncate", "os.utime", "shutil.copyfile", "shutil.copystat",
-    }
-    write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
-
-    def audit(event, args):
-        if not active:
-            return
-        if event == "open" and args[2] & write_flags:
-            paths = args[:1]
-        elif event in mutating_events:
-            paths = args[:2] if event in {"os.rename", "os.link", "os.symlink", "shutil.copyfile",
-                                         "shutil.copystat"} else args[:1]
-        else:
-            return
-        for value in paths:
-            if isinstance(value, (str, bytes, os.PathLike)):
-                path = Path(os.fsdecode(value)).resolve()
-                if path.is_relative_to(PRODUCTION):
-                    attempts.append((event, path))
-                    raise AssertionError(f"Attempted production write: {event} {path}")
-
-    def signature(path):
-        status = path.stat()
-        return status.st_mtime_ns, status.st_size, hashlib.sha256(path.read_bytes()).hexdigest()
-
-    sys.addaudithook(audit)
-    before = {path: signature(path) for path in (FILELIST, WATCHDOG_RTL)}
-    try:
-        yield
-    finally:
-        active = False
-        assert not attempts
-        assert {path: signature(path) for path in before} == before
-
-
-def test_watchdog_round_trip_preserves_handwritten_rtl_and_changes_one_binding(tmp_path, production_read_only):
-    source = WATCHDOG_RTL.read_bytes()
-    assert len(source) == 9_886 and len(source.splitlines()) == 284
-    original = source.decode("utf-8")
-    assert plan_surgical_patch(original, [], language="verilog").preserved_comment_count == 28
-    assert len(BINDING.findall(original)) == 123
-    assert "always @(posedge wdt_clk" in original
-    assert "pri_cnt_gray_r <= pri_cnt_wdt ^" in original and "cnt_g2b_s1 = cnt_gray_pclk ^" in original
+def test_watchdog_round_trip_preserves_handwritten_rtl_and_changes_one_binding(tmp_path):
+    rtl_dir = tmp_path / "rtl"
+    rtl_dir.mkdir()
+    watchdog = rtl_dir / "apb_wdt_asild.v"
+    original = """\
+// Handwritten watchdog test fixture.
+module apb_wdt_asild(input wire wdt_clk, scan_en, psel, output wire alarm);
+    reg [3:0] counter = 4'd0;
+    always @(posedge wdt_clk) counter <= counter + 1'b1;
+    wire [3:0] gray = counter ^ (counter >> 1);
+    wdt_leaf u_core (
+        .scan_en           (scan_en),
+        .event_in          (gray[3]),
+        .alarm             (alarm)
+    );
+endmodule
+"""
+    source = original.encode()
+    watchdog.write_bytes(source)
+    (rtl_dir / "wdt_leaf.v").write_text(
+        "module wdt_leaf(input scan_en, event_in, output alarm); assign alarm = scan_en & event_in; endmodule\n",
+        encoding="utf-8",
+    )
+    filelist = rtl_dir / "apb_wdt_asild_sim.f"
+    filelist.write_text("wdt_leaf.v\napb_wdt_asild.v\n", encoding="utf-8")
+    before = [(path, path.stat().st_mtime_ns, path.read_bytes()) for path in sorted(rtl_dir.iterdir())]
+    assert plan_surgical_patch(original, [], language="verilog").preserved_comment_count == 1
 
     draft_path = tmp_path / "draft.chip.yaml"
-    opened = open_smart(FILELIST, draft_path)
+    opened = open_smart(filelist, draft_path)
     assert not draft_path.exists()
     assert opened["state"]["wrapperCode"].encode() == source
     assert opened["state"]["rtlRenderMode"] == "original_exact"
-    assert opened["state"]["originalRtlPath"] == str(WATCHDOG_RTL)
+    assert opened["state"]["originalRtlPath"] == str(watchdog)
     assert opened["state"]["wrapperPath"] != opened["state"]["originalRtlPath"]
 
     save_dir = tmp_path / "saved"
@@ -105,11 +74,11 @@ def test_watchdog_round_trip_preserves_handwritten_rtl_and_changes_one_binding(t
     old_pin = "        .scan_en           (scan_en),"
     new_pin = "        .scan_en           (psel),"
     source_line = original[:original.index(old_pin)].count("\n") + 1
-    assert loaded["originalRtlPath"] == str(WATCHDOG_RTL)
+    assert loaded["originalRtlPath"] == str(watchdog)
     assert loaded["sourceLineMap"]["pin:u_core.scan_en"] == source_line
     assert loaded["sourceLineMap"] == opened["state"]["sourceLineMap"]
     assert loaded["wrapperPath"] == saved["outputPath"]
-    assert loaded["hierarchyContext"]["rtlFile"] == str(WATCHDOG_RTL)
+    assert loaded["hierarchyContext"]["rtlFile"] == str(watchdog)
     assert loaded["partialImport"] and loaded["rtlRenderMode"] == "original_exact"
     assert loaded["wrapperCode"].encode() == source
     assert loaded["sourceHasChanges"] is False and loaded["patchHunkCount"] == 0
@@ -118,7 +87,7 @@ def test_watchdog_round_trip_preserves_handwritten_rtl_and_changes_one_binding(t
     doc = {"filePath": str(saved_path), "text": saved["yamlText"]}
     preview = rpc("project.previewRtlChanges", **doc, bundleBuses=False)
     assert preview["canApplyPatch"] and preview["reason"] is None and preview["partialImport"]
-    assert preview["renderMode"] == "original_exact" and preview["originalRtlPath"] == str(WATCHDOG_RTL)
+    assert preview["renderMode"] == "original_exact" and preview["originalRtlPath"] == str(watchdog)
     assert preview["hasChanges"] is False and preview["hunkCount"] == 0 and preview["unifiedDiff"] == ""
     assert preview["proposedText"] == preview["originalText"] == original
 
@@ -145,6 +114,7 @@ def test_watchdog_round_trip_preserves_handwritten_rtl_and_changes_one_binding(t
     assert any("Procedural glue logic" in loss for loss in clean["lossSummary"])
     assert "always @(posedge wdt_clk" not in clean["proposedText"]
     assert not Path(saved["outputPath"]).exists()
+    assert all((path.stat().st_mtime_ns, path.read_bytes()) == (mtime, data) for path, mtime, data in before)
 
 
 @pytest.fixture
@@ -222,22 +192,24 @@ def test_baseline_cache_uses_source_hash_and_reuses_unchanged_import(source_proj
     assert preview["renderMode"] == "surgical_patch" and preview["proposedText"].encode() == original
 
 
-def test_unsupported_structural_edit_refuses_entire_patch_even_with_force(source_project):
+def test_instance_insertion_and_rebind_render_as_a_single_surgical_patch(source_project):
     source, doc = source_project
-    original = "module top(input a, b); leaf u(.a(a)); endmodule\n"
+    original = "// Handwritten top\nmodule top(input a, b); leaf u(.a(a)); endmodule\n"
     source.write_text(original, encoding="utf-8")
     revised = doc["text"].replace("TOP:a -> u.a", "TOP:b -> u.a")
     revised = revised.replace("  u: {from: leaf.v}", "  u: {from: leaf.v}\n  extra: {from: leaf.v}")
     edited = doc | {"text": revised}
     state = rpc("project.load", **edited)["state"]
-    assert state["rtlRenderMode"] == "original_exact" and state["wrapperCode"] == original
-    assert not state["sourceHasChanges"] and state["patchUnifiedDiff"] == "" and state["patchHunkCount"] == 0
+    assert state["rtlRenderMode"] == "surgical_patch"
     preview = rpc("project.previewRtlChanges", **edited, mode="surgical_patch")
-    assert not preview["canApplyPatch"] and preview["reason"] == state["patchFallbackReason"]
-    assert preview["reason"] == "Adding, removing, or replacing instance declarations requires a structural edit"
+    assert preview["canApplyPatch"] and preview["proposedText"] == state["wrapperCode"]
+    assert "// Handwritten top" in preview["proposedText"]
+    assert "leaf u(.a(b))" in preview["proposedText"]
+    assert re.search(r"leaf extra\s*\(", preview["proposedText"])
     for mode in ("auto", "surgical_patch"):
-        rpc("project.generateWrapper", **edited, mode=mode, force=True, outputPath="blocked.v", error=-32011)
-        assert not (source.parent / "blocked.v").exists()
+        result = rpc("project.generateWrapper", **edited, mode=mode, force=True, outputPath=f"{mode}.v")
+        assert Path(result["outputPath"]).read_text() == preview["proposedText"]
+    assert source.read_text() == original
 
 
 def test_generation_requires_clean_opt_in_and_protects_input_and_symlink_targets(source_project):

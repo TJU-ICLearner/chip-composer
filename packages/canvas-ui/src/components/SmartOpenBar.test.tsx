@@ -83,7 +83,7 @@ it('shows Original RTL, Preview Diff with hunk badge, and surgical patch protect
       rtlSource={{ ...rtlSource, hunkCount: 0, partialImport: true }} />,
   );
   expect(screen.getByText('只读透视')).toBeTruthy();
-  expect(screen.getByRole('status').textContent).toBe('含手写逻辑 · 无损补丁保护');
+  expect(screen.getByRole('status').textContent).toBe('含手写逻辑·无损补丁保护');
   expect(screen.getByRole('button', { name: '打开原 RTL' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '预览补丁 Diff' })).toBeTruthy();
 });

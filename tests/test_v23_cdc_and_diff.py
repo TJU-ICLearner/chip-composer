@@ -81,7 +81,7 @@ def test_cdc_reports_connection_and_honors_scoped_waiver():
     ("two_clock_buffer", True),
     ("sync2ff", False),
 ])
-def test_cdc_skips_synchronization_and_dual_clock_cells(module, two_clocks):
+def test_cdc_records_known_bridges_and_respects_explicit_domains(module, two_clocks):
     project = _subsystem(dual_clock=True)
     clocks = [("rd_clk", "INPUT", 1), ("wr_clk", "INPUT", 1)] if two_clocks else [("rd_clk", "INPUT", 1)]
     _place(project, module, "u_buffer", *clocks, ("din", "INPUT", 1), ("dout", "OUTPUT", 1))
@@ -94,10 +94,17 @@ def test_cdc_skips_synchronization_and_dual_clock_cells(module, two_clocks):
 
     report = analyze_clock_domains(project)
     assert report.instance_domains["u_buffer"] == (["clk_fast", "clk_slow"] if two_clocks else ["clk_slow"])
-    assert not report.crossings
+    expected = {
+        "vendor_async_fifo": [("u_buffer.din", "planned", "async_fifo"), ("u_uart.rx", "planned", "async_fifo")],
+        "sync2ff": [("u_buffer.din", "planned", "2ff_sync")],
+        "two_clock_buffer": [],
+    }
+    assert [(c.target_endpoint, c.classification, c.cdc_kind) for c in report.crossings] == expected[module]
     assert _cdc_findings(project) == []
     if two_clocks:
-        assert not analyze_clock_domains(project, explicit_domains={"u_buffer": "clk_slow"}).crossings
+        overridden = analyze_clock_domains(project, explicit_domains={"u_buffer": "clk_slow"})
+        incoming, = [c for c in overridden.crossings if c.target_endpoint == "u_buffer.din"]
+        assert incoming.classification == ("planned" if module == "vendor_async_fifo" else "unplanned")
 
 
 def test_cdc_traces_clock_generator_outputs_and_concat_sources():

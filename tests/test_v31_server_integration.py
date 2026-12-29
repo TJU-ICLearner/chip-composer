@@ -39,7 +39,7 @@ def test_rpc_inserts_and_lints_synchronizer(tmp_path, kind):
     result = rpc("project.insertSynchronizer", filePath=str(spec), netName="raw_status_err",
                  dstEndpoint="u_uart.ext_err_in", syncKind=kind)
     split = result["result"]
-    assert split["remaining_unplanned_cdc"] == split["remaining_unplanned_rdc"] == 0
+    assert split["remaining_unplanned_cdc"] == split["remaining_unplanned_rdc"] == 2
     assert Path(split["rtl_path"]).parent == spec.parent and Path(split["rtl_path"]).is_file()
     assert spec.read_text() == result["yamlText"]
     assert "# Deliberately exposes" in result["yamlText"]

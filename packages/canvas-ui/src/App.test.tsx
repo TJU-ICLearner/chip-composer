@@ -138,7 +138,7 @@ it.each([
   { mode: 'inspect', language: 'en', original: 'Original RTL', diff: 'Preview Diff', hunks: '2 patch hunks',
     protection: 'Handwritten RTL · Surgical Patch Protected' },
   { mode: 'existing', language: 'zh', original: '打开原 RTL', diff: '预览补丁 Diff', hunks: '2 处补丁',
-    protection: '含手写逻辑 · 无损补丁保护' },
+    protection: '含手写逻辑·无损补丁保护' },
 ] as const)('exposes RTL source and patch actions in $mode mode without widening TopToolbar', ({ mode, language, original, diff, hunks, protection }) => {
   const { container, postMessage, push } = connectedCanvas();
   const { state } = acceptanceState([], true, []);

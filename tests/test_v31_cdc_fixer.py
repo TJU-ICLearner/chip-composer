@@ -93,7 +93,7 @@ def test_demo_insert_lint_save_and_undo(tmp_path):
         "rtl_path": str((tmp_path / "chip_sync_2ff.sv").resolve()),
         "split_net_in": DEMO_NET, "split_net_out": "raw_status_err_sync",
         "wired_clocks": {"dst_clk": "clk_peri"}, "wired_resets": {"dst_rst_n": "rst_peri_n"},
-        "width": 1, "remaining_unplanned_cdc": 0, "remaining_unplanned_rdc": 0,
+        "width": 1, "remaining_unplanned_cdc": 2, "remaining_unplanned_rdc": 2,
     }
     fixed = _assert_resolved(project, result, DEMO_DST)
     planned, = [crossing for crossing in fixed.cdc_crossings if crossing.net_name == DEMO_NET]

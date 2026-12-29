@@ -19,19 +19,42 @@ from rtl_studio.server.yaml_spec import dump_stitch_yaml, load_stitch_yaml, rend
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 REFERENCES = (
-    ("acceptance_example/soc_top.stitch.yaml", None, ()),
-    ("subsys_demo/peri_subsys_top.stitch.yaml", (), ()),
-    ("multi_ip_import_demo/multi_ip_top.soc.yaml", (), ()),
+    ("acceptance_example/soc_top.stitch.yaml", None, ("-Wall",)),
+    ("subsys_demo/peri_subsys_top.stitch.yaml", (), ("-Wall",)),
+    ("multi_ip_import_demo/multi_ip_top.soc.yaml", (), ("-Wall",)),
+    ("v24_showcase_demo/soc_showcase_top.soc.yaml", (
+        ("CDC_CROSSING", "u_uart.rx_cmd"), ("RDC_CROSSING", "u_uart.rx_cmd"),
+        ("CDC_CROSSING", "u_dma.m_axis"), ("RDC_CROSSING", "u_dma.m_axis"),
+        ("CDC_CROSSING", "u_uart.s_axis"), ("RDC_CROSSING", "u_uart.s_axis"),
+    ), ("-Wall",)),
     ("v30_chip_composer_demo/chip_core_top.chip.yaml", (
         ("CDC_CROSSING", "u_uart.ext_err_in"), ("RDC_CROSSING", "u_uart.ext_err_in"),
+        ("CDC_CROSSING", "u_dma.m_axis"), ("RDC_CROSSING", "u_dma.m_axis"),
+        ("CDC_CROSSING", "u_uart.s_axis"), ("RDC_CROSSING", "u_uart.s_axis"),
     ), ("-Wall",)),
     ("v33_full_asic_demo/asic_chip_top.chip.yaml", (
         ("CDC_CROSSING", "u_uart.ext_alarm_in"), ("RDC_CROSSING", "u_uart.ext_alarm_in"),
+        ("CDC_CROSSING", "u_dma.m_axis"), ("RDC_CROSSING", "u_dma.m_axis"),
+        ("CDC_CROSSING", "u_uart.s_axis"), ("RDC_CROSSING", "u_uart.s_axis"),
     ), ("-Wall",)),
     ("v34_asic_tapeout_demo/tapeout_chip_top.chip.yaml", (
         ("CDC_CROSSING", "u_uart.ext_alarm_in"), ("RDC_CROSSING", "u_uart.ext_alarm_in"),
+        ("CDC_CROSSING", "u_dma.m_axis"), ("RDC_CROSSING", "u_dma.m_axis"),
+        ("CDC_CROSSING", "u_uart.s_axis"), ("RDC_CROSSING", "u_uart.s_axis"),
     ), ("-Wall",)),
 )
+# The reference designs intentionally leave these outputs open. The acceptance
+# SRAM and FIFO use the shared reset to qualify writes while GPIO resets
+# asynchronously. Scope the lint exceptions to those exact wrapper findings.
+REFERENCE_LINT_EXCEPTIONS = {
+    "acceptance_top": (
+        ("PINCONNECTEMPTY", "*empty reference: 'dout'"),
+        ("PINCONNECTEMPTY", "*empty reference: 'empty'"),
+        ("PINCONNECTEMPTY", "*empty reference: 'full'"),
+        ("SYNCASYNCNET", "*'acceptance_top.srst_n'"),
+    ),
+    "peri_subsys_top": (("PINCONNECTEMPTY", "*empty reference: 'rx_overrun'"),),
+}
 STRICT_WARNINGS = ("-Werror-MODDUP", "-Werror-WIDTH", "-Werror-MULTIDRIVEN")
 SIMULATION_PASS = "Verified all transform outputs against 3 bit-exact vectors"
 
@@ -242,9 +265,20 @@ def verify_reference(verilator, root, relative, expected_warnings, reference_opt
         *(f"-I{path}" for path in includes),
         *(f"+define+{define.removeprefix('-D')}" for define in project.settings.defines),
     ]
-    result = lint(verilator, top, generated, [*sources, wrapper],
+    lint_files = []
+    if exceptions := REFERENCE_LINT_EXCEPTIONS.get(top):
+        config = generated / "demo.vlt"
+        config.write_text(
+            "`verilator_config\n" + "".join(
+                f'lint_off -rule {rule} -file "{wrapper}" -match "{message}"\n'
+                for rule, message in exceptions
+            ), encoding="utf-8",
+        )
+        lint_files.append(config)
+    result = lint(verilator, top, generated, [*lint_files, *sources, wrapper],
                   options=[*reference_options, *lint_options, *source_options])
     require_success(result, "Independent Verilator lint")
+    require("%Warning" not in result.stderr, result.stderr)
     return f"DRC {report.error_count} errors, {report.warning_count} warnings | YAML round-trip | RPC and independent lint"
 
 

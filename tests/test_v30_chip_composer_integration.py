@@ -115,9 +115,9 @@ def test_showcase_review_pack_signoff(tmp_path, lang, heading, tie):
     }))
     summary = exported["summary"]
     assert summary["signoff_status"] == "WARNING"
-    assert summary["drc_errors"] == 0 and summary["drc_warnings"] == 2
-    assert summary["cdc_crossings"] > 1 and summary["cdc_unwaived"] == 1
-    assert summary["rdc_crossings"] == summary["rdc_unwaived"] == 1
+    assert summary["drc_errors"] == 0 and summary["drc_warnings"] == 6
+    assert summary["cdc_crossings"] > 1 and summary["cdc_unwaived"] == 3
+    assert summary["rdc_crossings"] == summary["rdc_unwaived"] == 3
     for key in ("htmlPath", "markdownPath"):
         content = Path(exported[key]).read_text(encoding="utf-8")
         for label in ("Chip Composer", "CDC_PLANNED", "CDC_CROSSING", "RDC_CROSSING", heading, tie,
@@ -136,7 +136,8 @@ def test_showcase_review_pack_signoff(tmp_path, lang, heading, tie):
     project.add_waiver("RDC_CROSSING", "u_uart", "ext_err_in", "Review fixture")
     for include_drc in (True, False):
         pack = build_review_pack(project, ReviewPackOptions(lang=lang, include_drc=include_drc))
-        assert pack.summary["signoff_status"] == "PASS"
+        assert pack.summary["signoff_status"] == "WARNING"
+        assert pack.summary["cdc_unwaived"] == pack.summary["rdc_unwaived"] == 2
         assert "INFO (Planned)" in pack.markdown
 
 

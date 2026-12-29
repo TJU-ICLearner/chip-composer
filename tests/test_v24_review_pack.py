@@ -267,17 +267,17 @@ def test_include_drc_and_include_cdc_flags() -> None:
     assert "CDC_CROSSING" not in drc_only.markdown
     assert "UNCONNECTED_INPUT" in drc_only.markdown
 
-    # CDC only (no DRC) -> WARNING due to CDC_CROSSING, 0 DRC errors
+    # CDC-only display retains the blocked signoff from the full audit.
     cdc_only = build_review_pack(proj, ReviewPackOptions(include_drc=False, include_cdc=True, generated_at=FIXED_TS))
     assert cdc_only.summary["drc_errors"] == 0
     assert cdc_only.summary["cdc_crossings"] == 1
-    assert cdc_only.summary["signoff_status"] == "WARNING"
+    assert cdc_only.summary["signoff_status"] == "BLOCKED"
     assert "CDC_CROSSING" in cdc_only.markdown
     assert "UNCONNECTED_INPUT" not in cdc_only.markdown
 
-    # Neither -> PASS with audit disabled note
+    # Hiding both sections still preserves the full audit status.
     neither = build_review_pack(proj, ReviewPackOptions(include_drc=False, include_cdc=False, generated_at=FIXED_TS))
-    assert neither.summary["signoff_status"] == "PASS"
+    assert neither.summary["signoff_status"] == "BLOCKED"
     assert neither.summary["drc_errors"] == 0
     assert neither.summary["cdc_crossings"] == 0
 

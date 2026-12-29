@@ -1,13 +1,15 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { existsSync } = require("node:fs");
+const { existsSync, realpathSync } = require("node:fs");
 const { cp, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
 const { test } = require("node:test");
 const { RpcClient } = require("../out/rpcClient");
 
+// The operating system temp path can itself be an alias. Export RPCs require real paths.
+const tempRoot = realpathSync(tmpdir());
 const repo = join(__dirname, "../..");
 const defaultVenvPython = process.platform === "win32"
   ? join(repo, ".venv", "Scripts", "python.exe")
@@ -17,7 +19,7 @@ const python = process.env.SOC_COMPOSER_TEST_PYTHON || process.env.RTL_STITCH_TE
 
 test("v3.4 tape-out demo exports SDC/UPF and pad files and runs 40 Verilator smoke cycles over JSON-RPC",
   { timeout: 90_000 }, async (t) => {
-    const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v34-rpc-"));
+    const workspace = await mkdtemp(join(tempRoot, "chip-composer-v34-rpc-"));
     const demo = join(workspace, "v34_asic_tapeout_demo");
     await cp(join(repo, "examples", "v34_asic_tapeout_demo"), demo, { recursive: true });
     const filePath = join(demo, "tapeout_chip_top.chip.yaml");
@@ -72,7 +74,8 @@ test("v3.1 RPC round-trips all four P0 actions through the Python backend", { ti
   await cp(join(repo, "examples", "v30_chip_composer_demo"), demo, { recursive: true });
   const spec = join(demo, "chip_core_top.chip.yaml");
   const sync = await rpc.request("project.insertSynchronizer", { filePath: spec, netName: "raw_status_err", syncKind: "handshake" });
-  assert.equal(sync.result.remaining_unplanned_cdc, 0);
+  assert.equal(sync.result.remaining_unplanned_cdc, 2);
+  assert.equal(sync.result.remaining_unplanned_rdc, 2);
   assert.equal((await rpc.request("project.runVerilator", { filePath: spec })).passed, true);
 
   const chip = join(workspace, "chip.chip.yaml");
@@ -91,7 +94,7 @@ test("v3.1 RPC round-trips all four P0 actions through the Python backend", { ti
 });
 
 test("v3.2 RPC exposes signoff views, power/address CanvasState fields, and broadcastDft with Verilator lint", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v32-rpc-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-v32-rpc-"));
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
   t.after(async () => {
     rpc.dispose();
@@ -150,7 +153,7 @@ power_domains:
 });
 
 test("v3.3 RPC persists portOrder/edgeWaypoints without touching RTL, computes Git Arch Diff, and lints v33_full_asic_demo", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v33-rpc-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-v33-rpc-"));
   const demo = join(workspace, "v33_full_asic_demo");
   await cp(join(repo, "examples", "v33_full_asic_demo"), demo, { recursive: true });
   const spec = join(demo, "asic_chip_top.chip.yaml");
@@ -164,7 +167,25 @@ test("v3.3 RPC persists portOrder/edgeWaypoints without touching RTL, computes G
   runGit("add", ".");
   runGit("commit", "-m", "v1 baseline asic_chip_top");
 
-  const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
+  const gitAudit = join(workspace, "backend-git.log");
+  const rpc = new RpcClient({
+    cwd: workspace,
+    log: (line) => t.diagnostic(line),
+    command: {
+      executable: python || "python3",
+      args: ["-c", [
+        "import pathlib, runpy, sys",
+        "audit = pathlib.Path(sys.argv[1])",
+        "audit.touch()",
+        "def count_git(event, args):",
+        "    if event == 'subprocess.Popen' and pathlib.Path(args[0]).stem == 'git':",
+        "        with audit.open('a') as stream:",
+        "            print('git', file=stream)",
+        "sys.addaudithook(count_git)",
+        "runpy.run_module('rtl_studio.server.rpc_server', run_name='__main__')",
+      ].join("\n"), gitAudit],
+    },
+  });
   t.after(async () => {
     rpc.dispose();
     await rm(workspace, { recursive: true, force: true });
@@ -176,7 +197,10 @@ test("v3.3 RPC persists portOrder/edgeWaypoints without touching RTL, computes G
 
   const loaded = await rpc.request("project.load", { filePath: spec, bundleBuses: false });
   assert.equal(loaded.state.topModule, "asic_chip_top");
-  assert.ok(loaded.state.gitRefs.some((r) => r.ref === "HEAD"));
+  assert.equal(loaded.state.gitRefs, undefined);
+  assert.equal(await readFile(gitAudit, "utf8"), "");
+  assert.ok((await rpc.request("project.listGitRefs", { filePath: spec })).gitRefs.some((ref) => ref.ref === "HEAD"));
+  assert.match(await readFile(gitAudit, "utf8"), /git/);
   const alarmEdge = loaded.state.edges.find((e) => e.sourceEndpoint === "u_cpu.raw_alarm");
   assert.ok(alarmEdge);
 
@@ -213,7 +237,7 @@ test("v3.3 RPC persists portOrder/edgeWaypoints without touching RTL, computes G
 });
 
 async function subsystemProject(t) {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v2-rpc-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-v2-rpc-"));
   const subsys = join(workspace, "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
@@ -240,7 +264,7 @@ async function generateAndLintSubsystem(request, text) {
 }
 
 test("the real Python backend loads, fixes, connects, generates and lints the acceptance design", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-rpc-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-rpc-"));
   const example = join(workspace, "examples", "acceptance_example");
   const filePath = join(example, "soc_top.stitch.yaml");
   await cp(join(repo, "examples", "acceptance_example"), example, { recursive: true });
@@ -326,7 +350,7 @@ test("the real Python backend loads, fixes, connects, generates and lints the ac
 });
 
 test("the real Python backend loads subsys_demo hierarchy, lints with Verilator 5.050, and round-trips timer_ip + top ports + wrapper sync", { timeout: 90_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-subsys-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-subsys-"));
   const subsys = join(workspace, "examples", "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   await cp(join(repo, "examples", "subsys_demo"), subsys, { recursive: true });
@@ -425,7 +449,7 @@ test("the real Python backend loads subsys_demo hierarchy, lints with Verilator 
 });
 
 test("the real Python backend edits subsystem tie-offs, intentional floats, and width mappings", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-wiring-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-wiring-"));
   const subsys = join(workspace, "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
@@ -505,7 +529,7 @@ test("the real Python backend edits subsystem tie-offs, intentional floats, and 
 });
 
 test("the real Python backend classifies subsystem signals and inspects and promotes nested IP", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-hierarchy-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-hierarchy-"));
   const subsys = join(workspace, "subsys_demo");
   const filePath = join(subsys, "peri_subsys_top.stitch.yaml");
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => t.diagnostic(line) });
@@ -738,7 +762,7 @@ test("v2.1 cross-stack capabilities, zero-disk-pollution Smart Open, stitch plan
   const demo = join(repo, "examples", "multi_ip_import_demo");
   const targetDirs = ["ip_a_mac", "ip_b_sensor", "loose_rtl"].map((name) => join(demo, name));
   const beforeSnapshot = await snapshotFolders(targetDirs);
-  const scratch = await mkdtemp(join(tmpdir(), "chip-composer-v21-e2e-"));
+  const scratch = await mkdtemp(join(tempRoot, "chip-composer-v21-e2e-"));
   let backendLog = "";
   const rpc = new RpcClient({ cwd: scratch, pythonPath: python, log: (line) => { backendLog += line; } });
   t.after(async () => {
@@ -878,7 +902,7 @@ test("v2.1 cross-stack capabilities, zero-disk-pollution Smart Open, stitch plan
 });
 
 test("v2.3.0 RPCs support SV interfaces, CDC/regions, IP sync diff migration, and surgical patch", { timeout: 90_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v23-rpc-"));
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-v23-rpc-"));
   let backendLog = "";
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => { backendLog += line; } });
   t.after(async () => {
@@ -1113,8 +1137,8 @@ test("v2.4.0 real Python RPC supports team conventions, IP-XACT round-trip, and 
   assert.doesNotMatch(html, /stroke-dasharray/);
 });
 
-test("v3.4.4 real Python RPC preserves originalRtlPath/sourceLineMap and previews 0-edit exact vs 1-pin surgical_patch diff", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "chip-composer-v344-rpc-"));
+test("v3.5.0 real Python RPC previews and applies a source-backed patch with SHA-256", { timeout: 60_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tempRoot, "chip-composer-v350-rpc-"));
   let backendLog = "";
   const rpc = new RpcClient({ cwd: workspace, pythonPath: python, log: (line) => { backendLog += line; } });
   t.after(async () => {
@@ -1124,7 +1148,9 @@ test("v3.4.4 real Python RPC preserves originalRtlPath/sourceLineMap and preview
   });
 
   const caps = await rpc.request("backend.capabilities", {});
+  assert.equal(caps.backendVersion, "3.5.0");
   assert.ok(caps.methods.includes("project.previewRtlChanges"));
+  assert.ok(caps.methods.includes("project.applySurgicalPatch"));
   assert.equal(caps.previewRtlChanges, true);
   assert.equal(caps.losslessSurgicalDefault, true);
 
@@ -1167,7 +1193,7 @@ test("v3.4.4 real Python RPC preserves originalRtlPath/sourceLineMap and preview
   const resolvedOriginalRtlPath = await realpath(originalRtlPath);
 
   const scan = await rpc.request("workspace.inspectTargets", {
-    scanId: "v344-e2e-scan",
+    scanId: "v350-e2e-scan",
     targets: [{ path: workspace, kind: "folder", explicit: true }],
     limits: {},
   });
@@ -1196,6 +1222,7 @@ test("v3.4.4 real Python RPC preserves originalRtlPath/sourceLineMap and preview
   await writeFile(specPath, prepared.yamlText);
 
   const loaded = await rpc.request("project.load", { filePath: specPath, bundleBuses: false });
+  assert.equal(loaded.state.editMode, "surgical");
   assert.equal(loaded.state.originalRtlPath, resolvedOriginalRtlPath);
   assert.equal(loaded.state.rtlRenderMode, "original_exact");
   assert.equal(loaded.state.sourceHasChanges, false);
@@ -1241,4 +1268,14 @@ test("v3.4.4 real Python RPC preserves originalRtlPath/sourceLineMap and preview
     .filter((line) => (line.startsWith("+") || line.startsWith("-")) && !line.startsWith("+++") && !line.startsWith("---"));
   assert.deepEqual(diffLines, ["-    .scan_en (scan_en),", "+    .scan_en (psel),"]);
   assert.equal(await readFile(originalRtlPath, "utf8"), originalRtl);
+  const originalSha256 = createHash("sha256").update(originalRtl).digest("hex");
+  const apply = { filePath: specPath, text: rebound.yamlText, bundleBuses: false };
+  const stale = await rpc.request("project.applySurgicalPatch", { ...apply, expectedOriginalSha256: "0".repeat(64) });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.originalSha256, originalSha256);
+  assert.equal(await readFile(originalRtlPath, "utf8"), originalRtl);
+  const patched = await rpc.request("project.applySurgicalPatch", { ...apply, expectedOriginalSha256: originalSha256 });
+  assert.equal(patched.ok, true, patched.reason);
+  assert.equal(patched.appliedPath, resolvedOriginalRtlPath);
+  assert.equal(await readFile(originalRtlPath, "utf8"), previewOne.proposedText);
 });

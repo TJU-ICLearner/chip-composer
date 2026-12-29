@@ -7,7 +7,7 @@
 // Top module  : tapeout_chip_top
 // Language    : SystemVerilog
 // Project     : tapeout_chip_top
-// DRC STATUS : PASSED (0 error(s), 2 warning(s))
+// DRC STATUS : PASSED (0 error(s), 6 warning(s))
 
 module tapeout_chip_top (
   input  logic       clk_sys,

@@ -14,11 +14,6 @@ from rtl_studio.parser.reverse_import import reverse_import_top
 from rtl_studio.server.rpc_server import _dispatch
 
 
-ASIC_FILELIST = Path(
-    "/Users/mxt/Documents/ChatGPT/ic-agent-antigravity/apb_wdt_asild/de/filelist/apb_wdt_asild_sim.f"
-)
-
-
 def write(root, relative, text):
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,9 +57,7 @@ def fixture_filelist(tmp_path):
 
 
 def test_asic_filelist_open_and_reload(tmp_path, monkeypatch):
-    # Exercise the private integration fixture where available and an equivalent
-    # complete filelist in checkouts without access to that fixture.
-    filelist = ASIC_FILELIST if ASIC_FILELIST.is_file() else fixture_filelist(tmp_path)
+    filelist = fixture_filelist(tmp_path)
     manifest = parse_filelist(filelist)
     sources = [filelist, *map(Path, manifest.nested_filelists), *map(Path, manifest.rtl_files)]
     before = {path: (path.stat().st_mtime_ns, path.read_bytes()) for path in sources}
@@ -83,8 +76,6 @@ def test_asic_filelist_open_and_reload(tmp_path, monkeypatch):
     candidate, = (candidate for candidate in scan["candidates"] if candidate["id"] in scan["selectedIds"])
     assert (candidate["top"], candidate["children"], candidate["unresolved"]) == ("apb_wdt_asild", 12, 0)
 
-    # Measured with this same Compilation hook at 0a64bd6 on the private fixture.
-    baseline_open, baseline_reload = 49, 37
     draft = tmp_path / "draft.chip.yaml"
     start = compilations
     opened = open_wrapper(scan, draft)
@@ -95,10 +86,9 @@ def test_asic_filelist_open_and_reload(tmp_path, monkeypatch):
     start = compilations
     reopened = open_wrapper(scan, draft)
     reopen_count = compilations - start
-    if filelist == ASIC_FILELIST:
-        assert 0 < open_count <= baseline_open // 2, open_count
-        assert reload_count <= baseline_reload // 2, reload_count
-        assert reopen_count <= baseline_open // 2, reopen_count
+    assert open_count > 0
+    assert reload_count < open_count
+    assert reopen_count < open_count
 
     for response in (scan, opened, reopened):
         for item in response["issues"]:

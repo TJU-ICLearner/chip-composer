@@ -8,7 +8,7 @@
 // Top module  : asic_chip_top
 // Language    : SystemVerilog
 // Project     : asic_chip_top
-// DRC STATUS : PASSED (0 error(s), 2 warning(s))
+// DRC STATUS : PASSED (0 error(s), 6 warning(s))
 
 module asic_chip_top (
   input  logic       clk_sys,

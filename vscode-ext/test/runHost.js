@@ -84,13 +84,17 @@ async function main() {
   }
   assert(cli, "VS Code CLI was not found. Set VSCODE_CLI to an executable path.");
   const { archive, version } = findVsix();
+  const venvPython = path.join(__dirname, "../..", ".venv",
+    ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]));
+  const python = executable(process.env.SOC_COMPOSER_TEST_PYTHON || venvPython);
+  assert(python, "Run uv sync or set SOC_COMPOSER_TEST_PYTHON to an interpreter with the backend dependencies.");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "chip-composer-host-"));
   try {
     const userData = path.join(temp, "user-data");
     const extensions = path.join(temp, "extensions");
     const isolated = ["--user-data-dir", userData, "--extensions-dir", extensions];
     if (process.platform === "linux" && process.getuid() === 0) isolated.push("--no-sandbox");
-    const env = { ...process.env, CHIP_COMPOSER_TEST_VERSION: version };
+    const env = { ...process.env, CHIP_COMPOSER_TEST_VERSION: version, CHIP_COMPOSER_TEST_PYTHON: python };
     delete env.VSCODE_IPC_HOOK_CLI;
     delete env.VSCODE_PORTABLE;
     delete env.ELECTRON_RUN_AS_NODE;

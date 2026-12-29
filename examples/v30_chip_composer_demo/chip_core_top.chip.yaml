@@ -62,16 +62,6 @@ float:
   - u_uart.rx_ovf
 
 # The interface ports are fully connected by the modport bindings above.
-waivers:
-  - {rule: UNRESOLVED_TYPE, instance: u_ctrl_fsm, port: m_apb, reason: Bound via apb_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_ctrl_fsm, port: m_apb, reason: Bound via apb_if}
-  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: s_apb, reason: Bound via apb_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: s_apb, reason: Bound via apb_if}
-  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: m_axis, reason: Bound via axis_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: m_axis, reason: Bound via axis_if}
-  - {rule: UNRESOLVED_TYPE, instance: u_uart, port: s_axis, reason: Bound via axis_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_uart, port: s_axis, reason: Bound via axis_if}
-
 regions:
   - id: core_domain
     label: Core Domain Subsystem

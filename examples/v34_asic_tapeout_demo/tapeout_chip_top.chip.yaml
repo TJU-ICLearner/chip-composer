@@ -97,16 +97,6 @@ interfaces:
     destination_modport: slave
 
 # SystemVerilog interface modports are bound via the interfaces section above.
-waivers:
-  - {rule: UNRESOLVED_TYPE, instance: u_cpu, port: m_apb, reason: Bound via apb_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_cpu, port: m_apb, reason: Bound via apb_if}
-  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: s_apb, reason: Bound via apb_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: s_apb, reason: Bound via apb_if}
-  - {rule: UNRESOLVED_TYPE, instance: u_dma, port: m_axis, reason: Bound via axis_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_dma, port: m_axis, reason: Bound via axis_if}
-  - {rule: UNRESOLVED_TYPE, instance: u_uart, port: s_axis, reason: Bound via axis_if}
-  - {rule: UNCONNECTED_INOUT, instance: u_uart, port: s_axis, reason: Bound via axis_if}
-
 address_map:
   - instance_name: u_sram
     bus_name: axi

@@ -32,7 +32,7 @@ def test_v24_showcase_demo_canvas_state_regions_interfaces_cdc_and_conventions()
     project = loaded.project
     drc = DrcChecker.run(project)
     assert drc.error_count == 0
-    assert drc.warning_count == 1  # Live unwaived CDC crossing warning
+    assert drc.warning_count == 6  # CDC and RDC on the discrete signal and both AXIS directions
 
     state = build_canvas_state(loaded, drc)
 
@@ -227,7 +227,7 @@ def test_v24_showcase_demo_review_pack_zh_solid_wires_and_tie_label() -> None:
     assert summary["tie_off_count"] == 1
     assert summary["intentional_nc_count"] == 1
     assert summary["drc_errors"] == 0
-    assert summary["cdc_crossings"] == 1
+    assert summary["cdc_crossings"] == 3
     assert summary["signoff_status"] == "WARNING"
 
     assert "Tie 值" in result.markdown

@@ -87,9 +87,15 @@ def test_validation_catches_conflicts_and_specific_missing_bits(demo_project):
     errors = [issue for issue in report.issues if issue.severity == "ERROR"]
     assert Counter(issue.code for issue in errors) == {
         "PAD_DUPLICATE_PIN": 1, "PAD_DUPLICATE_NAME": 1, "PAD_UNKNOWN_PORT": 2, "PAD_DIRECTION_MISMATCH": 1,
+        "PAD_MISSING_TIMING_PAD": 4,
     }
     assert next(issue for issue in errors if issue.code == "PAD_DUPLICATE_PIN").pin_number == 3
     assert next(issue for issue in errors if issue.code == "PAD_DIRECTION_MISMATCH").pad_name == "PAD_TX"
+    assert {issue.message for issue in errors if issue.code == "PAD_MISSING_TIMING_PAD"} == {
+        f"No pad assigned to {port}." for port in ("clk_sys", "clk_peri", "rst_sys_n", "rst_peri_n")
+    }
+    with pytest.raises(ValueError, match="PAD_MISSING_TIMING_PAD"):
+        generate_pad_wrapper(demo_project, config)
     warnings = [issue for issue in report.issues if issue.severity == "WARNING"]
     assert sum(issue.code == "PAD_MISSING_POWER" for issue in warnings) == 2
     irq_coverage = next(issue for issue in warnings if "ext_irq" in issue.message)
@@ -101,10 +107,10 @@ def test_validation_catches_conflicts_and_specific_missing_bits(demo_project):
 def test_two_physical_pads_cannot_drive_the_same_core_input(demo_project):
     config = auto_generate_pad_ring(demo_project)
     config.entries.append(IoPadEntry("PAD_CLK_SECOND", "clk_sys[0]", "SOUTH", 19, "IN"))
-    wrapper, _, report = generate_pad_wrapper(demo_project, config)
+    report = validate_pad_ring(demo_project, config)
     assert [(issue.code, issue.pad_name) for issue in report.issues] == [("PAD_DUPLICATE_PIN", "PAD_CLK_SECOND")]
-    assert "PAD_CLK_SECOND" not in wrapper
-    assert "PAD_CLK_SYS (.PAD(pad_clk_sys), .CORE(core_clk_sys));" in wrapper
+    with pytest.raises(ValueError, match="PAD_DUPLICATE_PIN"):
+        generate_pad_wrapper(demo_project, config)
 
 
 def test_pinout_exports_and_json_round_trip(demo_project):

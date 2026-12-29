@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Acme SoC Labs
 // Author      : SoC Integration Team
 // Top Module  : soc_showcase_top (SystemVerilog)
-// Generator   : SoC Composer (rtl-studio v0.1.0)
+// Generator   : SoC Composer (rtl-studio v3.5.0)
 // ============================================================
 // verilator lint_off PINCONNECTEMPTY
 
@@ -10,7 +10,7 @@
 // Top module  : soc_showcase_top
 // Language    : SystemVerilog
 // Project     : soc_showcase_top
-// DRC STATUS : PASSED (0 error(s), 1 warning(s))
+// DRC STATUS : PASSED (0 error(s), 6 warning(s))
 
 module soc_showcase_top (
   input  logic clk_fast,

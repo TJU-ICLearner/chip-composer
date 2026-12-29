@@ -126,7 +126,7 @@ def test_acceptance_real_verilator():
 
 def test_rpc_stdio_protocol_and_acceptance(rpc):
     ping = rpc("ping")
-    assert ping["ok"] and ping["version"] == "0.1.0" and ping["pyslang"]
+    assert ping["ok"] and ping["version"] == "3.5.0" and ping["pyslang"]
     scanned = rpc("workspace.scan", workspaceRoot=str(EXAMPLE))
     assert set(scanned["projects"]) == {str(ACCEPTANCE), str(EXAMPLE / "acceptance_example.rtlis")}
     result = rpc("project.load", filePath=str(ACCEPTANCE))

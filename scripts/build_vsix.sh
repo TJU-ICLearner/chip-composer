@@ -39,12 +39,30 @@ node -e 'if (Object.keys(require("./package.json").dependencies ?? {}).length) {
 }'
 mkdir -p "$(dirname "$vsix")"
 npx --yes @vscode/vsce package --out "$vsix" --no-dependencies </dev/null
-python3 -c 'import re, sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as archive:
-    names = archive.namelist()
-    wheels = [name for name in names if re.fullmatch(r"extension/resources/backend/rtl_studio-[^/]+-py3-none-any\.whl", name)]
-    if len(wheels) != 1 or "extension/resources/backend/requirements.txt" not in names:
-        sys.exit("The VSIX is missing its bundled pure-Python backend wheel or requirements.txt.")
-    for name in ("index.js", "index.css"):
-        if not archive.getinfo("extension/media/canvas-ui/assets/" + name).file_size:
-            sys.exit("The VSIX has an empty canvas asset: " + name)' "$vsix"
+python3 - "$vsix" "$canvas/dist" "$version" <<'PYTHON'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+archive_path, dist, version = sys.argv[1:]
+dist = Path(dist)
+prefix = "extension/media/canvas-ui/"
+backend = "extension/resources/backend/"
+
+with ZipFile(archive_path) as archive:
+    names = set(archive.namelist())
+    expected_backend = {f"{backend}rtl_studio-{version}-py3-none-any.whl", f"{backend}requirements.txt"}
+    if not expected_backend <= names:
+        sys.exit("The VSIX is missing its bundled backend wheel or requirements.txt.")
+
+    assets = {prefix + path.relative_to(dist).as_posix(): path for path in dist.rglob("*") if path.is_file()}
+    if not any(name.startswith(prefix + "assets/chunks/") and name.endswith(".js") for name in assets):
+        sys.exit("The canvas build has no runtime chunks.")
+    actual = {name for name in names if name.startswith(prefix) and not name.endswith("/")}
+    if actual != set(assets):
+        sys.exit(f"VSIX canvas asset mismatch. Missing: {sorted(set(assets) - actual)}. Extra: {sorted(actual - set(assets))}.")
+    for name, path in assets.items():
+        if archive.read(name) != path.read_bytes():
+            sys.exit(f"VSIX canvas asset contents differ: {name}")
+    print(f"Verified {len(assets)} canvas assets and the v{version} backend wheel in {archive_path}")
+PYTHON
