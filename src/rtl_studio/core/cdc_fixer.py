@@ -1,7 +1,7 @@
 """Plan and apply a synchronizer insertion to a single crossing endpoint."""
 
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from itertools import count
 from pathlib import Path
@@ -205,9 +205,13 @@ class SyncInsertResult:
     width: int
     remaining_unplanned_cdc: int
     remaining_unplanned_rdc: int
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {**asdict(self), "rtl_path": str(self.rtl_path)}
+        result = {**asdict(self), "rtl_path": str(self.rtl_path)}
+        if not self.warnings:
+            del result["warnings"]
+        return result
 
 
 @dataclass(frozen=True)
@@ -255,6 +259,7 @@ class _Split:
     resets: dict[str, _Wire]
     tie_offs: dict[str, str]
     floating: tuple[str, ...]
+    warnings: tuple[str, ...]
 
     def preview(self) -> dict:
         return {
@@ -275,6 +280,7 @@ class _Split:
             "inverted_timing_pins": [pin for pin, wire in (self.clocks | self.resets).items() if wire.invert],
             "tie_offs": self.tie_offs,
             "floating_outputs": list(self.floating),
+            "warnings": list(self.warnings),
         }
 
 
@@ -298,14 +304,44 @@ def _write_source(path: Path, source: str) -> bool:
     return False
 
 
+def _verilog_template(source: str, sync_kind: str) -> str:
+    source = (source.replace("parameter int ", "parameter integer ")
+              .replace("localparam int ", "localparam integer ")
+              .replace("always_ff", "always"))
+    source = source.replace("input logic", "input wire")
+    output_type = "wire" if sync_kind == "async_fifo" else "reg"
+    source = source.replace("output logic", f"output {output_type}")
+    source = source.replace("logic ", "reg ").replace("<= '0;", "<= 0;")
+    if sync_kind != "async_fifo":
+        return source
+    source = source.replace("localparam integer ADDR_W = $clog2(DEPTH);", """function integer addr_width;
+        input integer depth;
+        integer remaining;
+        begin
+            remaining = depth - 1;
+            for (addr_width = 0; remaining > 0; addr_width = addr_width + 1)
+                remaining = remaining >> 1;
+        end
+    endfunction
+    localparam integer ADDR_W = addr_width(DEPTH);""")
+    return (source.replace("localparam reg [PTR_W-1:0] FULL_MASK = PTR_W'(3)", "localparam [PTR_W-1:0] FULL_MASK = 3")
+            .replace("    reg [PTR_W-1:0] wr_bin_next", "    wire [PTR_W-1:0] wr_bin_next")
+            .replace("    reg full_q, empty_q, push, pop;", "    reg full_q, empty_q;\n    wire push, pop;")
+            .replace("PTR_W'(push)", "{{(PTR_W-1){1'b0}}, push}")
+            .replace("PTR_W'(pop)", "{{(PTR_W-1){1'b0}}, pop}"))
+
+
 def generate_synchronizer_rtl(
-    sync_kind: str, output_dir: Path | None = None,
+    sync_kind: str, output_dir: Path | None = None, *, language: str = "systemverilog",
 ) -> tuple[str, str, Path | None]:
-    """Return the module name, source, and optional written SystemVerilog path."""
+    """Return the module name, source, and optional written RTL path."""
     if sync_kind not in _RTL:
         raise ValueError(f"Unknown synchronizer kind: {sync_kind!r}")
     name, source = _RTL[sync_kind]
-    path = Path(output_dir) / f"{name}.sv" if output_dir is not None else None
+    extension = "sv"
+    if language == "verilog":
+        source, extension = _verilog_template(source, sync_kind), "v"
+    path = Path(output_dir) / f"{name}.{extension}" if output_dir is not None else None
     if path is not None:
         _write_source(path, source)
     return name, source, path
@@ -467,7 +503,9 @@ def _timing_bindings(project, index, report, attrs, source, target, ports):
     return clocks, resets, ties
 
 
-def _make_plan(project, *, net_name, dst_endpoint, sync_kind, custom_module, instance_name):
+def _make_plan(
+    project, *, net_name, dst_endpoint, sync_kind, custom_module, instance_name, independent_bits, gray_coded, language,
+):
     net = next((net for net in project.nets.values() if net.net_name == net_name), None)
     if net is None:
         raise ValueError(f"Unknown net: {net_name!r}")
@@ -483,6 +521,7 @@ def _make_plan(project, *, net_name, dst_endpoint, sync_kind, custom_module, ins
     original = incoming[0].conn_id if incoming else None
     attrs = _project_attrs(project)
     parameters = {}
+    warnings = ()
     if custom_module is not None:
         module = project.modules.get(custom_module)
         annotation = attrs.get(custom_module)
@@ -497,7 +536,12 @@ def _make_plan(project, *, net_name, dst_endpoint, sync_kind, custom_module, ins
         elif any(port.width != net.width for port in module.ports if port.port_name in (ports.data_in, ports.data_out)):
             raise ValueError(f"{module_name} has no data ports of width {net.width} or overridable DATA_W")
     else:
-        module_name, source, _ = generate_synchronizer_rtl(sync_kind)
+        module_name, source, _ = generate_synchronizer_rtl(sync_kind, language=language)
+        if sync_kind == "2ff_sync" and net.width > 1 and not (independent_bits or gray_coded):
+            warnings = (
+                f"{net_name} is a {net.width}-bit bus. A bitwise 2-FF synchronizer can sample incoherent words. "
+                "Use a handshake or async_fifo for coherent data.",
+            )
         module = project.modules.get(module_name)
         if module and (not module.source_file or not Path(module.source_file).is_file()
                        or Path(module.source_file).read_text(encoding="utf-8") != source):
@@ -532,12 +576,13 @@ def _make_plan(project, *, net_name, dst_endpoint, sync_kind, custom_module, ins
                 or any(p.direction == PortDirection.INOUT for p in module.ports)):
             raise ValueError(f"Cannot automatically wire all ports on custom module {module_name!r}")
     return _Split(net.net_id, net_name, net.driver, target, original, instance_name, module_name,
-                  sync_kind, output_net, net.width, ports, parameters, clocks, resets, ties, floating)
+                  sync_kind, output_net, net.width, ports, parameters, clocks, resets, ties, floating, warnings)
 
 
 def plan_insert_synchronizer(
     project, *, net_name: str, dst_endpoint: str | None = None, sync_kind: str = "2ff_sync",
     custom_module: str | None = None, instance_name: str | None = None,
+    independent_bits: bool = False, gray_coded: bool = False, language: str = "systemverilog",
 ) -> dict:
     """Preview the split and wiring for one unplanned crossing without editing the project.
 
@@ -546,7 +591,8 @@ def plan_insert_synchronizer(
     from those annotations.
     """
     return _make_plan(project, net_name=net_name, dst_endpoint=dst_endpoint, sync_kind=sync_kind,
-                      custom_module=custom_module, instance_name=instance_name).preview()
+                      custom_module=custom_module, instance_name=instance_name,
+                      independent_bits=independent_bits, gray_coded=gray_coded, language=language).preview()
 
 
 def _cache_dir(source):
@@ -611,6 +657,7 @@ def _apply_split(project, plan):
 def insert_synchronizer(
     project, *, net_name: str, dst_endpoint: str | None = None, sync_kind: str = "2ff_sync",
     custom_module: str | None = None, instance_name: str | None = None,
+    independent_bits: bool = False, gray_coded: bool = False, language: str = "systemverilog",
     rtl_output_dir: str | Path | None = None,
 ) -> SyncInsertResult:
     """Split one crossing and commit its wiring as a single undo step.
@@ -620,7 +667,8 @@ def insert_synchronizer(
     Generated RTL stays in the source catalog for redo.
     """
     plan = _make_plan(project, net_name=net_name, dst_endpoint=dst_endpoint, sync_kind=sync_kind,
-                      custom_module=custom_module, instance_name=instance_name)
+                      custom_module=custom_module, instance_name=instance_name,
+                      independent_bits=independent_bits, gray_coded=gray_coded, language=language)
     existing = project.modules.get(plan.module_name)
     previous_files = project.settings.rtl_files
     path = Path(existing.source_file).resolve() if existing else None
@@ -628,9 +676,10 @@ def insert_synchronizer(
     fingerprints = {}
     try:
         if custom_module is None and (path is None or rtl_output_dir is not None):
-            _, source, _ = generate_synchronizer_rtl(sync_kind)
+            _, source, _ = generate_synchronizer_rtl(sync_kind, language=language)
             directory = Path(rtl_output_dir).resolve() if rtl_output_dir is not None else _cache_dir(source)
-            path = directory / f"{plan.module_name}.sv"
+            extension = "v" if language == "verilog" else "sv"
+            path = directory / f"{plan.module_name}.{extension}"
             written = _write_source(path, source)
         if existing is None:
             parsed = parse_files([path])
@@ -659,5 +708,5 @@ def insert_synchronizer(
     return SyncInsertResult(
         plan.instance_name, plan.module_name, plan.sync_kind, path, plan.net_name, plan.output_net,
         {pin: wire.net_name for pin, wire in plan.clocks.items()},
-        {pin: wire.net_name for pin, wire in plan.resets.items()}, plan.width, cdc, rdc,
+        {pin: wire.net_name for pin, wire in plan.resets.items()}, plan.width, cdc, rdc, list(plan.warnings),
     )

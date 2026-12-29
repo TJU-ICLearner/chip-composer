@@ -10,6 +10,7 @@ from rtl_studio.core.bit_slice import (
     slice_mapping_pad, split_slice_ref,
 )
 from rtl_studio.core.connection_engine import type_compatibility
+from rtl_studio.core.sv_interface import inspect_interface_bindings, parse_interface_port
 from rtl_studio.core.models import (
     ConnectionStatus, ConnectionType, InstanceStatus, NetType, PortDirection, PortTypeStatus,
     WidthMapping, make_inst_ref, make_top_ref, parse_endpoint_ref,
@@ -137,10 +138,16 @@ class DrcChecker:
         ))
         findings.extend(audit.domain_crossings(domains if domains is not None else analyze_domains(project)))
         for index, finding in enumerate(findings):
-            if finding.rule_id in {"INVALID_TIE_OFF", "UNKNOWN_PARAMETER", "INTENTIONAL_NC_CONFLICT", "CDC_PLANNED"}:
+            if finding.rule_id in {"INVALID_TIE_OFF", "UNKNOWN_PARAMETER", "INTENTIONAL_NC_CONFLICT", "CDC_PLANNED",
+                                   "INVALID_INTERFACE_BINDING"}:
                 continue
             if finding.rule_id.startswith("SLICE_") and finding.severity == _ERROR:
                 continue
+            if finding.rule_id in {"UNRESOLVED_TYPE", "UNCONNECTED_INOUT"} and finding.endpoint:
+                port = project.get_endpoint(finding.endpoint)
+                if port is not None and (parse_interface_port(port) is not None
+                                         or getattr(port, "type_status", None) == PortTypeStatus.UNSUPPORTED_INTERFACE):
+                    continue
             waiver = project.find_waiver(finding.rule_id, finding.instance or "*", finding.port or "*")
             if waiver:
                 findings[index] = replace(
@@ -197,6 +204,12 @@ class _Audit:
 
     def endpoints(self):
         findings = []
+        bound = set()
+        for binding, error in inspect_interface_bindings(self.project):
+            if error:
+                findings.append(_finding("INVALID_INTERFACE_BINDING", error, binding.destination))
+            else:
+                bound.update((binding.source, binding.destination))
         for instance in self.project.instances.values():
             module = self.project.modules.get(instance.module_name)
             unknown = (module.unknown_parameter_overrides(instance.parameter_overrides)
@@ -213,6 +226,8 @@ class _Audit:
                 ))
             for port in instance.resolved_ports:
                 ref = make_inst_ref(instance.instance_name, port.port_name)
+                if ref in bound:
+                    continue
                 if port.direction == PortDirection.INPUT and port.type_ok:
                     if (ref not in self.destinations and ref not in self.project.tie_offs
                             and ref not in self.project.source_glue_inputs):
@@ -222,18 +237,24 @@ class _Audit:
                     findings.append(_finding("FLOATING_OUTPUT", "Output has no sinks", ref, severity=_WARNING))
                 if not port.type_ok and port.type_status == PortTypeStatus.UNKNOWN:
                     findings.append(_finding("UNKNOWN_WIDTH", port.type_reason or "Port width is unknown", ref))
-                if port.type_status in _UNRESOLVED or port.type_status not in PortTypeStatus:
+                if (port.type_status in _UNRESOLVED or port.type_status not in PortTypeStatus
+                        or parse_interface_port(port) is not None):
                     findings.append(_finding("UNRESOLVED_TYPE", port.type_reason or str(port.type_status), ref))
                 if port.direction == PortDirection.INOUT and ref not in self.inout_nets:
                     findings.append(_finding("UNCONNECTED_INOUT", "Inout port has no inout net", ref))
         for port in self.project.top_ports.values():
             ref = make_top_ref(port.port_name)
+            if ref in bound:
+                continue
+            if parse_interface_port(port) is not None:
+                findings.append(_finding("UNCONNECTED_INOUT", "Interface port has no valid binding", ref))
+                continue
             used = {
                 PortDirection.INPUT: ref in self.concat_sources or any(net.sinks for net in self.driver_nets[ref]),
                 PortDirection.OUTPUT: ref in self.destinations or ref in self.project.source_glue_inputs,
                 PortDirection.INOUT: ref in self.inout_nets,
             }[port.direction]
-            if not used:
+            if not used and ref not in self.project.source_glue_inputs and ref not in self.project.source_glue_outputs:
                 findings.append(_finding("TOP_PORT_UNUSED", "Top port is unused", ref, severity=_WARNING))
         for ref in self.nc:
             port = self.project.get_endpoint(ref)

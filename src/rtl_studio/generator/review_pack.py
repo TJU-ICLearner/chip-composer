@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import html
+import os
+import shutil
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Any, Literal
 
 from rtl_studio.checker.cdc import CdcCrossing, DomainReport, analyze_domains
+from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
 from rtl_studio.checker.drc import DrcChecker, DrcFinding, DrcSeverity
 from rtl_studio.checker.fsm import FsmInfo, extract_project_fsms
 from rtl_studio.checker.power_domain import PowerDomainReport, analyze_power_domains
@@ -131,6 +135,7 @@ _I18N: dict[str, dict[str, str]] = {
         "col_ls": "LS",
         "pwr_protected": "Protected",
         "pwr_unprotected": "Unprotected",
+        "pwr_not_required": "Protection not required",
         "yes": "Yes",
         "no": "No",
         "sec7_title": "7. Unconnected / Unmapped Port Checklist",
@@ -140,6 +145,7 @@ _I18N: dict[str, dict[str, str]] = {
         "meta_author": "Author",
         "meta_generated": "Generated At",
         "meta_signoff": "Sign-Off Status",
+        "partial_import": "This project was partially imported. Review omitted RTL before sign-off.",
         "kpi_instances": "IP Instances",
         "kpi_top_ports": "Top Ports",
         "kpi_nets": "Nets",
@@ -187,9 +193,9 @@ _I18N: dict[str, dict[str, str]] = {
         "empty_nc": "No intentional floating (⊘ NC) outputs.",
         "empty_audit": "No DRC or CDC findings reported.",
         "empty_checklist": "All ports are connected, tied off, or marked Intentional NC.",
-        "audit_disabled_note": "Note: DRC and CDC checks were disabled for this export.",
-        "drc_disabled_note": "Note: DRC checks were disabled (CDC only).",
-        "cdc_disabled_note": "Note: CDC analysis was disabled (DRC only).",
+        "audit_disabled_note": "The detailed DRC and CDC findings are hidden. Sign-off status includes both checks.",
+        "drc_disabled_note": "Detailed DRC findings are hidden. Sign-off status includes DRC.",
+        "cdc_disabled_note": "Detailed CDC findings are hidden. Sign-off status includes CDC.",
         "diagram_alt": "Architecture Block Diagram",
         "diagram_summary": "Diagram Overview",
         "legend_clock": "Clock",
@@ -262,6 +268,7 @@ _I18N: dict[str, dict[str, str]] = {
         "col_ls": "电平转换 (LS)",
         "pwr_protected": "已保护",
         "pwr_unprotected": "未保护",
+        "pwr_not_required": "无需保护",
         "yes": "是",
         "no": "否",
         "sec7_title": "7. 未连接 / 未映射端口核对清单",
@@ -271,6 +278,7 @@ _I18N: dict[str, dict[str, str]] = {
         "meta_author": "作者",
         "meta_generated": "生成时间",
         "meta_signoff": "签核状态",
+        "partial_import": "此项目仅完成部分导入。签核前请审核未导入的 RTL。",
         "kpi_instances": "IP 实例数",
         "kpi_top_ports": "顶层端口",
         "kpi_nets": "线网 (Nets)",
@@ -318,9 +326,9 @@ _I18N: dict[str, dict[str, str]] = {
         "empty_nc": "无主动悬空 (⊘ NC) 输出。",
         "empty_audit": "未发现 DRC 或 CDC 问题。",
         "empty_checklist": "所有端口均已连接、配置 Tie 值或标记为 Intentional NC。",
-        "audit_disabled_note": "注：本次导出已关闭 DRC 与 CDC 检查。",
-        "drc_disabled_note": "注：本次导出已关闭 DRC 检查（仅含 CDC）。",
-        "cdc_disabled_note": "注：本次导出已关闭 CDC 分析（仅含 DRC）。",
+        "audit_disabled_note": "已隐藏 DRC 与 CDC 详情。签核状态仍涵盖这两项检查。",
+        "drc_disabled_note": "已隐藏 DRC 详情。签核状态仍涵盖 DRC。",
+        "cdc_disabled_note": "已隐藏 CDC 详情。签核状态仍涵盖 CDC。",
         "diagram_alt": "架构框图",
         "diagram_summary": "架构概览",
         "legend_clock": "时钟",
@@ -519,22 +527,6 @@ def _extract_regions(project: Project) -> list[dict[str, Any]]:
     return result
 
 
-def _run_audit(
-    project: Project,
-    *,
-    include_drc: bool,
-    include_cdc: bool,
-) -> tuple[list[DrcFinding], DomainReport]:
-    domains = analyze_domains(project) if include_cdc else DomainReport()
-    if not (include_drc or include_cdc):
-        return [], domains
-    crossing_rules = {"CDC_CROSSING", "CDC_PLANNED", "RDC_CROSSING"}
-    findings = [
-        finding for finding in DrcChecker.run(project, domains=domains).findings
-        if (include_cdc if finding.rule_id in crossing_rules else include_drc)
-    ]
-    return findings, domains
-
 
 def _endpoint_protocol_map(project: Project, index: ConnectionIndex) -> dict[str, str]:
     mapping: dict[str, str] = {}
@@ -571,11 +563,14 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
     )
     language_label = _format_language(project.settings.wrapper_language)
 
-    findings, domain_report = _run_audit(
-        project,
-        include_drc=options.include_drc,
-        include_cdc=options.include_cdc,
-    )
+    all_domains = analyze_domains(project)
+    all_findings = DrcChecker.run(project, domains=all_domains).findings
+    crossing_rules = {"CDC_CROSSING", "CDC_PLANNED", "RDC_CROSSING"}
+    findings = [
+        finding for finding in all_findings
+        if (options.include_cdc if finding.rule_id in crossing_rules else options.include_drc)
+    ]
+    domain_report = all_domains if options.include_cdc else DomainReport()
     cdc_crossings = domain_report.cdc_crossings
     instance_domains = domain_report.instance_clock_domains
 
@@ -782,10 +777,11 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
 
     # Section 7: Unconnected / Unmapped Port Checklist (non-tied, non-NC)
     checklist_items: list[_ChecklistItem] = []
+    source_glue = project.source_glue_inputs.keys() | project.source_glue_outputs.keys()
     for inst in project.instances.values():
         for port in sorted(inst.resolved_ports, key=lambda p: (p.declaration_order, p.port_name)):
             ref = make_inst_ref(inst.instance_name, port.port_name)
-            if ref in iface_refs:
+            if ref in iface_refs or ref in source_glue:
                 continue
             if port.direction == PortDirection.INPUT:
                 if ref not in destinations and ref not in project.tie_offs:
@@ -807,7 +803,7 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
 
     for port in top_ports_sorted:
         ref = make_top_ref(port.port_name)
-        if ref in iface_refs:
+        if ref in iface_refs or ref in source_glue:
             continue
         if port.direction == PortDirection.INPUT:
             used = ref in concat_sources or ref in conn_sources or any(net.sinks for net in driver_nets.get(ref, ()))
@@ -834,19 +830,30 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
     rdc_unwaived = sum(crossing.classification == "unplanned" and not crossing.waived
                        for crossing in domain_report.rdc_crossings)
 
-    if drc_errors >= 1:
-        signoff_status: SignoffStatus = "BLOCKED"
-    elif drc_warnings > 0 or cdc_unwaived > 0 or rdc_unwaived > 0:
-        signoff_status = "WARNING"
-    else:
-        signoff_status = "PASS"
-
     top_in = sum(1 for p in top_ports_sorted if p.direction == PortDirection.INPUT)
     top_out = sum(1 for p in top_ports_sorted if p.direction == PortDirection.OUTPUT)
     top_inout = sum(1 for p in top_ports_sorted if p.direction == PortDirection.INOUT)
 
     address_map_report = build_address_map_and_matrix(project)
     power_report = analyze_power_domains(project)
+
+    pad_ring = validate_pad_ring(project, project.io_pad_ring)
+    timing_issues = build_clock_reset_trees(project).issues
+    fsms = [fsm for module_fsms in extract_project_fsms(project).values() for fsm in module_fsms]
+    partial_import = bool(getattr(project, "partial_import", False)) or not getattr(project, "lossless", True)
+    for issue in timing_issues:
+        audit_rows.append(_AuditRow(issue.severity, "", issue.code, issue.message, ", ".join(issue.endpoints), "-"))
+    if partial_import:
+        audit_rows.append(_AuditRow("WARNING", "", "PARTIAL_IMPORT", t["partial_import"], "-", "-"))
+
+    severities = {finding.severity.name for finding in all_findings}
+    severities.update(issue.severity for issue in [*address_map_report.issues, *pad_ring.issues, *timing_issues])
+    severities.update(issue.severity for fsm in fsms for issue in fsm.issues)
+    if power_report.summary["unprotected"] or partial_import:
+        severities.add("WARNING")
+    signoff_status: SignoffStatus = (
+        "BLOCKED" if "ERROR" in severities else "WARNING" if "WARNING" in severities else "PASS"
+    )
 
     summary: dict[str, Any] = {
         "top_module": top_module,
@@ -855,6 +862,7 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
         "author": options.author,
         "generated_at": generated_at,
         "signoff_status": signoff_status,
+        "partial_import": partial_import,
         "instance_count": len(project.instances),
         "top_port_count": len(top_ports_sorted),
         "top_inputs": top_in,
@@ -901,7 +909,7 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
         tie_rows=tie_rows,
         nc_rows=nc_rows,
         audit_rows=audit_rows,
-        fsms=[fsm for module_fsms in extract_project_fsms(project).values() for fsm in module_fsms],
+        fsms=fsms,
         checklist_items=checklist_items,
         instance_domains=instance_domains,
         regions=regions,
@@ -910,7 +918,7 @@ def _collect_facts(project: Project, options: ReviewPackOptions) -> _ReviewFacts
         address_map_report=address_map_report,
         power_report=power_report,
         intent=build_sdc_upf(project),
-        pad_ring=validate_pad_ring(project, project.io_pad_ring),
+        pad_ring=pad_ring,
     )
 
 
@@ -1351,7 +1359,13 @@ def _handoff_tables(facts: _ReviewFacts):
         [t["pad_side_counts"], " · ".join(f"{side} {len(entries)}" for side, entries in pads.sides.items())],
         [t["validation"], pad_status],
     ]
+    pad_rows.extend([f"{issue.severity} · {issue.code}", issue.message] for issue in pads.issues)
     return ((t["sdc_upf_title"], intent_rows), (t["pad_ring_title"], pad_rows))
+
+
+def _power_status(strings, crossing):
+    status = strings[f"pwr_{crossing.classification}"]
+    return f"{status} ({crossing.protected_kind})" if crossing.protected_kind else status
 
 
 def _fsm_table(facts: _ReviewFacts) -> tuple[list[str], list[list[str]]]:
@@ -1756,11 +1770,7 @@ def _render_markdown(project: Project, facts: _ReviewFacts) -> str:
                             f"{c.src_domain} ({c.src_voltage:g}V) → {c.dst_domain} ({c.dst_voltage:g}V)",
                             t["yes"] if c.needs_iso else t["no"],
                             t["yes"] if c.needs_ls else t["no"],
-                            (
-                                f"{t['pwr_protected']} ({c.protected_kind})"
-                                if c.classification == "protected" and c.protected_kind
-                                else (t["pwr_protected"] if c.classification == "protected" else t["pwr_unprotected"])
-                            ),
+                            _power_status(t, c),
                             c.reason or "-",
                         ]
                         for c in pwr.crossings
@@ -2411,13 +2421,8 @@ def _render_html(facts: _ReviewFacts, svg: str) -> str:
                             _esc_html(f"{c.src_domain} ({c.src_voltage:g}V) → {c.dst_domain} ({c.dst_voltage:g}V)"),
                             _esc_html(t["yes"] if c.needs_iso else t["no"]),
                             _esc_html(t["yes"] if c.needs_ls else t["no"]),
-                            (
-                                f'<span class="pill sev-INFO">{_esc_html(t["pwr_protected"])}'
-                                + (f" ({_esc_html(c.protected_kind)})" if c.protected_kind else "")
-                                + "</span>"
-                                if c.classification == "protected"
-                                else f'<span class="pill sev-WARNING">{_esc_html(t["pwr_unprotected"])}</span>'
-                            ),
+                            f'<span class="pill sev-{"WARNING" if c.classification == "unprotected" else "INFO"}">'
+                            f"{_esc_html(_power_status(t, c))}</span>",
                             _esc_html(c.reason or "-"),
                         ]
                         for c in pwr.crossings
@@ -2509,25 +2514,70 @@ def build_review_pack(
     )
 
 
+def _publish_review_files(directory: Path, state: Path, contents: dict[str, str]) -> None:
+    """Stage a complete revision before switching the pointer shared by all three files."""
+    current = state / "current"
+    with TemporaryDirectory(dir=state) as temp:
+        staging = Path(temp)
+        replacement = staging / "current"
+        if not current.is_symlink():
+            # Adopt any existing regular files without changing the visible contents.
+            previous = Path(mkdtemp(prefix="revision-", dir=state))
+            for name in contents:
+                if (path := directory / name).is_file():
+                    shutil.copyfile(path, previous / name)
+            replacement.symlink_to(previous.name, target_is_directory=True)
+            os.replace(replacement, current)
+        previous = current.readlink().name
+
+        revision = Path(mkdtemp(prefix="revision-", dir=state))
+        try:
+            for name, content in contents.items():
+                (revision / name).write_text(content, encoding="utf-8")
+            for name in contents:
+                path = directory / name
+                target = Path(state.name, current.name, name)
+                if path.is_symlink() and path.readlink() == target:
+                    continue
+                alias = staging / name
+                alias.symlink_to(target)
+                os.replace(alias, path)
+            replacement.symlink_to(revision.name, target_is_directory=True)
+            os.replace(replacement, current)
+        finally:
+            if current.readlink().name != revision.name:
+                shutil.rmtree(revision)
+        for old in state.glob("revision-*"):
+            if old.name not in (revision.name, previous):
+                shutil.rmtree(old, ignore_errors=True)
+
+
 def write_review_pack(
     project: Project,
     output_dir: str | Path,
     options: ReviewPackOptions | None = None,
 ) -> dict[str, Path]:
-    """Generate and write Markdown, standalone HTML, and SVG review pack files to output_dir."""
+    """Publish the Markdown, standalone HTML and SVG as one review-pack revision."""
     result = build_review_pack(project, options)
     out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     safe_top = _safe_filename(result.summary["top_module"])
-    md_path = out_dir / f"{safe_top}_review_pack.md"
-    html_path = out_dir / f"{safe_top}_review_pack.html"
-    svg_path = out_dir / f"{safe_top}_architecture.svg"
-
-    md_path.write_text(result.markdown, encoding="utf-8")
-    html_path.write_text(result.html, encoding="utf-8")
-    svg_path.write_text(result.svg, encoding="utf-8")
-    return {
-        "markdown": md_path,
-        "html": html_path,
-        "svg": svg_path,
+    paths = {
+        "markdown": out_dir / f"{safe_top}_review_pack.md",
+        "html": out_dir / f"{safe_top}_review_pack.html",
+        "svg": out_dir / f"{safe_top}_architecture.svg",
     }
+    state = out_dir / f".{safe_top}_review_pack"
+    state.mkdir(parents=True, exist_ok=True)
+    contents = {path.name: getattr(result, key) for key, path in paths.items()}
+    with (state / "lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        _publish_review_files(out_dir, state, contents)
+    return paths

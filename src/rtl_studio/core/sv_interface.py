@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from itertools import count
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -74,6 +75,43 @@ def validate_interface_connection(
             f"{endpoint} already has an interface binding",
         )
     return ValidationResult(True)
+
+
+def inspect_interface_bindings(project: Project):
+    """Yield stored bindings with validation errors, including corrupt imported bindings."""
+    endpoints = Counter(
+        ref for binding in project.interface_bindings.values() for ref in (binding.source, binding.destination)
+    )
+    instances = Counter(binding.instance_name for binding in project.interface_bindings.values())
+    for binding in project.interface_bindings.values():
+        verdict = validate_interface_connection(project, binding.source, binding.destination, replace_existing=True)
+        if not verdict.ok:
+            yield binding, verdict.message
+            continue
+        if endpoints[binding.source] > 1 or endpoints[binding.destination] > 1:
+            yield binding, "Interface endpoint is bound more than once"
+            continue
+        top = next((ref[4:] for ref in (binding.source, binding.destination) if ref.startswith("TOP:")), None)
+        if (instances[binding.instance_name] > 1
+                or (top is not None and binding.instance_name != top)
+                or (top is None and (not is_scope_name_available(project, binding.instance_name)
+                                     or any(p.name == binding.instance_name for p in project.top_parameters)))):
+            yield binding, f"Invalid or duplicate interface instance name {binding.instance_name!r}"
+            continue
+        source_type, source_role = parse_interface_port(project.get_endpoint(binding.source))
+        _, destination_role = parse_interface_port(project.get_endpoint(binding.destination))
+        if (binding.interface_type != source_type
+                or binding.source_modport not in ("", source_role)
+                or binding.destination_modport not in ("", destination_role)):
+            yield binding, "Binding metadata does not match the interface ports"
+            continue
+        yield binding, ""
+
+
+def valid_interface_bindings(project: Project):
+    for binding, error in inspect_interface_bindings(project):
+        if not error:
+            yield binding
 
 
 def connect_interface(

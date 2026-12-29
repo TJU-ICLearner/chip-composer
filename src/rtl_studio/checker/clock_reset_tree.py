@@ -3,16 +3,13 @@
 import re
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Literal
 
-from pyslang import syntax
-
-from rtl_studio.checker.cdc import _DomainAnalysis, _project_attrs, _root_names
-from rtl_studio.core.models import NetType, make_inst_ref, make_top_ref, parse_endpoint_ref
-from rtl_studio.core.naming import classify_timing, endpoint_drives, endpoint_receives, signal_name
+from rtl_studio.checker.cdc import _DomainAnalysis, _root_names
+from rtl_studio.core.models import NetType
+from rtl_studio.core.naming import endpoint_drives, endpoint_receives
 from rtl_studio.core.project import Project
-from rtl_studio.parser.domain_attrs import SPECIAL_DOMAINS, ResetPolarity, _port_attributes
+from rtl_studio.parser.domain_attrs import SPECIAL_DOMAINS, ResetPolarity
 
 
 NodeKind = Literal["top_port", "source_ip", "gate_or_div", "sync_ip", "consumer_ip"]
@@ -80,50 +77,6 @@ _RESET_STAGE = re.compile(
     r"(?:^|_)(?:clk_rst|(?:rst|reset)_?(?:ctrl|controller|sync(?:hronizer)?))\d*(?:_|$)",
     re.I,
 )
-_RESET_PREFIXES = ("rst", "reset", "arst", "prst", "preset", "areset")
-_RESET_NAME = re.compile(r"(?:^|_)(?:[ahps]?rst|[ahp]?reset)n?(?:_|\d|$)")
-_ACTIVE_LOW_TOKEN = re.compile(r"(?:^|_)(?:[ahps]?rstn|[ahp]?resetn)(?:_|\d|[io]?$)|_n(?:_|\d|[io]?$)")
-_NON_RESET_SUFFIXES = frozenset(
-    "en enable req ack done status cnt count sel mask mode cfg ctrl flag err irq".split()
-)
-_BARE_MARKERS = {
-    f"{prefix}_{key}": ("clock" if key == "clk" else "reset")
-    for prefix in ("chip", "soc", "airtl")
-    for key in ("clk", "rst", "rstn")
-}
-
-
-def _bare_port_markers(project, diagnostics):
-    """Accept valueless timing pin markers alongside the parsed reference attributes."""
-    candidates = defaultdict(set)
-    for diagnostic in diagnostics:
-        if (diagnostic.code == "INVALID_VALUE" and diagnostic.port_name
-                and diagnostic.attribute in _BARE_MARKERS):
-            module = project.modules[diagnostic.module_name]
-            candidates[module.source_file].add((module.module_name, diagnostic.port_name, diagnostic.attribute))
-    for source_file, pins in candidates.items():
-        try:
-            tree = syntax.SyntaxTree.fromText(Path(source_file).read_text(encoding="utf-8"))
-        except (OSError, UnicodeError):
-            continue
-        found = defaultdict(set)
-
-        def inspect(module):
-            module_name = module.header.name.valueText
-            for port_name, attributes in _port_attributes(module):
-                for attribute in attributes:
-                    for spec in attribute.specs:
-                        if isinstance(spec, syntax.AttributeSpecSyntax) and spec.value is None:
-                            marker = spec.name.valueText
-                            if (module_name, port_name, marker) in pins:
-                                found[module_name, port_name].add(marker)
-
-        tree.root.visit(lookup_table={syntax.SyntaxKind.ModuleDeclaration: inspect})
-        yield from found.items()
-
-
-def _local_ref(owner, port):
-    return make_top_ref(port) if owner == "TOP" else make_inst_ref(owner, port)
 
 
 class _TreeAnalysis:
@@ -141,7 +94,6 @@ class _TreeAnalysis:
             if _RESET_STAGE.search(module) or self.analysis.markers.get(owner) == "reset_sync":
                 self.stages["reset"][owner] = "sync_ip"
 
-        self._apply_timing_roles(project)
         self.analysis.resolve_clocks()
         self.clock_domains = self.analysis.report.port_clock_domains
         self.links = {"clock": [], "reset": []}
@@ -167,70 +119,6 @@ class _TreeAnalysis:
             if kind is not None and source_kind == kind:
                 self.links[kind].append(link)
 
-    def _apply_timing_roles(self, project):
-        analysis = self.analysis
-        owners_by_module = defaultdict(list)
-        for owner, instance in project.instances.items():
-            owners_by_module[instance.module_name].append(owner)
-        top = project.settings.top_module_name
-        owners_by_module[top].append("TOP")
-        top_attrs = _project_attrs(project).get(top) if top in project.modules else None
-        all_attrs = list(analysis.attrs.items())
-        if top_attrs is not None:
-            all_attrs.extend((make_top_ref(port), attr) for port, attr in top_attrs.ports.items())
-
-        references = defaultdict(set)
-        self.reset_clocks = defaultdict(set)
-        for ref, attr in all_attrs:
-            owner = self.owners.get(ref)
-            if owner is None:
-                is_top, owner, _ = parse_endpoint_ref(ref)
-                if not is_top:
-                    continue
-            local_clock = _local_ref(owner, attr.clock) if attr.clock and attr.domain is None else None
-            if local_clock and local_clock in self.owners:
-                references[local_clock].add("clock")
-            if attr.reset not in (None, "none"):
-                reset_ref = _local_ref(owner, attr.reset)
-                if reset_ref in self.owners:
-                    references[reset_ref].add("reset")
-                    analysis.reset_polarities[reset_ref].add(attr.reset_polarity)
-                    if local_clock and local_clock in self.owners:
-                        self.reset_clocks[reset_ref].add(local_clock)
-            if attr.role and ref in self.owners:
-                analysis.explicit_roles[ref] = attr.role
-
-        for (module, port), markers in _bare_port_markers(project, analysis.report.attr_diagnostics):
-            for owner in owners_by_module[module]:
-                ref = _local_ref(owner, port)
-                if ref not in self.owners:
-                    continue
-                references[ref].update(_BARE_MARKERS[marker] for marker in markers)
-                if any(marker.endswith("_rst") for marker in markers):
-                    analysis.reset_polarities[ref].add("active_high")
-                if any(marker.endswith("_rstn") for marker in markers):
-                    analysis.reset_polarities[ref].add("active_low")
-
-        for ref, port in self.ports.items():
-            roles = references.get(ref, ())
-            if len(roles) == 1:
-                analysis.explicit_roles.setdefault(ref, next(iter(roles)))
-            if ref in analysis.explicit_roles:
-                analysis.roles[ref] = analysis.explicit_roles[ref]
-            elif ref not in analysis.roles:
-                attr = analysis.attrs.get(ref)
-                if attr and attr.domain is not None:
-                    continue
-                name = signal_name(port.port_name)
-                last_token = name.rsplit("_", 1)[-1]
-                if name.startswith(_RESET_PREFIXES) and last_token not in _NON_RESET_SUFFIXES:
-                    analysis.roles[ref] = "reset"
-                elif name in {"gclk", "refclk"} or (
-                    name.startswith("clk") and not name.startswith("clk_")
-                    and classify_timing(f"clk_{name[3:]}") is not None
-                ):
-                    analysis.roles[ref] = "clock"
-
     def _drives(self, ref):
         port = self.ports.get(ref)
         return port is not None and port.width == 1 and endpoint_drives(ref, port)
@@ -239,15 +127,9 @@ class _TreeAnalysis:
         explicit = self.analysis.reset_polarities.get(ref, ())
         if explicit:
             return next(iter(explicit)) if len(explicit) == 1 else "unknown"
-        port = self.ports[ref]
-        timing = self.analysis.timing.get(ref) or classify_timing(port.port_name)
+        timing = self.analysis.timing.get(ref)
         if timing and timing.kind == "reset":
-            return timing.polarity
-        name = signal_name(port.port_name)
-        if _ACTIVE_LOW_TOKEN.search(name):
-            return "active_low"
-        if _RESET_NAME.search(name) or name.startswith(_RESET_PREFIXES):
-            return "active_high"
+            return timing.polarity or "unknown"
         return "unknown"
 
     def forest(self, kind) -> list[TreeNode]:
@@ -337,7 +219,8 @@ class _TreeAnalysis:
                     net_name, [source, target],
                 ))
             target_owner = self.owners[target]
-            if self.owners[source] == "TOP" and target_owner != "TOP" and target_owner not in self.stages["reset"]:
+            if (self.owners[source] == "TOP" and target_owner != "TOP"
+                    and target_owner not in self.stages["reset"]):
                 direct_resets[source][target] = net_name
 
         reported_driver_sets = set()
@@ -370,7 +253,7 @@ class _TreeAnalysis:
             domains = set()
             timed_sinks = []
             for target in sorted(sinks):
-                if clocks := self.reset_clocks.get(target):
+                if clocks := self.analysis.reset_clocks.get(target):
                     target_domains = {self.clock_domains[ref] for ref in clocks if ref in self.clock_domains}
                 elif target in self.clock_domains:
                     target_domains = {self.clock_domains[target]}
