@@ -57,11 +57,13 @@ def library_candidates(names, directories, extensions):
                     yield str(path.resolve())
 
 
-_ENV = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z_0-9]*)\}|([A-Za-z_][A-Za-z_0-9]*))")
+_VARIABLE = r"([A-Za-z_][A-Za-z_0-9]*)"
+_ENV = re.compile(rf"\$(?:\{{{_VARIABLE}\}}|\({_VARIABLE}\)|{_VARIABLE})")
 _PATH_FLAGS = {"-I": "include_paths", "-v": "lib_files", "-y": "lib_dirs"}
 _PLUS_FLAGS = {"incdir": "include_paths", "define": "defines", "libext": "lib_exts"}
 _SIMULATOR_ARGUMENTS = {"-timescale", "-top"}
 _SIMULATOR_FLAGS = {"+acc", "+v2k", "-sverilog", "-sv"}
+_INLINE_BLOCK = re.compile(r"/\*(?![*/])[^/\n]*?\*/")
 _SV_APOSTROPHE = re.compile(
     r"'(?:"
     r"[sS]?[bB][01_xXzZ?]+(?![\w'])"
@@ -91,7 +93,7 @@ class _Token:
         )]
 
 
-def _filelist_tokens(contents, diagnose):
+def _filelist_tokens(contents, diagnose, is_path):
     """Track token origins and unquoted pluses without treating SV literals as strings."""
     contents = contents.replace("\r\n", "\n").replace("\r", "\n")
     line_starts = [0, *(match.end() for match in re.finditer("\n", contents))]
@@ -100,8 +102,19 @@ def _filelist_tokens(contents, diagnose):
         line = bisect(line_starts, offset)
         return line, offset - line_starts[line - 1] + 1
 
+    def starts_line_comment(offset, prefix, pluses):
+        if not contents.startswith("//", offset):
+            return False
+        # Some tool-generated paths contain redundant separators. Keep those
+        # when the complete unquoted spelling names a path in this filelist.
+        end = re.search(r"\s", contents[offset:])
+        tail = contents[offset:offset + end.start()] if end else contents[offset:]
+        start = pluses[-1] + 1 if pluses else 0
+        return not is_path("".join(prefix[start:]) + tail)
+
     cursor = 0
     size = len(contents)
+    define_argument = False
     while cursor < size:
         if contents[cursor].isspace():
             cursor += 1
@@ -125,6 +138,7 @@ def _filelist_tokens(contents, diagnose):
         quote = ""
         quote_offset = 0
         value, pluses = [], []
+        define_value = define_argument or contents.startswith(("+define+", "-D"), start)
         while cursor < size:
             char = contents[cursor]
             if char == "\\" and quote != "'" and cursor + 1 < size:
@@ -132,7 +146,7 @@ def _filelist_tokens(contents, diagnose):
                 if following == "\n":
                     cursor += 2
                     continue
-                if following.isspace() or following in '\\"\'+#':
+                if following.isspace() or following in '\\/"\'+#':
                     value.append(following)
                     cursor += 2
                     continue
@@ -142,6 +156,10 @@ def _filelist_tokens(contents, diagnose):
                 else:
                     value.append(char)
             elif char.isspace():
+                break
+            elif not define_value and (
+                starts_line_comment(cursor, value, pluses) or _INLINE_BLOCK.match(contents, cursor)
+            ):
                 break
             elif char == '"' or (
                 char == "'" and (not value or value[-1] in "=+" or value == ["-", "D"])
@@ -156,7 +174,9 @@ def _filelist_tokens(contents, diagnose):
         if quote:
             diagnose("unterminated_quote", "unterminated quoted token", *position(quote_offset))
             return
-        yield _Token("".join(value), *position(start), tuple(pluses), contents[start] in "\"'")
+        token = _Token("".join(value), *position(start), tuple(pluses), contents[start] in "\"'")
+        define_argument = token.is_option and token.value == "-D"
+        yield token
 
 
 def parse_filelist(
@@ -185,12 +205,13 @@ def parse_filelist(
     def issue(code, message, token):
         warn(active[-1], code, message, token.line, token.column)
 
-    def expand(value, token):
+    def expand(value, token=None):
         def replace(match):
-            key = match[1] or match[2]
+            key = match[match.lastindex]
             if key in environment:
                 return environment[key]
-            issue("undefined_environment", f"undefined environment variable {match[0]}", token)
+            if token is not None:
+                issue("undefined_environment", f"undefined environment variable {match[0]}", token)
             return match[0]
 
         return _ENV.sub(replace, value)
@@ -210,8 +231,8 @@ def parse_filelist(
                 if is_directory or admit is None or admit(resolved, len(active)):
                     destination.append(str(resolved))
                 return
-            if not is_directory and any(char in str(path) for char in "*?"):
-                matches = sorted(Path(match) for match in glob.iglob(str(path)) if Path(match).is_file())
+            if not is_directory and glob.has_magic(str(path)):
+                matches = sorted(Path(match) for match in glob.iglob(str(path), recursive=True) if Path(match).is_file())
                 if matches:
                     for match in matches:
                         resolved = match.resolve()
@@ -220,12 +241,13 @@ def parse_filelist(
                     return
 
         path = candidates[0]
-        if not is_directory and any(char in str(path) for char in "*?"):
+        if not is_directory and glob.has_magic(str(path)):
             issue("missing_file", f"no files match {path}", token)
         else:
             kind = "directory" if is_directory else "file"
             issue(f"missing_{kind}", f"missing {kind} {path}", token)
-            destination.append(str(path.resolve()))
+            if is_directory:
+                destination.append(str(path.resolve()))
 
     def read(path, directories, invocation=None):
         if path in active:
@@ -250,7 +272,12 @@ def parse_filelist(
             return
 
         active.append(path)
-        tokens = iter(_filelist_tokens(contents, lambda *args: warn(path, *args)))
+
+        def is_path(value):
+            expanded = Path(expand(value.removeprefix("-I")))
+            return any((directory / expanded).exists() for directory in directories)
+
+        tokens = iter(_filelist_tokens(contents, lambda *args: warn(path, *args), is_path))
         current = next(tokens, None)
         while current is not None:
             token = current

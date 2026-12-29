@@ -1,9 +1,7 @@
 """Read-only SystemVerilog analysis using pyslang's syntax and semantic APIs."""
 
 from collections import defaultdict
-from dataclasses import dataclass, field
-from hashlib import file_digest
-from os import fstat
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pyslang as slang
@@ -19,6 +17,7 @@ from rtl_studio.core.models import (
     PortTypeStatus,
 )
 
+from .analysis_cache import cached_analysis, fingerprint, remember_request, source_context, watch_dependency
 from .dependency import HEADER_SUFFIXES
 from .filelist import library_candidates
 
@@ -29,12 +28,12 @@ class ParseResult:
     diagnostics: list[str] = field(default_factory=list)
     file_fingerprints: dict[str, tuple[float, str]] = field(default_factory=dict)
     source_paths: list[str] = field(default_factory=list)
+    include_candidates: tuple[str, ...] = ()
 
 
 def source_fingerprint(path) -> tuple[float, str]:
-    with Path(path).open("rb") as stream:
-        digest = file_digest(stream, "sha256").hexdigest()
-        return fstat(stream.fileno()).st_mtime, digest
+    _, modified, digest = fingerprint(str(path))
+    return modified / 1_000_000_000, digest
 
 
 def _path_at(manager, location):
@@ -58,6 +57,11 @@ def _preprocess_options(files, include_paths, defines):
 
 
 def _compile(trees, tops=(), overrides=()):
+    key = tuple(trees), tuple(sorted(set(tops))), tuple(overrides)
+    return remember_request("compilations", key, lambda: _compile_trees(*key))
+
+
+def _compile_trees(trees, tops, overrides):
     options = ast.CompilationOptions()
     options.topModules = set(tops)
     options.paramOverrides = list(overrides)
@@ -73,7 +77,19 @@ def _compile(trees, tops=(), overrides=()):
 
 
 def _read_sources(rtl_files, include_paths, defines, *, manager=None, admit=None):
-    files = list(dict.fromkeys(str(Path(file).resolve()) for file in rtl_files))
+    context = source_context(rtl_files, include_paths, defines)
+    if manager is None and admit is None:
+        manager, trees, options, read = remember_request("sources", context, lambda: _parse_sources(*context))
+        read = replace(read, diagnostics=list(read.diagnostics), file_fingerprints=dict(read.file_fingerprints),
+                       source_paths=list(read.source_paths))
+    else:
+        manager, trees, options, read = _parse_sources(*context, manager=manager, admit=admit)
+    for path in read.include_candidates:
+        watch_dependency(path)
+    return manager, trees, options, read
+
+
+def _parse_sources(files, include_paths, defines, *, manager=None, admit=None):
     options = _preprocess_options(files, include_paths, defines)
     if manager is None:
         manager = slang.SourceManager()
@@ -82,6 +98,8 @@ def _read_sources(rtl_files, include_paths, defines, *, manager=None, admit=None
     fingerprints = {}
     included = set()
     source_paths = []
+    include_candidates = {}
+    search_paths = tuple(dict.fromkeys([*include_paths, *(str(Path(file).parent) for file in files)]))
 
     def read(path):
         try:
@@ -94,11 +112,15 @@ def _read_sources(rtl_files, include_paths, defines, *, manager=None, admit=None
             return
         usable = True
         for directive in tree.getIncludeDirectives():
+            including_file = _path_at(manager, directive.syntax.sourceRange.start) or path
+            for directory in (str(Path(including_file).parent), *search_paths):
+                include_candidates[str(Path(directory) / directive.path)] = None
             if not directive.buffer:
                 continue
             included_path = str(manager.getFullPath(directive.buffer.id))
             if not included_path or not Path(included_path).is_absolute():
                 continue
+            include_candidates[included_path] = None
             included.add(included_path)
             if included_path not in fingerprints:
                 try:
@@ -126,6 +148,7 @@ def _read_sources(rtl_files, include_paths, defines, *, manager=None, admit=None
             read(path)
     return manager, trees, options, ParseResult(
         diagnostics=diagnostics, file_fingerprints=fingerprints, source_paths=source_paths,
+        include_candidates=tuple(include_candidates),
     )
 
 
@@ -254,6 +277,7 @@ def _diagnostic_issues(manager, diagnostics, *, smart_open=False):
             "code": str(diagnostic.code).removeprefix("DiagCode(").removesuffix(")"),
             "severity": "error" if diagnostic.isError() else "warning",
             "message": engine.formatMessage(diagnostic),
+            "category": "slang_diagnostic",
         }
         if smart_open and diagnostic.code == slang.Diags.MissingTimeScale:
             issue["severity"] = "info"
@@ -438,10 +462,15 @@ def _dependencies(definition, packages):
 
 
 def parse_files(rtl_files, include_paths=(), defines=()) -> ParseResult:
+    context = source_context(rtl_files, include_paths, defines)
+    return cached_analysis("module definitions", (context,), (), lambda: _parse_files(*context))
+
+
+def _parse_files(rtl_files, include_paths, defines):
     manager, trees, _, result = _read_sources(rtl_files, include_paths, defines)
     if not trees:
         return result
-    names = _module_definitions(_compile(trees))
+    names = _declared_modules(trees)
     compilation = _compile(trees, names)
     definitions = _module_definitions(compilation)
     instances = {instance.name: instance for instance in compilation.getRoot().topInstances}
@@ -509,28 +538,37 @@ def _rewrite_defaults(tree, replacements):
     printer = (syntax.SyntaxPrinter().setExpandMacros(True).setExpandIncludes(True)
                .setIncludeDirectives(False))
 
-    def emit(node):
-        replacement = None
-        original = None
-        if isinstance(node, (syntax.DeclaratorSyntax, syntax.TypeAssignmentSyntax)):
-            replacement = replacements.get(node.name.location)
-            if replacement is not None:
-                original, _ = _param_initializer(node)
-        for child in node:
-            if isinstance(child, parsing.Token):
-                printer.print(child)
-            elif isinstance(child, syntax.SyntaxNode) and child != original:
-                emit(child)
-        if replacement is not None:
-            printer.append(f" = {replacement} ")
-
-    emit(tree.root)
+    _emit_default_replacements(tree.root, replacements, printer)
     return printer.str()
+
+
+def _emit_default_replacements(node, replacements, printer):
+    replacement = None
+    original = None
+    if isinstance(node, (syntax.DeclaratorSyntax, syntax.TypeAssignmentSyntax)):
+        replacement = replacements.get(node.name.location)
+        if replacement is not None:
+            original, _ = _param_initializer(node)
+    for child in node:
+        if isinstance(child, parsing.Token):
+            printer.print(child)
+        elif isinstance(child, syntax.SyntaxNode) and child != original:
+            _emit_default_replacements(child, replacements, printer)
+    if replacement is not None:
+        printer.append(f" = {replacement} ")
 
 
 def elaborate_instance(
     module_name, parameter_overrides, rtl_files, include_paths=(), defines=(), *, allow_mixed_timescales=False,
 ):
+    context = source_context(rtl_files, include_paths, defines)
+    options = module_name, tuple((parameter_overrides or {}).items()), allow_mixed_timescales
+    return cached_analysis("module instance", (context,), options, lambda: _elaborate_instance(
+        module_name, parameter_overrides, *context, allow_mixed_timescales=allow_mixed_timescales,
+    ))
+
+
+def _elaborate_instance(module_name, parameter_overrides, rtl_files, include_paths, defines, *, allow_mixed_timescales):
     manager, trees, options, result = _read_sources(rtl_files, include_paths, defines)
     if not trees:
         return InstanceStatus.ERROR, "\n".join(result.diagnostics) or "No RTL sources", []
@@ -560,6 +598,7 @@ def elaborate_instance(
             ))
             overridden = syntax.SyntaxTree.fromText(
                 _rewrite_defaults(definition_tree, replacements), manager, name=f"{module_name} overrides",
+                options=options,
             )
             compilation = _compile([overridden if tree is definition_tree else tree for tree in trees], [module_name])
             body = next(instance.body for instance in compilation.getRoot().topInstances if instance.name == module_name)

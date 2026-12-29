@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from pyslang import parsing, syntax
+from pyslang import SourceManager, parsing, syntax
+
+from .slang_parser import _preprocess_options
 
 
 ResetPolarity = Literal["active_low", "active_high"]
@@ -17,9 +19,9 @@ _CDC_KINDS = {"async_fifo", "2ff_sync", "handshake", "pulse", "reset_sync", "cus
 _ALIASES = {
     f"{prefix}_{key}": key
     for prefix in ("chip", "soc", "airtl")
-    for key in ("clk", "rstn", "rst", "domain", "role", "cdc")
+    for key in ("clk", "rstn", "rst", "domain", "role", "cdc", "pwr")
 }
-_ALIASES.update({"airtl_clock": "clk", "airtl_reset": "rst"})
+_ALIASES.update({"airtl_clock": "clk", "airtl_reset": "rst", "chip_power_domain": "pwr"})
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class PortDomainAttr:
     reset_polarity: ResetPolarity | None = None
     domain: str | None = None
     role: Literal["clock", "reset"] | None = None
+    power_domain: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +90,8 @@ def _normalize(key, value, ports):
         return _ROLES[value.lower()]
     if key == "cdc" and value.lower() in _CDC_KINDS:
         return value.lower()
+    if key == "pwr":
+        return value
     raise ValueError(f"Unsupported {key} value {value!r}")
 
 
@@ -134,10 +139,14 @@ def _read_attributes(attributes, result, port_name, ports, manager):
 
 
 def parse_module_domain_attrs(
-    source_text: str, module_name: str | None = None,
+    source_text: str, module_name: str | None = None, *, include_paths=None, defines=None,
 ) -> dict[str, ModuleDomainAttrs]:
     """Parse module and port attributes without elaborating the RTL or its types."""
-    tree = syntax.SyntaxTree.fromText(source_text)
+    options = _preprocess_options((), include_paths or (), defines or ())
+    return _extract_domain_attrs(syntax.SyntaxTree.fromText(source_text, SourceManager(), options=options), module_name)
+
+
+def _extract_domain_attrs(tree, module_name=None):
     results = {}
 
     def parse_module(module):
@@ -160,13 +169,15 @@ def parse_module_domain_attrs(
             if clock in SPECIAL_DOMAINS.values():
                 domain = domain or clock
                 clock = None
-            result.ports[port] = PortDomainAttr(clock, reset, polarity, domain, values.get("role"))
+            result.ports[port] = PortDomainAttr(clock, reset, polarity, domain, values.get("role"), values.get("pwr"))
         results[name] = result
 
     tree.root.visit(lookup_table={syntax.SyntaxKind.ModuleDeclaration: parse_module})
     return results
 
 
-def parse_file_domain_attrs(path: str | Path) -> dict[str, ModuleDomainAttrs]:
+def parse_file_domain_attrs(path: str | Path, *, include_paths=None, defines=None) -> dict[str, ModuleDomainAttrs]:
     """Read domain annotations in a Verilog or SystemVerilog source file."""
-    return parse_module_domain_attrs(Path(path).read_text(encoding="utf-8"))
+    path = str(Path(path).resolve())
+    options = _preprocess_options((path,), include_paths or (), defines or ())
+    return _extract_domain_attrs(syntax.SyntaxTree.fromFile(path, SourceManager(), options))

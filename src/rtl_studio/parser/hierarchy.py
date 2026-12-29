@@ -10,6 +10,7 @@ from pyslang import ast, syntax
 
 from rtl_studio.core.project import Project
 
+from .analysis_cache import cached_analysis, source_context
 from .slang_parser import (
     _compile,
     _diagnostic_issues,
@@ -205,8 +206,14 @@ def analyze_hierarchy(
     overrides: Mapping[str, str] | None = None,
 ) -> HierarchyReport:
     """Load RTL read-only and elaborate selected tops, counting each root at depth one."""
-    manager, trees, options, sources = _read_sources(rtl_files, include_paths, defines)
-    return _analyze_hierarchy(manager, trees, options, sources.diagnostics, top_modules, max_depth, overrides)
+    context = source_context(rtl_files, include_paths, defines)
+    tops = tuple(top_modules)
+
+    def extract():
+        manager, trees, options, sources = _read_sources(*context)
+        return _analyze_hierarchy(manager, trees, options, sources.diagnostics, tops, max_depth, overrides)
+
+    return cached_analysis("hierarchy", (context,), (tops, max_depth, tuple((overrides or {}).items())), extract)
 
 
 def _analyze_hierarchy(manager, trees, options, diagnostics, top_modules=(), max_depth=32, overrides=None):
@@ -272,8 +279,13 @@ def detect_top_candidates(
     defines: Sequence[str] = (),
 ) -> list[str]:
     """Find modules with no instantiation in another module's source."""
-    _, trees, _, _ = _read_sources(rtl_files, include_paths, defines)
-    return _top_candidates(_module_definitions(_compile(trees)))
+    context = source_context(rtl_files, include_paths, defines)
+
+    def extract():
+        _, trees, _, _ = _read_sources(*context)
+        return _top_candidates(_module_definitions(_compile(trees)))
+
+    return cached_analysis("top candidates", (context,), (), extract)
 
 
 def format_hierarchy_tree(

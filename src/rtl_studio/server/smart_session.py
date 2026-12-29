@@ -19,8 +19,10 @@ from rtl_studio.core.connection_engine import ConnectionValidationError
 from rtl_studio.core.models import ProjectSettings, WidthMapping, parse_endpoint_ref
 from rtl_studio.core.smart_wiring import allowed_width_mappings, detect_bus_groups
 from rtl_studio.generator.wrapper_gen import has_intentional_float_waiver
+from rtl_studio.parser.analysis_cache import analysis_scope
 from rtl_studio.parser.dependency import (
-    HEADER_SUFFIXES, RTL_SUFFIXES, order_files, reachable_modules, restrict_source_modules, smart_library_sources,
+    HEADER_SUFFIXES, RTL_SUFFIXES, order_files, reachable_modules, restrict_source_modules,
+    scope_library_diagnostics, smart_library_sources,
 )
 from rtl_studio.parser.filelist import parse_filelist
 from rtl_studio.parser.hierarchy import HierarchyNode, analyze_hierarchy
@@ -35,9 +37,9 @@ from .yaml_spec import (
 )
 
 
-def issue(code, message, *, severity="warning", path=None, line=None, expression=None):
+def issue(code, message, *, severity="warning", path=None, line=None, expression=None, category="import_note"):
     return {
-        "code": code, "severity": severity, "message": message,
+        "code": code, "severity": severity, "message": message, "category": category,
         **({"path": str(path)} if path else {}),
         **({"line": line} if line else {}),
         **({"expression": expression} if expression else {}),
@@ -166,7 +168,8 @@ def reverse_issues(report, path):
     if structured := getattr(report, "issues", None):
         return structured
     issues = [
-        issue("UNMAPPED_RTL", item.reason, path=path, line=item.source_line, expression=item.expression)
+        issue("UNMAPPED_RTL", item.reason, path=path, line=item.source_line, expression=item.expression,
+              category="unmapped_rtl")
         for item in report.unmapped_expressions
     ]
     return issues + [issue("RTL_IMPORT", message, path=path) for message in report.warnings]
@@ -248,6 +251,7 @@ class _Design:
     manifest: str = ""
     root: object = None
     contexts: list = field(default_factory=list)
+    library_flags: tuple = ()
 
 
 @dataclass
@@ -450,6 +454,7 @@ def _nonempty(value):
     return isinstance(value, str) and bool(value) and "\0" not in value
 
 
+@analysis_scope()
 def inspect_targets(scan_id, targets, limits, on_progress: Callable):
     if not _nonempty(scan_id) or not isinstance(targets, list) or not isinstance(limits, dict):
         raise ValueError("Expected a scanId, a list of targets, and scan limits")
@@ -577,6 +582,7 @@ def _resolve_native(scan, scan_id, candidate_ids, intent):
         designs.append(_Design(
             candidate, unit.get("rtl_files", []), unit.get("include_paths", []), unit.get("defines", []),
             unit.get("filelist") or "", _hierarchy_record(root) if root else None, unit.get("contexts", []),
+            tuple(map(tuple, unit.get("libraryFlags", ()))),
         ))
     return designs
 
@@ -604,7 +610,7 @@ def _make_composition(designs, draft_path, project=None, *, prune_libraries=Fals
         try:
             source = design.manifest or _module_sources(design)
             if prune_libraries and design.manifest:
-                files, includes, scope = _library_inputs(design)
+                files, includes, scope, _ = _library_inputs(design)
                 if files != design.files or scope:
                     source = files
                     project.input_manifests = [design.manifest]
@@ -634,11 +640,12 @@ def _make_composition(designs, draft_path, project=None, *, prune_libraries=Fals
 
 def _library_inputs(design):
     if not design.manifest:
-        return design.files, design.include_paths, {}
+        return design.files, design.include_paths, {}, frozenset()
     from rtl_studio.parser.smart_open import _infer_filelist_anchor_dir
 
     anchor = _infer_filelist_anchor_dir(Path(design.manifest))
-    return smart_library_sources(design.files, anchor, design.root, design.include_paths, design.defines)
+    return smart_library_sources(design.files, anchor, design.root, design.include_paths, design.defines,
+                                 library_flags=design.library_flags)
 
 
 def _module_sources(design):
@@ -669,6 +676,7 @@ def _module_sources(design):
     ] or design.files
 
 
+@analysis_scope()
 def open_smart(scan_id, fingerprint, intent, candidate_ids, draft_path, bundle_buses, add_to=None):
     if not _nonempty(draft_path) or not isinstance(bundle_buses, bool):
         raise ValueError("Expected a logical draftPath and boolean bundleBuses")
@@ -710,13 +718,17 @@ def open_smart(scan_id, fingerprint, intent, candidate_ids, draft_path, bundle_b
         loaded = LoadedSpec(project, None, {}, {}, read_project_text(original), [], rtl_path=original,
                             issues=list(scan.result["issues"]), lossless=False)
         return loaded, "", "inspect", None
+    scan_issues = (scan.inspection or {}).get("rawIssues", scan.result["issues"])
     if intent == "wrapper":
-        return _open_wrapper(design, path, scan.result["issues"])
+        return _open_wrapper(design, path, scan_issues)
     project = _make_composition(designs, path, prune_libraries=intent == "leaf")
     text = dump_stitch_yaml(project)
     loaded = load_stitch_yaml(path, text_override=text)
     loaded.is_virtual_draft = True
-    loaded.issues.extend(scan.result["issues"])
+    if intent == "leaf":
+        _, _, _, pruned = _library_inputs(design)
+        scan_issues = scope_library_diagnostics(scan_issues, pruned)
+    loaded.issues.extend(scan_issues)
     return loaded, text, "draft", None
 
 
@@ -724,7 +736,8 @@ def _open_wrapper(design, path, scan_issues):
     candidate = design.candidate
     original = candidate["path"]
     try:
-        files, includes, scope = _library_inputs(design)
+        files, includes, scope, pruned = _library_inputs(design)
+        scan_issues = scope_library_diagnostics(scan_issues, pruned)
         options = {"include_paths": includes, "defines": design.defines}
         project, report = reverse_import_top(files, candidate["top"], smart_open=True, **options)
         restrict_source_modules(project, scope)
@@ -760,6 +773,8 @@ def _open_wrapper(design, path, scan_issues):
         text = ""
         loaded.lossless = False
         _set_lossless(project, False)
+    if not loaded.lossless:
+        loaded.issues.append(issue("PARTIAL_IMPORT", "The model represents only part of the original RTL.", path=original))
     return loaded, text, "inspect", original
 
 

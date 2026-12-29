@@ -44,7 +44,7 @@ def test_hdl_filelist_literals_comments_and_option_diagnostics(tmp_path):
         "-f missing_nested.f\n"
     ))
     result = parse_filelist(manifest)
-    assert result.rtl_files == [str(chip), str(tmp_path / "missing.sv")]
+    assert result.rtl_files == [str(chip)]
     assert result.defines == ["MASK=8'hff", "PAT=4'b1010", "UNSIZED='0", "HEX='hff", "MSG=hello", "K=V", "K2"]
     assert result.include_paths == [str(tmp_path / "include space+"), str(tmp_path / "include2")]
     assert result.top_hints == [{"top": "chip", "path": str(manifest), "line": 5, "column": 6}]
@@ -269,7 +269,7 @@ def test_limits_apply_to_directory_depth_filelists_libraries_and_includes(tmp_pa
     assert inspect(manifest, limits={"depth": 1})["truncated"]
     good = inspect(manifest)
     assert good["intent"] == "wrapper"
-    assert any(issue["code"] == "external_dependency" for issue in good["issues"])
+    assert not any(issue["code"] == "external_dependency" for issue in good["issues"])
     assert inspect(rtl, limits={"depth": 0})["truncated"]
 
 

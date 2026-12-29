@@ -16,7 +16,9 @@ from rtl_studio.core.bit_slice import (
 from rtl_studio.core.models import ConcatTerm, PortDirection, ProjectSettings, WidthMapping, make_inst_ref, make_top_ref
 from rtl_studio.core.naming import is_scope_name_available
 from rtl_studio.core.project import Project
+from rtl_studio.core.sv_interface import connect_interface, parse_interface_port
 
+from .analysis_cache import analysis_scope
 from .hierarchy import _hierarchy_node, _override_arguments
 from .slang_parser import (
     _compile,
@@ -25,6 +27,7 @@ from .slang_parser import (
     _line_at,
     _module_definitions,
     _module_ports,
+    _parameter_info,
     _parameter_metadata,
     _path_at,
     _port_range_expressions,
@@ -297,6 +300,20 @@ def _parameter_overrides(instance):
     return overrides
 
 
+def _top_parameter(parameter, manager):
+    info = _parameter_info(parameter, manager)
+    declarator = parameter.syntax
+    declaration = declarator.parent
+    if isinstance(declaration, syntax.TypeParameterDeclarationSyntax):
+        data_type = "type"
+        if declaration.typeRestriction is not None:
+            data_type += f" {_expanded(declaration.typeRestriction).strip()}"
+    else:
+        data_type = _expanded(declaration.type).strip() if declaration.type is not None else ""
+    name = declarator.name.rawText + "".join(_expanded(dim).strip() for dim in getattr(declarator, "dimensions", ()))
+    return replace(info, declaration=" ".join(filter(None, (data_type, name))))
+
+
 class _WrapperBindings:
     def __init__(self, project, report, manager, scope):
         self.project = project
@@ -310,6 +327,8 @@ class _WrapperBindings:
         self.top_outputs = {}
         self.assignments = {}
         self.glue_reads = {}
+        self.interface_instances = {}
+        self.interface_ports = defaultdict(list)
 
     def binding(self, location, node, fallback=None):
         if node is None:
@@ -324,10 +343,11 @@ class _WrapperBindings:
         self.report.unmapped_expressions.append(
             UnmappedExpression(binding.location, binding.text, reason, binding.line)
         )
-        self.loss(binding, reason, code)
+        self.loss(binding, reason, code, category="unmapped_rtl")
 
-    def loss(self, binding, reason, code):
-        issue = {"code": code, "severity": "warning", "message": reason, "expression": binding.text}
+    def loss(self, binding, reason, code, *, category="import_note"):
+        issue = {"code": code, "severity": "warning", "message": reason, "expression": binding.text,
+                 "category": category}
         if binding.path and binding.line:
             issue.update(path=binding.path, line=binding.line)
         self.report.issues.append(issue)
@@ -342,11 +362,15 @@ class _WrapperBindings:
             port.port_name, port.direction, width=port.width, range=port.range,
             data_type=port.data_type, signed=port.signed, order=port.declaration_order,
         )
+        ref = make_top_ref(port.port_name)
+        if isinstance(symbol, ast.InterfacePortSymbol) and parse_interface_port(port) is not None:
+            target, modport = symbol.connection
+            self.interface_ports[target].append((ref, modport, binding))
+            return
         signal = getattr(symbol, "internalSymbol", None)
         if not port.type_ok or signal is None:
             self.unmapped(binding, port.type_reason or "The port has no single internal signal")
             return
-        ref = make_top_ref(port.port_name)
         if port.direction == PortDirection.INPUT:
             self.drivers[signal].append(_PinDriver(ref))
         elif port.direction == PortDirection.INOUT:
@@ -358,10 +382,10 @@ class _WrapperBindings:
         ref = make_inst_ref(instance.name, connection.port.name)
         expression = connection.expression
         if isinstance(connection.port, ast.InterfacePortSymbol):
-            self.unmapped(
-                self.binding(ref, instance.syntax, instance.location),
-                "Interface bindings are unsupported",
-            )
+            if expression is not None and not expression.bad:
+                target, modport = connection.port.connection
+                binding = self.binding(ref, expression.syntax, expression.sourceRange.start or instance.location)
+                self.interface_ports[target].append((ref, modport, binding))
             return
         if isinstance(expression, ast.AssignmentExpression):
             expression = expression.left
@@ -516,7 +540,40 @@ class _WrapperBindings:
         for signal in reads:
             self.glue_reads.setdefault(signal, description)
 
+    def connect_interfaces(self):
+        for target, members in self.interface_ports.items():
+            local = self.interface_instances.get(target)
+            has_boundary = any(ref.startswith("TOP:") for ref, _, _ in members)
+            if len(members) == 1 and has_boundary:
+                continue
+            if len(members) != 2 or not (local is not None or has_boundary):
+                for _, _, site in members:
+                    self.unmapped(site, "Expected two ports sharing a local or top-level interface", "interface_binding")
+                continue
+            members.sort(key=lambda item: not item[0].startswith("TOP:"))
+            (source, source_modport, _), (destination, destination_modport, site) = members
+            try:
+                for ref, modport in ((source, source_modport), (destination, destination_modport)):
+                    port = self.project.get_endpoint(ref)
+                    metadata = parse_interface_port(port) if port is not None else None
+                    if metadata is None or (modport is not None and modport.name != metadata[1]):
+                        raise ValueError(f"Cannot represent the interface type or modport at {ref}")
+                binding = connect_interface(self.project, source, destination,
+                                            instance_name=local.name if local is not None else "")
+                if local is not None:
+                    binding.params = _parameter_overrides(local)
+            except ValueError as error:
+                self.unmapped(site, str(error), "interface_binding")
+
+        for target in self.interface_instances.values():
+            site = self.binding(target.name, target.syntax, target.location)
+            if target not in self.interface_ports:
+                self.unmapped(site, "The local interface has no imported bindings", "interface_instance")
+            if any(connection.expression is not None for connection in target.portConnections):
+                self.unmapped(site, "Interface constructor connections require the original RTL", "interface_instance")
+
     def connect(self):
+        self.connect_interfaces()
         for ref, (signal, binding) in self.top_outputs.items():
             if signal in self.drivers or signal in self.inouts:
                 self.readers.append((ref, _Mapping(signal), self.assignments.get(signal, binding)))
@@ -709,6 +766,7 @@ def _source_chain(manager, location):
         location = manager.getIncludedFrom(location.buffer)
 
 
+@analysis_scope()
 def reverse_import_top(
     rtl_files: Sequence[str | Path], top_module: str, *,
     include_paths: Sequence[str | Path] = (), defines: Sequence[str] = (), project_name: str = "",
@@ -751,7 +809,7 @@ def reverse_import_top(
     diagnostics = [diag for diag in compilation.getAllDiagnostics() if diag.isError()]
     report = ReverseImportReport(top_module, warnings=list(read_result.diagnostics))
     report.issues.extend(
-        {"code": "unreadable_source", "severity": "error", "message": message}
+        {"code": "unreadable_source", "severity": "error", "message": message, "category": "import_note"}
         for message in read_result.diagnostics
     )
     report.issues.extend(_diagnostic_issues(manager, diagnostics, smart_open=smart_open))
@@ -768,6 +826,11 @@ def reverse_import_top(
         ast.GenerateBlockSymbol, ast.GenerateBlockArraySymbol,
     )
     with project.transaction("Import RTL wrapper"):
+        if hasattr(project, "top_parameters"):
+            project.top_parameters = [
+                _top_parameter(parameter, manager) for parameter in top.body.parameters
+                if parameter.syntax is not None and not parameter.isLocalParam
+            ]
         if definition.syntax.header.parameters is not None or any(
             parameter["overridable"] for parameter in report.parameters
         ):
@@ -800,6 +863,9 @@ def reverse_import_top(
                 )
         for symbol in top.body:
             if isinstance(symbol, ast.InstanceSymbol):
+                if symbol.isInterface:
+                    bindings.interface_instances[symbol] = symbol
+                    continue
                 if (
                     symbol.definition.name not in project.modules
                     or not is_scope_name_available(project, symbol.name)

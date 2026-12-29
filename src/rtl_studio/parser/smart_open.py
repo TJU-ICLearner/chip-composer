@@ -12,7 +12,10 @@ import pyslang as slang
 import yaml
 from pyslang import ast, syntax
 
-from .dependency import HEADER_SUFFIXES, RTL_SUFFIXES, order_files, walk_files
+from .analysis_cache import analysis_scope, cached_analysis, source_context
+from .dependency import (
+    HEADER_SUFFIXES, RTL_SUFFIXES, order_files, scope_library_diagnostics, smart_library_sources, walk_files,
+)
 from .filelist import FilelistResult, parse_filelist
 from .hierarchy import _child_instances, _hierarchy_node, _override_arguments, _path_segments
 from .slang_parser import (
@@ -62,8 +65,8 @@ def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _issue(code, message, path=None, *, severity="warning", line=0):
-    item = {"code": code, "severity": severity, "message": message}
+def _issue(code, message, path=None, *, severity="warning", line=0, category="import_note"):
+    item = {"code": code, "severity": severity, "message": message, "category": category}
     if path:
         item["path"] = str(path)
     if line:
@@ -96,6 +99,11 @@ class _Inventory:
     full: bool = False
     scopes: list = field(default_factory=list)
     outside: set = field(default_factory=set)
+    listed: set = field(default_factory=set)
+
+    def admit_listed(self, path, depth):
+        self.listed.add(path)
+        return self.admit(path, depth)
 
     def truncate(self, path, resource):
         self.truncated = True
@@ -135,12 +143,8 @@ class _Inventory:
 
     def admit(self, path, depth):
         if self.add(path, depth):
-            if path not in self.outside and not any(path.is_relative_to(root) for root in self.scopes):
+            if path not in self.listed and not any(path.is_relative_to(root) for root in self.scopes):
                 self.outside.add(path)
-                self.issues.append(_issue(
-                    "external_dependency", "Compilation references a file outside the scanned roots", path,
-                    severity="info",
-                ))
             self.track(path)
             return True
         return False
@@ -253,8 +257,13 @@ class _Unit:
             "unitId": self.id, "top": top, "rtl_files": [source.path for source in self.sources],
             "include_paths": list(self.context[0]), "defines": list(self.context[1]),
             "filelist": self.manifest.filelist_path if self.manifest else None,
+            "libraryFlags": [list(values) for values in _library_flags(self.manifest)],
             "contexts": contexts,
         }
+
+
+def _library_flags(manifest):
+    return tuple(map(tuple, (manifest.lib_files, manifest.lib_dirs, manifest.lib_exts))) if manifest else ()
 
 
 def _load_sources(paths, context, manager, inventory):
@@ -342,7 +351,7 @@ def _unresolved_count(node):
     return int(node.is_blackbox) + sum(_unresolved_count(child) for child in node.children)
 
 
-def _collect_unit_candidates(unit, explicit_rtl, manager, issues, hierarchies, max_depth, in_scope=None):
+def _collect_unit_candidates(unit, explicit_rtl, manager, issues, hierarchies, max_depth, *, roots_by_id, in_scope=None):
     modules = _module_nodes(unit.primary)
     known = _module_nodes(unit.sources)
     refs = {name: set().union(*(_module_references(node) for node, _ in definitions))
@@ -407,6 +416,7 @@ def _collect_unit_candidates(unit, explicit_rtl, manager, issues, hierarchies, m
                 ))
             if hierarchy:
                 hierarchies[candidate["id"]] = hierarchy.to_dict()
+                roots_by_id[candidate["id"]] = hierarchy
                 if hierarchy.truncated:
                     issues.append(_issue(
                         "hierarchy_truncated", f"Hierarchy for {name!r} reaches the depth limit", candidate["path"],
@@ -427,7 +437,7 @@ def _report_blackboxes(node, issues):
     if node.is_blackbox:
         issues.append(_issue(
             "blackbox", f"Unresolved module {node.module_name!r} at {node.hierarchical_path}",
-            node.instance_source_file, line=node.instance_source_line,
+            node.instance_source_file, line=node.instance_source_line, category="unmapped_rtl",
         ))
     for child in node.children:
         _report_blackboxes(child, issues)
@@ -486,7 +496,7 @@ def _scan_paths(targets, inventory, progress):
 
 def _filelists(files, explicit, inventory):
     manifests = {
-        path: parse_filelist(path, admit=inventory.admit)
+        path: parse_filelist(path, admit=inventory.admit_listed)
         for path in files if path.suffix.lower() == ".f"
     }
     nested = {Path(path) for manifest in manifests.values() for path in manifest.nested_filelists}
@@ -495,7 +505,7 @@ def _filelists(files, explicit, inventory):
         # A cycle can leave every manifest looking like a nested entry.
         entries = [next(iter(manifests.values()))]
     for manifest in entries:
-        inventory.issues.extend(manifest.issues)
+        inventory.issues.extend({"category": "import_note", **issue} for issue in manifest.issues)
     return entries
 
 
@@ -623,13 +633,13 @@ def _deduplicate_filelist_candidates(modules, units, unit_manifests, explicit):
 
 def _classify(
     projects, folders, explicit, selected, rtl_paths, modules, headers, referenced, inventory,
-    unit_manifests,
+    unit_manifests, issues,
 ):
     records = [record for record, _, _, _ in modules]
     explicit_rtl = {path for path in explicit if path.suffix.lower() in RTL_SUFFIXES}
     incomplete = inventory.truncated or any(
         issue["severity"] == "error" or issue["code"] in _INCOMPLETE_FILELIST | {"hierarchy_truncated"}
-        for issue in inventory.issues
+        for issue in issues
     )
     project_intent, project_ids = _project_selection(projects, folders, explicit, selected, rtl_paths)
     if project_intent:
@@ -700,6 +710,7 @@ def _classify(
     return "empty", []
 
 
+@analysis_scope()
 def inspect_targets(scan_id: str, targets: list[dict], limits: dict | None = None, on_progress=None) -> dict:
     """Inspect local input paths and return a JSON-serializable snapshot for resolve_design.
 
@@ -731,6 +742,8 @@ def inspect_targets(scan_id: str, targets: list[dict], limits: dict | None = Non
     project_records = [_project_record(project, folders, manifests) for project in projects]
     owned = {Path(path) for manifest in manifests for path in [*manifest.rtl_files, *manifest.lib_files]}
     library_dirs = {Path(directory) for manifest in manifests for directory in manifest.lib_dirs}
+    declared_dirs = library_dirs | {Path(directory) for manifest in manifests for directory in manifest.include_paths}
+    inventory.scopes.extend(declared_dirs)
     rtl = [
         path for path in files if path.suffix.lower() in RTL_SUFFIXES and (
             path in explicit or (
@@ -771,10 +784,10 @@ def inspect_targets(scan_id: str, targets: list[dict], limits: dict | None = Non
     }
     in_scope = _filelist_scope(targeted_manifests, folders)
     progress("elaborate", 0, len(units))
-    module_records, referenced, hierarchies = [], set(), {}
+    module_records, referenced, hierarchies, roots = [], set(), {}, {}
     for index, unit in enumerate(units.values(), 1):
         candidates, foreign = _collect_unit_candidates(
-            unit, explicit, manager, inventory.issues, hierarchies, limits["depth"],
+            unit, explicit, manager, inventory.issues, hierarchies, limits["depth"], roots_by_id=roots,
             in_scope=in_scope if unit.id in targeted_manifests else None,
         )
         module_records.extend(candidates)
@@ -802,11 +815,34 @@ def inspect_targets(scan_id: str, targets: list[dict], limits: dict | None = Non
         if path.suffix.lower() in HEADER_SUFFIXES and path not in module_paths
         and (path in explicit or not module_records)
     ]
-    intent, chosen = _classify(
-        projects, folders, explicit, selected, set(rtl) | owned, module_records, headers, referenced, inventory,
-        unit_manifests,
-    )
+    def classify(issues):
+        return _classify(projects, folders, explicit, selected, set(rtl) | owned, module_records, headers,
+                         referenced, inventory, unit_manifests, issues)
+
+    # Select a provisional top so a diagnostic in an unused library cannot
+    # block opening it. Classify again with all diagnostics from retained files.
+    intent, chosen = classify([issue for issue in inventory.issues if issue.get("category") != "slang_diagnostic"])
     candidates = [*project_records, *(record for record, _, _, _ in module_records), *headers]
+    external = sorted(inventory.outside - inventory.listed)
+    if external:
+        count = len(external)
+        inventory.issues.append(_issue(
+            "external_dependency", f"Compilation references {count} external {'file' if count == 1 else 'files'}",
+            external[0], severity="info",
+        ))
+    raw_issues = _stable_issues(inventory.issues)
+    issues = raw_issues
+    if intent in {"wrapper", "leaf"} and len(chosen) == 1:
+        selected_candidate = next(candidate for candidate in candidates if candidate["id"] == chosen[0])
+        unit = units[selected_candidate["unitId"]]
+        if unit.manifest:
+            anchor = _infer_filelist_anchor_dir(Path(unit.manifest.filelist_path))
+            _, _, _, pruned = smart_library_sources(
+                [source.path for source in unit.sources], anchor, roots.get(chosen[0]), *unit.context,
+                library_flags=_library_flags(unit.manifest),
+            )
+            issues = scope_library_diagnostics(issues, pruned)
+    intent, chosen = classify(issues)
     candidates.sort(key=lambda item: (
         item["kind"] != "project", item["id"] not in chosen,
         Path(item["path"]) not in explicit, -item.get("coverage", 0), item["path"], item.get("line", 0), item["id"],
@@ -823,7 +859,7 @@ def inspect_targets(scan_id: str, targets: list[dict], limits: dict | None = Non
     fingerprint = _digest([inventory.watched, directory_stamps, unit_inputs, sorted(map(str, selected))])
     return {
         "scanId": scan_id, "fingerprint": fingerprint, "intent": intent, "candidates": candidates,
-        "selectedIds": chosen, "issues": _stable_issues(inventory.issues), "truncated": inventory.truncated,
+        "selectedIds": chosen, "issues": issues, "rawIssues": raw_issues, "truncated": inventory.truncated,
         "units": unit_inputs, "hierarchies": hierarchies, "inputPaths": input_paths,
         "fileFingerprints": inventory.watched, "directoryStamps": directory_stamps,
     }
@@ -901,14 +937,22 @@ def analyze_instance(inputs: dict, path_segments: list[str], overrides: dict[str
         "include_paths": inputs.get("include_paths", configuration.get("include_paths", [])),
         "defines": inputs.get("defines", configuration.get("defines", [])),
     }
-    contexts = inputs.get("contexts") or [default_context]
+    contexts = tuple(source_context(item["rtl_files"], item.get("include_paths", ()), item.get("defines", ()))
+                     for item in inputs.get("contexts") or [default_context])
     top = inputs.get("top", inputs.get("top_module", inputs.get("module")))
-    manager = slang.SourceManager()
+    max_depth = inputs.get("max_depth", 32)
+    library_flags = tuple(map(tuple, inputs.get("libraryFlags", ())))
+    key = top, tuple(path_segments), tuple((overrides or {}).items()), max_depth, library_flags
+    return cached_analysis("hierarchical instance", contexts, key, lambda: _analyze_instance(
+        contexts, top, path_segments, overrides, max_depth,
+    ))
+
+
+def _analyze_instance(contexts, top, path_segments, overrides, max_depth):
+    manager = None if len(contexts) == 1 else slang.SourceManager()
     trees, issues, fingerprints = [], [], {}
     for context in contexts:
-        _, parsed, options, read = _read_sources(
-            context["rtl_files"], context.get("include_paths", []), context.get("defines", []), manager=manager,
-        )
+        manager, parsed, options, read = _read_sources(*context, manager=manager)
         trees.extend(parsed)
         fingerprints.update(read.file_fingerprints)
         issues.extend(_issue("unreadable_source", message, severity="error") for message in read.diagnostics)
@@ -941,7 +985,6 @@ def analyze_instance(inputs: dict, path_segments: list[str], overrides: dict[str
         instance = _find_instance(actual_root, segments)
 
     issues.extend(_diagnostic_issues(manager, compilation.getAllDiagnostics()))
-    max_depth = inputs.get("max_depth", 32)
     node = _hierarchy_node(instance, manager, "", max(1, max_depth), set())
     _report_blackboxes(node, issues)
     ports = []

@@ -4,6 +4,8 @@ import re
 from os import walk
 from pathlib import Path
 
+from .analysis_cache import cached_analysis, source_context
+
 HEADER_SUFFIXES = frozenset({".svh", ".vh"})
 RTL_SUFFIXES = HEADER_SUFFIXES | {".sv", ".v"}
 PRUNED_DIRECTORIES = frozenset({".git", "node_modules", ".venv", "out", "build", "sim", "__pycache__"})
@@ -126,16 +128,22 @@ def reachable_modules(root):
             yield from reachable_modules(child)
 
 
-def smart_library_sources(files, anchor, root, include_paths, defines):
+def smart_library_sources(files, anchor, root, include_paths, defines, *, library_flags=()):
     """Narrow an opened filelist to local sources and active library dependencies."""
+    if root is None or root.truncated or all(Path(path).is_relative_to(anchor) for path in files):
+        return files, include_paths, {}, frozenset()
+
+    context = source_context(files, include_paths, defines)
+    reachable = frozenset(reachable_modules(root))
+    return cached_analysis("library pruning", (context,), (anchor, reachable, library_flags),
+                           lambda: _prune_library_sources(anchor, reachable, *context))
+
+
+def _prune_library_sources(anchor, reachable, files, include_paths, defines):
     from pyslang import syntax
 
     from .slang_parser import _declared_modules, _path_at, _read_sources
 
-    if root is None or root.truncated or all(Path(path).is_relative_to(anchor) for path in files):
-        return files, include_paths, {}
-
-    reachable = set(reachable_modules(root))
     manager, trees, _, read = _read_sources(files, include_paths, defines)
     kept = {path for path in files if Path(path).is_relative_to(anchor)}
     modules_by_path = {}
@@ -164,7 +172,15 @@ def smart_library_sources(files, anchor, root, include_paths, defines):
     # A file shared by multiple definitions must stay intact for compilation.
     # Record its visible module names so reloading YAML keeps the same catalog.
     scope = {path: sorted(names & reachable) for path, names in modules_by_path.items() if names - reachable}
-    return [path for path in files if path in kept], include_paths, scope
+    pruned = frozenset(path for path in files if path not in kept and Path(path) not in included)
+    return [path for path in files if path in kept], list(include_paths), scope, pruned
+
+
+def scope_library_diagnostics(issues, pruned):
+    """Keep compiler diagnostics from every retained source, package and include."""
+    return [issue for issue in issues if not (
+        issue.get("category") == "slang_diagnostic" and issue.get("path") in pruned
+    )]
 
 
 def restrict_source_modules(project, scope):
