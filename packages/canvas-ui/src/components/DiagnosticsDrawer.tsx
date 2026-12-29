@@ -17,9 +17,11 @@ export function DiagnosticsPill({ issues, language, open, aboveMinimap, onClick 
 }) {
   const copy = strings(language);
   const counts = countByCategory(issues);
-  return <button type="button" className="diagnostics-pill" data-clean={!issues.length} data-raised={aboveMinimap}
+  const errors = issues.filter(({ severity }) => severity === 'error').length;
+  const warnings = issues.filter(({ severity }) => severity === 'warning').length;
+  return <button type="button" className="diagnostics-pill" data-clean={!errors && !warnings} data-raised={aboveMinimap}
     aria-haspopup="dialog" aria-expanded={open} title={copy.diagnostics} onClick={onClick}>
-    <span className="diagnostics-total"><span aria-hidden="true">{issues.length ? '⚠' : '✓'}</span> {copy.diagnosticCount(issues.length)}</span>
+    <span className="diagnostics-total">{copy.diagnosticPill(errors, warnings)}</span>
     {!!issues.length && <span className="diagnostics-counts">
       {diagnosticCategories.filter((category) => counts.has(category)).map((category) =>
         <span key={category}>{category} {counts.get(category)}</span>)}
@@ -27,8 +29,8 @@ export function DiagnosticsPill({ issues, language, open, aboveMinimap, onClick 
   </button>;
 }
 
-export function DiagnosticsDrawer({ issues, language, onClose, onFocus }: DiagnosticProps & {
-  onClose: () => void; onFocus: (target: DiagnosticTarget) => void;
+export function DiagnosticsDrawer({ issues, language, onClose, onFocus, onReveal }: DiagnosticProps & {
+  onClose: () => void; onFocus: (target: DiagnosticTarget) => void; onReveal?: (path: string, line: number) => void;
 }) {
   const copy = strings(language);
   const [filter, setFilter] = useState<DiagnosticCategory | ''>('');
@@ -46,9 +48,13 @@ export function DiagnosticsDrawer({ issues, language, onClose, onFocus }: Diagno
       {!groups.length && <p className="signoff-empty">{copy.diagnosticEmpty}</p>}
       {groups.map((category) => <section className="diagnostics-group" key={category}>
         <h3>{copy.diagnosticCategories[category]} <span>{counts.get(category)}</span></h3>
-        <ul>{issues.filter((issue) => issue.category === category).map(({ code, message, target, severity }, index) => {
+        <ul>{issues.filter((issue) => issue.category === category).map(({ code, message, target, severity, rtlFile, rtlLine }, index) => {
           const content = <><span className="diagnostic-code" data-severity={severity}>{code}</span><span>{message}</span></>;
-          return <li key={index}>{target ? <button type="button" onClick={() => onFocus(target)}>{content}</button> :
+          const reveal = rtlFile && rtlLine && onReveal ? () => onReveal(rtlFile, rtlLine) : undefined;
+          return <li key={index}>{target || reveal ? <button type="button" onClick={() => {
+            if (target) onFocus(target);
+            reveal?.();
+          }}>{content}</button> :
             <div title={copy.diagnosticNoTarget}>{content}</div>}</li>;
         })}</ul>
       </section>)}

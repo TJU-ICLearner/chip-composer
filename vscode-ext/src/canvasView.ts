@@ -123,7 +123,7 @@ export class CanvasView implements vscode.Disposable {
     const nonce = randomBytes(24).toString("base64");
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-${nonce}'; style-src ${webview.cspSource}; style-src-attr 'unsafe-inline'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-${nonce}' ${webview.cspSource}; connect-src ${webview.cspSource}; worker-src blob: ${webview.cspSource}; style-src ${webview.cspSource}; style-src-attr 'unsafe-inline'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource}">
 <title>Chip Composer Canvas</title><link rel="stylesheet" href="${webview.asWebviewUri(style)}">
 </head><body><div id="root"></div><script nonce="${nonce}" type="module" src="${webview.asWebviewUri(script)}"></script></body></html>`;
   }

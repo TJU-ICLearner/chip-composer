@@ -44,7 +44,7 @@ it('shows draft and inspect status pills with Save as .chip.yaml and expandable 
   fireEvent.click(screen.getByRole('button', { name: 'Save as .chip.yaml' }));
   expect(onSave).toHaveBeenCalledOnce();
 
-  const issueToggle = screen.getByRole('button', { name: '2 issues' });
+  const issueToggle = screen.getByRole('button', { name: 'Import Notes (2)' });
   expect(issueToggle.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(issueToggle);
   expect(issueToggle.getAttribute('aria-expanded')).toBe('true');
@@ -55,7 +55,7 @@ it('shows draft and inspect status pills with Save as .chip.yaml and expandable 
     pending onCancel={vi.fn()} onSave={onSave} />);
   expect(screen.getByText('只读透视')).toBeTruthy();
   expect(screen.getByRole<HTMLButtonElement>('button', { name: '另存为 .chip.yaml' }).disabled).toBe(true);
-  expect(screen.getByRole('button', { name: '2 个问题' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '导入说明 (2)' })).toBeTruthy();
   expect(screen.getByRole('alert').textContent).toBe('Save failed');
 
   rerender(<SmartOpenBar mode="existing" language="en" onCancel={vi.fn()} />);
@@ -86,4 +86,23 @@ it('shows Original RTL, Preview Diff with hunk badge, and surgical patch protect
   expect(screen.getByRole('status').textContent).toBe('含手写逻辑 · 无损补丁保护');
   expect(screen.getByRole('button', { name: '打开原 RTL' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '预览补丁 Diff' })).toBeTruthy();
+});
+
+it('links unmapped import notes to RTL and offers opt-in patching in surgical mode', () => {
+  const onReveal = vi.fn();
+  const onApplyPatch = vi.fn();
+  const onSave = vi.fn();
+  render(<SmartOpenBar mode="inspect" editMode="surgical" language="en" onCancel={vi.fn()} onSave={onSave}
+    canSaveDraft={false} onReveal={onReveal} issues={[
+      { code: 'unmapped_rtl', message: 'Unmapped assignment', severity: 'warning', path: 'top.sv', line: 19 },
+      { code: 'other', message: 'Library loaded', severity: 'info' },
+    ]} rtlSource={{ path: 'top.sv', onOpen: vi.fn(), onPreviewDiff: vi.fn(), onApplyPatch }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Import Notes (2)' }));
+  expect(screen.getByRole('heading', { name: 'Unmapped RTL' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Import details' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'top.sv:19' }));
+  expect(onReveal).toHaveBeenCalledExactlyOnceWith('top.sv', 19);
+  fireEvent.click(screen.getByRole('button', { name: 'Apply Patch to Original RTL' }));
+  expect(onApplyPatch).toHaveBeenCalledOnce();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save as .chip.yaml' }).disabled).toBe(true);
 });

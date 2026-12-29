@@ -11,6 +11,7 @@ interface Props {
   onSelectNode: (nodeId: string, pinEndpoint?: string) => void;
   onSelectEdge: (edgeId: string, connId?: string) => void;
   onClose: () => void;
+  onReveal?: (match: Match) => void;
 }
 
 type Match = { id: string; label: string; detail: string } & (
@@ -69,7 +70,7 @@ export function CanvasSearch({ open, ...props }: Props) {
   return open ? <SearchDialog {...props} /> : null;
 }
 
-function SearchDialog({ language, nodes, edges, onSelectNode, onSelectEdge, onClose }: Omit<Props, 'open'>) {
+function SearchDialog({ language, nodes, edges, onSelectNode, onSelectEdge, onReveal, onClose }: Omit<Props, 'open'>) {
   const listId = useId();
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
@@ -105,7 +106,9 @@ function SearchDialog({ language, nodes, edges, onSelectNode, onSelectEdge, onCl
     event.stopPropagation();
     if (key === 'Escape') onClose();
     else if (key === 'Enter') {
-      if (matches[activeIndex]) select(matches[activeIndex]);
+      const match = matches[activeIndex];
+      if (match && (event.metaKey || event.ctrlKey) && onReveal) onReveal(match);
+      else if (match) select(match);
     } else if (matches.length) {
       const step = key === 'ArrowDown' ? 1 : -1;
       setIndex((activeIndex + step + matches.length) % matches.length);
@@ -130,6 +133,8 @@ function SearchDialog({ language, nodes, edges, onSelectNode, onSelectEdge, onCl
               borderRadius: 6, overflowWrap: 'anywhere', background: i === activeIndex ? 'var(--surface-raised)' : undefined }}>
             <span className="tie-width">{match.category}</span>
             <strong>{match.label}</strong>
+            {onReveal && <button type="button" className="search-reveal" aria-label={copy.jumpRtl} title={copy.jumpRtl}
+              onClick={(event) => { event.stopPropagation(); onReveal(match); }}>↗</button>}
             {match.detail && match.detail !== match.label && <small style={{ color: 'var(--muted)' }}>{match.detail}</small>}
           </li>
         ))}

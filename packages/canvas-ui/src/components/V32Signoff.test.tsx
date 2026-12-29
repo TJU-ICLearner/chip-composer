@@ -183,17 +183,17 @@ it('supports 4-mode color overlay with Power Domains, solid badges, Views dropdo
 
   fireEvent.click(viewsBtn);
   fireEvent.click(screen.getByRole('button', { name: 'Clock / Reset Trees' }));
-  const treeDrawer = screen.getByRole('dialog', { name: 'Clock / Reset Trees' });
+  const treeDrawer = await screen.findByRole('dialog', { name: 'Clock / Reset Trees' });
   fireEvent.click(within(treeDrawer).getByRole('button', { name: 'u_apb.pclk' }));
   expect(container.querySelector('.react-flow__node[data-id="u_apb"] .ip-card')?.getAttribute('data-selected')).toBe('true');
 
   fireEvent.click(viewsBtn);
   fireEvent.click(screen.getByRole('button', { name: 'Address Map & Matrix' }));
-  expect(screen.getByRole('dialog', { name: 'Address Map & Matrix' })).toBeTruthy();
+  expect(await screen.findByRole('dialog', { name: 'Address Map & Matrix' })).toBeTruthy();
 
   fireEvent.click(viewsBtn);
   fireEvent.click(screen.getByRole('button', { name: 'DFT Broadcast' }));
-  const dftModal = screen.getByRole('dialog', { name: 'DFT Broadcast' });
+  const dftModal = await screen.findByRole('dialog', { name: 'DFT Broadcast' });
   fireEvent.click(within(dftModal).getByRole('button', { name: 'Broadcast' }));
   expect(postMessage).toHaveBeenLastCalledWith({ type: 'broadcastDft', payload: expect.objectContaining({ signalKind: 'mbist_en' }) });
 });

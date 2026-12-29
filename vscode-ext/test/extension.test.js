@@ -114,7 +114,7 @@ test("View in Chip Composer uses the editor selection, falls back to Smart Open,
   const { handlers, smartCalls, symbols, info } = activateCommands(t, { activeTextEditor, symbolCanvas: false });
   await handlers.get("socComposer.viewInChipComposer")();
   const resolved = { symbol: "win_viol_pulse_o", kind: "port", instanceName: "u_core", portName: "win_viol_pulse_o",
-    netName: "win_viol_wdt", line: 2 };
+    netName: "win_viol_wdt", line: 2, filePath: uri.fsPath };
   assert.deepEqual(symbols, [[uri, resolved]]);
   assert.deepEqual(smartCalls, [{ clicked: uri.fsPath, selected: undefined, adding: false, symbol: resolved }]);
 
@@ -165,7 +165,7 @@ test("contributes localized Open with Chip Composer and Add to Current Canvas me
   const nlsEn = require("../package.nls.json");
   const nlsZh = require("../package.nls.zh-cn.json");
   const lock = require("../package-lock.json");
-  assert.equal(pkg.version, "3.4.4");
+  assert.equal(pkg.version, "3.5.0");
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[""].version, pkg.version);
   assert.equal(pkg.name, "chip-composer");

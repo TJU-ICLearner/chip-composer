@@ -320,21 +320,30 @@ export function BusEdge(props: EdgeProps<BusFlowEdge>) {
   const hasBadges = Boolean(label || wire.invert || isInterface || (!powerMode && (status || rdc)) || slice || powerBadges.length > 0 || diffKind);
   return (
     <>
-      {data.focused && <path d={path} className="canvas-wire-focus" fill="none" strokeDasharray="none" aria-hidden="true" />}
-      {!data.spotlight && !powerMode && !diffKind && status === 'unplanned' && <>
-        <path d={path} className={`cdc-halo cdc-outer-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
-          stroke={crossingColors.cdcHalo[theme]} />
-        <path d={path} className={`cdc-halo cdc-inner-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
-          stroke={crossingColors.unplanned[theme]} />
-      </>}
-      {!data.spotlight && !powerMode && !diffKind && rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
-        stroke={crossingColors.rdc[theme]} />}
-      <BaseEdge id={props.id} path={path} interactionWidth={18}
-        style={{ strokeDasharray: 'none', stroke, '--signal-color': stroke } as CSSProperties}
-        {...signalMarkerProps(kind, markerPrefix, stroke)}
-        className={['bus-edge', `signal-${kind}`, wire.concatTarget && 'concat-wire', health, filterClass,
-          domain && 'domain-wire', diffKind && `diff-wire diff-${diffKind}`, !powerMode && status && `cdc-crossing cdc-${status}`,
-          !powerMode && rdc && 'rdc-crossing', (active || selected) && 'active'].filter(Boolean).join(' ')} />
+      <g className="wire-interaction">
+        {data.focused && <path d={path} className="canvas-wire-focus" fill="none" strokeDasharray="none" aria-hidden="true" />}
+        {!data.spotlight && !powerMode && !diffKind && status === 'unplanned' && <>
+          <path d={path} className={`cdc-halo cdc-outer-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+            stroke={crossingColors.cdcHalo[theme]} />
+          <path d={path} className={`cdc-halo cdc-inner-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+            stroke={crossingColors.unplanned[theme]} />
+        </>}
+        {!data.spotlight && !powerMode && !diffKind && rdc && <path d={path} className={`rdc-halo ${colorClass}`} fill="none" strokeDasharray="none" aria-hidden="true"
+          stroke={crossingColors.rdc[theme]} />}
+        <title>{[`${wire.sourceEndpoint} → ${wire.targetEndpoint}`,
+          wire.sourceWidth != null && (wire.targetWidth == null || wire.sourceWidth === wire.targetWidth
+            ? `${wire.sourceWidth} bit` : `${wire.sourceWidth} → ${wire.targetWidth} bit`),
+          cdc ? `${cdc.sourceDomain} → ${cdc.targetDomain}` : wire.clockDomain,
+          rdc ? `${rdc.srcResetDomain} → ${rdc.dstResetDomain}` : wire.resetDomain,
+          wire.powerCrossing ? `${wire.powerCrossing.srcDomain} → ${wire.powerCrossing.dstDomain}` : wire.powerDomain,
+        ].filter(Boolean).join(' · ')}</title>
+        <BaseEdge id={props.id} path={path} interactionWidth={18}
+          style={{ strokeDasharray: 'none', stroke, '--signal-color': stroke } as CSSProperties}
+          {...signalMarkerProps(kind, markerPrefix, stroke)}
+          className={['bus-edge', `signal-${kind}`, wire.concatTarget && 'concat-wire', health, filterClass,
+            domain && 'domain-wire', diffKind && `diff-wire diff-${diffKind}`, !powerMode && status && `cdc-crossing cdc-${status}`,
+            !powerMode && rdc && 'rdc-crossing', (active || selected) && 'active'].filter(Boolean).join(' ')} />
+      </g>
       {data.spotlightLabel && <SpotlightWireLabel x={centerX} y={centerY} name={data.spotlightLabel} />}
       {(hasBadges || showWaypointHandles) && <EdgeLabelRenderer>
         {hasBadges && <div className={`edge-label-stack ${data.spotlight === false ? 'spotlight-dimmed' : ''}`}

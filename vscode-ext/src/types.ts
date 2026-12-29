@@ -513,6 +513,7 @@ export interface PreviewRtlChangesResult {
 }
 
 export interface CanvasState {
+  editMode?: EditMode;
   originalRtlPath?: string | null;
   sourceLineMap?: Record<string, number>;
   rtlRenderMode?: RtlRenderMode;
@@ -675,6 +676,7 @@ export type Issue = {
 };
 export type Intent = 'project' | 'wrapper' | 'composition' | 'leaf' | 'header';
 export type ScanIntent = Intent | 'choose' | 'empty';
+export type EditMode = 'readonly' | 'surgical' | 'full';
 export type SessionMode = 'existing' | 'draft' | 'inspect';
 export type Candidate = {
   id: string; kind: Intent; path: string; top?: string; line?: number;
@@ -733,7 +735,7 @@ type BubbleUpResult = { ok: boolean; topPortName?: string; error?: string };
 
 type LegacyHostMessage =
   | { type: 'ready'; api?: number }
-  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number; key?: string }
+  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number; key?: string; preserveFocus?: boolean }
   | { type: 'openOriginalRtl' }
   | { type: 'previewRtlChanges' }
   | { type: 'drillDown'; instance: string; module: string }
@@ -776,6 +778,7 @@ type LegacyHostMessage =
   | { type: 'toggleLanguage'; language: Language };
 
 export type HostMessage = (LegacyHostMessage & Partial<RequestContext>)
+  | { type: 'applySurgicalPatch' | 'reloadRtl' | 'listGitRefs' }
   | { type: 'cancelOpen'; scanId: string }
   | ({ type: 'requestSyncDiff' } & Partial<RequestContext>)
   | ({ type: 'applySyncDiff'; acceptRenames?: [string, string][] } & Partial<RequestContext>)
@@ -849,12 +852,14 @@ export type SymbolTarget = {
   netName?: string;
   line?: number;
   fileKind?: FileKind;
+  filePath?: string;
 };
 
 export type CanvasMessage =
   | { type: 'state'; state: CanvasState; language?: Language; bundleBuses?: boolean; theme: CanvasTheme;
       ctx: SessionContext; mode: SessionMode; dirty: boolean; lossless: boolean; canUndo: boolean; canRedo: boolean;
-      fingerprint?: string }
+      fingerprint?: string; editMode?: EditMode; canSaveDraft?: boolean; rtlChanged?: boolean }
+  | { type: 'gitRefs'; gitRefs: GitRefOption[] }
   | ({ type: 'openProgress' } & ScanProgress)
   | ({ type: 'syncDiffResult'; diff: IpSyncDiffPayload } & Partial<RequestContext>)
   | ({ type: 'crossHierarchyTraceResult'; payload: CrossHierarchyTrace } & Partial<RequestContext>)
@@ -883,6 +888,7 @@ export interface ProjectResult {
   inputPaths?: string[];
   issues?: Issue[];
   lossless?: boolean;
+  editMode?: EditMode;
 }
 
 export interface MutationResponse extends ProjectResult {
@@ -1124,8 +1130,15 @@ export interface RpcMethods {
     params: ProjectSource & SmokeSimOptions;
     result: SmokeSimResult;
   };
+  'project.applySurgicalPatch': {
+    params: Doc & { expectedOriginalSha256: string };
+    result: {
+      ok: boolean; appliedPath?: string | null; originalSha256?: string | null; newSha256?: string | null;
+      hunkCount: number; unifiedDiff?: string; reason?: string | null;
+    };
+  };
   'project.listGitRefs': {
-    params: ProjectSource & { limit?: number };
+    params: { filePath: string; limit?: number };
     result: { gitRefs: GitRefOption[] };
   };
 }

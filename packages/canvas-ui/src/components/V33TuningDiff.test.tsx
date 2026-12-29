@@ -60,7 +60,7 @@ function connectedCanvas() {
 }
 
 it('reorders IP bus groups and standalone pins via portOrder, persists via saveLayout, and keeps SVG export in sync', async () => {
-  expect(pkg.version).toBe('3.4.4');
+  expect(pkg.version).toBe('3.5.0');
   const gpio = acceptanceNodes().find((n) => n.id === 'u_gpio')!;
   const initialIds = gpio.busGroups.map((g) => g.id);
   expect(initialIds).toEqual(['u_gpio::bus:0', 'u_gpio::bus:1', 'u_gpio.irq_enable', 'u_gpio.gpio_irq']);
@@ -242,7 +242,7 @@ it('opens ArchDiffDrawer from Views menu, overlays solid-wire Added/Removed/Modi
   fireEvent.click(viewsBtn);
   fireEvent.click(screen.getByRole('button', { name: 'Arch Diff (Git)' }));
 
-  const drawer = screen.getByRole('dialog', { name: 'Git Architecture Diff' });
+  const drawer = await screen.findByRole('dialog', { name: 'Git Architecture Diff' });
   const select = within(drawer).getByRole('combobox', { name: 'Base Git Ref' });
   fireEvent.change(select, { target: { value: 'HEAD~1' } });
   fireEvent.click(within(drawer).getByRole('button', { name: 'Compare' }));

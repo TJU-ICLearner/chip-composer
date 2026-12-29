@@ -1,4 +1,6 @@
 {
+  "command.applySurgicalPatch": "应用补丁到原 RTL",
+  "config.autoRefreshOnRtlSave": "保存或从外部修改 RTL 后自动刷新干净的只读画布。",
   "command.setupBackend": "安装 / 修复 Python 后端",
   "command.openSmart": "用 Chip Composer 打开",
   "command.viewInChipComposer": "在 Chip Composer 中查看",

@@ -30,6 +30,7 @@ export async function writeTextAtomically(
   text: string | Uint8Array,
   expectedText?: string,
   beforePublish?: () => void | Promise<void>,
+  overwrite = false,
 ): Promise<void> {
   const mode = await stat(path).then((info) => info.mode, (error) => {
     if (!isMissing(error)) throw error;
@@ -47,7 +48,10 @@ export async function writeTextAtomically(
     } finally {
       await file.close();
     }
-    if (expectedText === undefined) {
+    if (overwrite) {
+      await beforePublish?.();
+      await rename(temporary, path);
+    } else if (expectedText === undefined) {
       // Publish a complete file only if the destination is still missing.
       await beforePublish?.();
       await link(temporary, path);

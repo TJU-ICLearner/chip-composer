@@ -17,33 +17,26 @@ const baseFinding = {
   ],
 };
 
-test("publishes actionable DRC severities and positions on YAML, wrapper, and RTL", (t) => {
+test("publishes one Problems entry per finding, regardless of whether YAML is open", (t) => {
   const manager = new DrcDiagnosticsManager();
-  t.after(() => manager.dispose());
-  const advisory = { ...baseFinding, severity: "WARNING", yamlLine: 5 };
-  const waived = { ...baseFinding, waived: true };
-  const state = { yamlPath, wrapperPath, drcFindings: [baseFinding, advisory, waived] };
-  manager.update(state);
-  assert.equal(diagnosticsByUri.has(yamlPath), false);
-  assert.equal(diagnosticsByUri.get(wrapperPath)[0].range.start.line, 6);
-  assert.equal(diagnosticsByUri.get(join(root, "rtl/dma.sv"))[0].range.start.line, 8);
-
-  vscode.workspace.textDocuments = [{
-    uri: vscode.Uri.file(yamlPath), lineCount: 15,
-    lineAt: (lineNumber) => ({ lineNumber, firstNonWhitespaceCharacterIndex: 0, text: "example" }),
-  }];
-  t.after(() => { vscode.workspace.textDocuments = []; });
-  manager.update(state);
-
-  const yamlDiagnostics = diagnosticsByUri.get(yamlPath);
-  assert.deepEqual(yamlDiagnostics.map(({ range, severity, code, source }) => [range.start.line, severity, code, source]), [
-    [3, vscode.DiagnosticSeverity.Error, "UNDRIVEN_INPUT", "Chip Composer"],
-    [4, vscode.DiagnosticSeverity.Warning, "UNDRIVEN_INPUT", "Chip Composer"],
-  ]);
-  assert.equal(manager.getMetadata(vscode.Uri.file(yamlPath), yamlDiagnostics[0]).finding, baseFinding);
-
-  manager.update({ yamlPath, wrapperPath, drcFindings: [] });
-  assert.equal(diagnosticsByUri.size, 0);
+  t.after(() => { manager.dispose(); vscode.workspace.textDocuments = []; });
+  const originalRtlPath = join(root, "original.sv");
+  const wrapperUri = vscode.Uri.file(originalRtlPath);
+  const mapped = { ...baseFinding, rtlFile: wrapperPath, rtlLine: 30 };
+  const waived = { ...baseFinding, ruleId: "WAIVED", waived: true };
+  const state = { yamlPath, wrapperPath, originalRtlPath, sourceLineMap: { "pin:u_dma.en": 42 },
+    drcFindings: [mapped, baseFinding, waived] };
+  function verify() {
+    manager.update(state, undefined, { wrapperUri, editable: true });
+    assert.equal(diagnosticsByUri.has(yamlPath), false);
+    assert.equal(diagnosticsByUri.has(wrapperPath), false);
+    assert.equal(diagnosticsByUri.get(originalRtlPath)[0].range.start.line, 41);
+    assert.equal(diagnosticsByUri.get(join(root, "rtl/dma.sv"))[0].range.start.line, 8);
+    assert.equal([...diagnosticsByUri.values()].flat().length, 2);
+  }
+  verify();
+  vscode.workspace.textDocuments = [{ uri: vscode.Uri.file(yamlPath), lineCount: 15 }];
+  verify();
 });
 
 test("offers native actions with their original finding and ignores unrelated diagnostics", (t) => {
@@ -54,9 +47,10 @@ test("offers native actions with their original finding and ignores unrelated di
     quickFixes: [{ id: "export_to_top", action: "export_to_top", title: "Export to Wrapper Top Port", endpoint: "u_dma.done" }],
   };
   manager.update({ yamlPath, wrapperPath, drcFindings: [baseFinding, output] });
-  const [inputDiagnostic, outputDiagnostic] = diagnosticsByUri.get(wrapperPath);
+  const rtl = join(root, "rtl/dma.sv");
+  const [inputDiagnostic, outputDiagnostic] = diagnosticsByUri.get(rtl);
   const provider = new SocComposerCodeActionProvider(manager);
-  const document = { uri: vscode.Uri.file(wrapperPath) };
+  const document = { uri: vscode.Uri.file(rtl) };
   const copiedDiagnostic = { ...inputDiagnostic };
   const actions = provider.provideCodeActions(document, undefined, {
     diagnostics: [copiedDiagnostic, outputDiagnostic, { ...inputDiagnostic, source: "another-extension" }],
@@ -77,7 +71,7 @@ test("keeps text parse errors separate from DRC and restricts read-only quick fi
   const yamlUri = vscode.Uri.file(yamlPath);
   const previewUri = vscode.Uri.from({ scheme: "chip-composer-preview", path: "/sess-1/soc_top.v" });
   const ctx = { sessionId: "sess-1", revision: 2, instancePath: [] };
-  const finding = { ...baseFinding, id: "finding-1" };
+  const finding = { ...baseFinding, rtlFile: "", rtlLine: 0, id: "finding-1" };
 
   manager.showTextError(yamlUri, "Line 3: bad yaml", 3);
   manager.update({ yamlPath, wrapperPath, drcFindings: [finding] }, ctx, { wrapperUri: previewUri, editable: false });

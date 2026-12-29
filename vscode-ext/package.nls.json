@@ -1,4 +1,6 @@
 {
+  "command.applySurgicalPatch": "Apply Patch to Original RTL",
+  "config.autoRefreshOnRtlSave": "Refresh clean read-only canvases after RTL is saved or changed on disk.",
   "command.setupBackend": "Setup / Repair Python Backend",
   "command.openSmart": "Open with Chip Composer",
   "command.viewInChipComposer": "View in Chip Composer",

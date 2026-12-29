@@ -1,5 +1,4 @@
-import ELK from 'elkjs/lib/elk.bundled.js';
-import type { ElkNode } from 'elkjs/lib/elk-api';
+import type { ELK, ElkNode } from 'elkjs/lib/elk-api';
 import type { CanvasEdge, CanvasNode } from '../types';
 import { CARD_WIDTH, LAYER_GAP, NODE_GAP, nodeGeometry, type OpenGroups, type Point } from './geometry';
 
@@ -115,7 +114,21 @@ function fallbackLayout(nodes: CanvasNode[], open: OpenGroups): CanvasLayout {
   return { positions, routes: {} };
 }
 
-const elk = new ELK();
+let elk: Promise<ELK> | undefined;
+let layoutQueue: Promise<unknown> = Promise.resolve();
+function runLayout(input: ElkNode, current: () => boolean) {
+  const task = layoutQueue.then(async () => {
+    if (!current()) return;
+    elk ??= import('elkjs/lib/elk.bundled.js').then(({ default: Engine }) => new Engine()).catch((error) => {
+      elk = undefined;
+      throw error;
+    });
+    const engine = await elk;
+    if (current()) return engine.layout(input);
+  });
+  layoutQueue = task.catch(() => {});
+  return task;
+}
 
 function preservePositions(layout: CanvasLayout, nodes: CanvasNode[], edges: CanvasEdge[], open: OpenGroups,
   saved: CanvasLayout['positions']): CanvasLayout {
@@ -151,13 +164,17 @@ function preservePositions(layout: CanvasLayout, nodes: CanvasNode[], edges: Can
   return { positions, routes };
 }
 
+export function layoutCanvas(
+  nodes: CanvasNode[], edges: CanvasEdge[], open?: OpenGroups, engine?: Pick<ELK, 'layout'>, saved?: CanvasLayout['positions'],
+): Promise<CanvasLayout>;
+export function layoutCanvas(
+  nodes: CanvasNode[], edges: CanvasEdge[], open: OpenGroups, engine: Pick<ELK, 'layout'> | undefined,
+  saved: CanvasLayout['positions'] | undefined, current: () => boolean,
+): Promise<CanvasLayout | undefined>;
 export async function layoutCanvas(
-  nodes: CanvasNode[],
-  edges: CanvasEdge[],
-  open: OpenGroups = new Set(),
-  engine: Pick<typeof elk, 'layout'> = elk,
-  saved: CanvasLayout['positions'] = {},
-): Promise<CanvasLayout> {
+  nodes: CanvasNode[], edges: CanvasEdge[], open: OpenGroups = new Set(), engine?: Pick<ELK, 'layout'>,
+  saved: CanvasLayout['positions'] = {}, current = () => true,
+): Promise<CanvasLayout | undefined> {
   try {
     const portInsets = new Map<string, number>();
     const nodeInsets = new Map<string, number>();
@@ -209,7 +226,8 @@ export async function layoutCanvas(
           : [];
       }),
     };
-    const graph = await engine.layout(input);
+    const graph = await (engine ? engine.layout(input) : runLayout(input, current));
+    if (!graph || !current()) return;
     const positions = Object.fromEntries(graph.children?.map((node) => [node.id, {
       x: (node.x ?? 0) + (nodeInsets.get(node.id) ?? 0), y: node.y ?? 0,
     }]) ?? []);

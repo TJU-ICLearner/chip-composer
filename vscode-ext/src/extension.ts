@@ -210,6 +210,7 @@ export function activate(context: vscode.ExtensionContext): void {
         : "Select or place cursor on a signal, port, or instance name.");
       return;
     }
+    if (document.uri.scheme === "file") target.filePath = document.uri.fsPath;
     if (!await canvas.viewSymbol(document.uri, target) && document.uri.scheme === "file") {
       await smart.open(document.uri, undefined, false, target);
     }
@@ -217,6 +218,7 @@ export function activate(context: vscode.ExtensionContext): void {
   register("socComposer.addTargets", (clicked?: unknown, selected?: unknown) => smartOpen(clicked, selected, true));
   register("socComposer.saveDraft", () => canvas.saveDraft());
   register("socComposer.openOriginalRtl", () => canvas.openOriginalRtl());
+  register("socComposer.applySurgicalPatch", () => canvas.applySurgicalPatch());
   register("socComposer.previewRtlChanges", () => canvas.previewRtlChanges());
   register("socComposer.previewWrapper", () => canvas.showWrapperPreview());
   register("socComposer.regenerateCleanWrapperPreview", () => canvas.regenerateCleanWrapperPreview());

@@ -200,7 +200,6 @@ const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps
           title={copy.issueCounts(errors, warnings, cdcCount)}>
           {[errors > 0 && `⛔ ${errors}`, warnings > 0 && `⚠ ${warnings}`, cdcCount > 0 && `CDC ${cdcCount}`].filter(Boolean).join(' · ')}
         </span>}
-        <DiffPill status={data.diffStatus} />
         <FsmButton data={data} />
         {card.hasChildren && data.onDrillDown && <button type="button" className="ip-enter summary-enter nodrag nopan"
           title={copy.drillInto(card.subtitle, card.childCount ?? 0)} aria-label={copy.enterIp}

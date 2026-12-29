@@ -13,6 +13,9 @@ const responder = String.raw`
   readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const request = JSON.parse(line);
     switch (request.method) {
+      case "slow":
+        setTimeout(() => process.stdout.write(answer(request, process.pid) + "\n"), 85);
+        return;
       case "first":
         first = request;
         return;
@@ -32,7 +35,7 @@ const responder = String.raw`
       case "exit":
         process.exit(7);
       case "ping":
-        process.stdout.write(answer(request, { ok: true }) + "\n");
+        process.stdout.write(answer(request, { ok: true, pid: process.pid }) + "\n");
     }
   });
 `;
@@ -66,13 +69,17 @@ test("surfaces JSON-RPC errors and keeps the transport usable", async (t) => {
     assert.deepEqual(error.data, { reason: "PORT" });
     return true;
   });
-  assert.deepEqual(await rpc.request("ping"), { ok: true });
+  assert.equal((await rpc.request("ping")).ok, true);
 });
 
-test("rejects timed-out requests and restarts on the next call", async (t) => {
+test("isolates request deadlines and keeps the same process for concurrent work", async (t) => {
   const rpc = createClient(t);
-  await assert.rejects(rpc.request("first", undefined, 25), /timed out during first/);
-  assert.deepEqual(await rpc.request("ping"), { ok: true });
+  const { pid } = await rpc.request("ping");
+  const timedOut = rpc.request("first", undefined, 25);
+  const concurrent = rpc.request("slow", undefined, 500);
+  await assert.rejects(timedOut, /timed out during first/);
+  assert.equal(await concurrent, pid);
+  assert.equal((await rpc.request("ping")).pid, pid);
 });
 
 test("rejects requests on child exit and on disposal", async (t) => {

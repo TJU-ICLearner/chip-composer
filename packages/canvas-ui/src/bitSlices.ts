@@ -19,7 +19,9 @@ const low = (range: BitRange) => Math.min(range.first, range.last);
 const high = (range: BitRange) => Math.max(range.first, range.last);
 export const intersects = (a: BitRange, b: BitRange) => low(a) <= high(b) && low(b) <= high(a);
 
-export function pinBitRange(pin: Pick<PinPort, 'width'>): BitRange | undefined {
+export function pinBitRange(pin: Pick<PinPort, 'width' | 'range'>): BitRange | undefined {
+  const declared = pin.range && parseBitRange(pin.range);
+  if (declared) return declared;
   if (!pin.width || !Number.isSafeInteger(pin.width) || pin.width < 1) return;
   return { first: pin.width - 1, last: 0 };
 }
