@@ -9,8 +9,7 @@ from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
 from rtl_studio.checker.drc import DrcReport, DrcSeverity
 from rtl_studio.checker.fsm import FsmInfo, extract_project_fsms
 from rtl_studio.checker.power_domain import analyze_power_domains
-from rtl_studio.core.address_map import build_address_map_and_matrix
-from rtl_studio.core.arch_diff import list_git_refs_for_spec
+from rtl_studio.core.address_map import build_address_map_and_matrix, bus_alias
 from rtl_studio.core.bit_slice import connection_slices, has_pin_slice_binding, slice_mapping_pad
 from rtl_studio.core.bus_templates import resolve_bus_templates, resolve_naming_convention
 from rtl_studio.core.dft_wiring import discover_dft_pins
@@ -388,12 +387,12 @@ def serialize_clock_reset_trees(report) -> dict:
 
 def serialize_address_map(report) -> dict:
     protocol_by_slave_bus = {}
-    protocol_by_slave = {}
+    protocols_by_alias = defaultdict(set)
     for entry in report.matrix:
         proto = entry.protocol.upper() if entry.protocol else ""
         if proto:
             protocol_by_slave_bus.setdefault((entry.slave_inst, entry.slave_bus), proto)
-            protocol_by_slave.setdefault(entry.slave_inst, proto)
+            protocols_by_alias[(entry.slave_inst, bus_alias(entry.slave_bus))].add(proto)
 
     seen_ids = set()
     ids_by_space_inst = defaultdict(list)
@@ -403,11 +402,10 @@ def serialize_address_map(report) -> dict:
         region_id = base_id if base_id not in seen_ids else f"{base_id}:{idx}"
         seen_ids.add(region_id)
         ids_by_space_inst[(region.addr_space, region.instance_name)].append(region_id)
-        proto = (
-            protocol_by_slave_bus.get((region.instance_name, region.bus_name))
-            or protocol_by_slave.get(region.instance_name)
-            or (region.bus_name.upper() if region.bus_name else "")
-        )
+        alias = bus_alias(region.bus_name)
+        candidates = protocols_by_alias[(region.instance_name, alias)]
+        proto = (protocol_by_slave_bus.get((region.instance_name, region.bus_name))
+                 or (next(iter(candidates)) if len(candidates) == 1 else alias.upper()))
         regions.append({
             "id": region_id,
             "slave": region.instance_name,
@@ -753,7 +751,8 @@ class _Canvas:
         for binding in self.project.interface_bindings.values():
             self.interfaces_by_pin[binding.source].append(binding)
             self.interfaces_by_pin[binding.destination].append(binding)
-        self.domains = analyze_domains(self.project)
+        self.domains = (loaded.domain_report if loaded.domain_report is not None and report is loaded.drc_report
+                        else analyze_domains(self.project))
         self.cdc_by_conn = {crossing.conn_id: crossing for crossing in self.domains.cdc_crossings}
         self.rdc_by_endpoints = {
             (crossing.src_endpoint, crossing.dst_endpoint, crossing.net_id): crossing
@@ -1153,6 +1152,7 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
     hierarchy_path = source_path or rtl_path
     return {
         "protocolVersion": 2, "topModule": top,
+        "editMode": loaded.edit_mode,
         "domainSummary": {
             "clockDomains": sorted({name for domains in canvas.domains.instance_clock_domains.values()
                                     for name in domains}),
@@ -1200,15 +1200,6 @@ def build_canvas_state(loaded: LoadedSpec, drc_report: DrcReport, *, bundle_buse
             for edge_id, points in (getattr(project, "edge_waypoints", None) or {}).items()
             if points
         },
-        **(
-            {"gitRefs": git_refs}
-            if loaded.yaml_path is not None
-            and loaded.rtl_path is None
-            and not getattr(loaded, "is_virtual_draft", False)
-            and loaded.yaml_path.is_file()
-            and (git_refs := serialize_git_refs(list_git_refs_for_spec(loaded.yaml_path)))
-            else {}
-        ),
         "regions": [
             {"id": region["id"], "label": region["label"], "nodeIds": list(region["nodes"])}
             for region in getattr(project, "regions", ())

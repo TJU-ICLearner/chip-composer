@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import inspect
 import itertools
 import json
@@ -23,7 +24,6 @@ from time import perf_counter
 
 from rtl_studio import __version__
 from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
-from rtl_studio.checker.drc import DrcChecker
 from rtl_studio.checker.power_domain import analyze_power_domains
 from rtl_studio.core.address_map import build_address_map_and_matrix
 from rtl_studio.core.arch_diff import diff_spec_against_git_ref, list_git_refs_for_spec
@@ -50,9 +50,9 @@ from rtl_studio.core.sv_interface import connect_interface, disconnect_interface
 from rtl_studio.core.table_io import export_connection_table, import_connection_table
 from rtl_studio.generator.ipxact_export import _infer_project_bus_interfaces, write_project_ipxact
 from rtl_studio.generator.pad_wrapper import write_pad_ring_pack
-from rtl_studio.generator.review_pack import ReviewPackOptions, build_review_pack, write_review_pack
+from rtl_studio.generator.review_pack import ReviewPackOptions, _safe_filename, build_review_pack
 from rtl_studio.generator.sdc_upf import build_sdc_upf, write_sdc_upf
-from rtl_studio.generator.smoke_tb import SmokeTbOptions, run_smoke_simulation
+from rtl_studio.generator.smoke_tb import SmokeSource, SmokeTbOptions, run_smoke_simulation
 from rtl_studio.generator.surgical_patch import apply_project_surgical_patch
 from rtl_studio.generator.verilator import run_verilator_lint, verilator_version
 from rtl_studio.generator.wrapper_gen import DrcBlockedError, GenerationOptions, normalize_output_path
@@ -62,6 +62,7 @@ from rtl_studio.parser.ipxact import ipxact_to_ip_package, ipxact_to_module_info
 from rtl_studio.parser.reverse_import import reverse_import_top
 from rtl_studio.parser.sync_diff import apply_ip_sync_migrations, compute_ip_sync_diff
 
+from .export_guard import ExportGuard, checked_destinations, checked_original
 from .protocol import (
     build_canvas_state, instance_package, resolve_bus_groups,
     serialize_address_map, serialize_arch_diff, serialize_clock_reset_trees,
@@ -73,10 +74,11 @@ from .smart_session import (
 )
 from .yaml_spec import (
     INTENTIONAL_NC_REASON, _StitchProject, _editor_name_available, _existing_package_for,
-    connect_bus, dump_stitch_yaml, edit_layout, edit_regions, edit_stitch_yaml, find_sub_spec, import_stitch_ip,
+    analyze_spec, connect_bus, dump_stitch_yaml, edit_layout, edit_regions, edit_stitch_yaml, find_sub_spec,
+    finish_spec, import_stitch_ip,
     import_stitch_sources, is_legacy_text, layout_edge_waypoints, layout_port_order, layout_positions,
     is_partial_import, load_rtl_preview, load_stitch_yaml, normalize_regions,
-    parse_bus_template_dict, parse_naming_dict, promote_top_port, read_project_text, reconcile_wrapper,
+    parse_bus_template_dict, parse_naming_dict, parse_spec, promote_top_port, read_project_text, reconcile_wrapper,
     rename_stitch_net, rename_top_port, render_project_rtl, require_instance_port, snapshot_spec,
     update_rtl_preview, wrapper_path,
 )
@@ -89,7 +91,7 @@ _BASELINE_CACHE = OrderedDict()
 _NOTIFY = ContextVar("rpc_notify", default=lambda method, params: None)
 
 
-def _atomic_write(path, content, *, replace=True, protect_symlinks=False):
+def _atomic_write(path, content, *, replace=True, protect_symlinks=False, pre_replace=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -112,6 +114,8 @@ def _atomic_write(path, content, *, replace=True, protect_symlinks=False):
         if replace:
             if protect_symlinks and path.is_symlink():
                 raise ValueError(f"Wrapper output cannot be a symbolic link: {path}")
+            if pre_replace is not None:
+                pre_replace()
             os.replace(temporary, path)
         else:
             os.link(temporary, path)
@@ -128,7 +132,11 @@ def _loaded(filePath, text=None, *, render_mode="auto"):
 
 
 def _state(loaded, bundle_buses):
-    return build_canvas_state(loaded, DrcChecker.run(loaded.project), bundle_buses=bundle_buses)
+    if loaded.rtl_render is None and not loaded.wrapper_code:
+        finish_spec(loaded)
+    else:
+        analyze_spec(loaded)
+    return build_canvas_state(loaded, loaded.drc_report, bundle_buses=bundle_buses)
 
 
 def _remember_snapshot(key, loaded, payload):
@@ -145,23 +153,25 @@ def _cache_path(path):
         return Path(os.path.abspath(path))
 
 
-def _remember_baseline(path, text, loaded):
+def _remember_baseline(path, text, loaded, fingerprint):
     if path is None or loaded.rtl_path is not None:
         return
     key = _cache_path(path)
-    _BASELINE_CACHE[key] = (text, deepcopy(loaded))
+    _BASELINE_CACHE[key] = (text, deepcopy(loaded), fingerprint)
     _BASELINE_CACHE.move_to_end(key)
     while len(_BASELINE_CACHE) > 8:
         _BASELINE_CACHE.popitem(last=False)
 
 
-def _baseline_loaded(filePath, text=None):
+def _baseline_loaded(filePath, text=None, *, preview=True, validate_inputs=True):
     path = Path(filePath).resolve() if text is None else Path(os.path.abspath(filePath))
     original = read_project_text(path) if text is None else text
     cached = _BASELINE_CACHE.get(_cache_path(path))
     if cached is not None and cached[0] == original:
-        return deepcopy(cached[1]), original
-    return load_stitch_yaml(path, text_override=original), original
+        candidate = cached[1]
+        if not validate_inputs or snapshot_fingerprint(candidate, original, project_inputs(candidate, original)) == cached[2]:
+            return deepcopy(candidate), original
+    return (load_stitch_yaml(path, text_override=original) if preview else parse_spec(path, original)), original
 
 
 def _response(loaded, text, bundle_buses, *, cache=True):
@@ -173,17 +183,19 @@ def _response(loaded, text, bundle_buses, *, cache=True):
     }
     if cache and loaded.yaml_path and loaded.rtl_path is None:
         _remember_snapshot((loaded.yaml_path, bundle_buses), loaded, payload)
-        _remember_baseline(loaded.yaml_path, text, loaded)
+        _remember_baseline(loaded.yaml_path, text, loaded, payload["fingerprint"])
     return payload
 
 
 def _edit(file_path, text, bundle_buses, operation, **options):
-    loaded, original = _loaded(file_path, text)
+    loaded, original = _baseline_loaded(file_path, text, preview=False)
     return _edit_loaded(loaded, original, bundle_buses, operation, **options)
 
 
 def _edit_loaded(loaded, original, bundle_buses, operation, *, reelaborated_instance=None, renamed_instance=None,
                  cache=True):
+    if loaded.edit_mode == "readonly":
+        raise _RpcError(-32011, "This project is read-only")
     file_path = loaded.yaml_path
     before = None if is_legacy_text(file_path, original) else snapshot_spec(loaded.project)
     result = operation(loaded.project) or {}
@@ -191,7 +203,10 @@ def _edit_loaded(loaded, original, bundle_buses, operation, *, reelaborated_inst
         return result
     revised = edit_stitch_yaml(loaded, original, before, reelaborated_instance=reelaborated_instance,
                                renamed_instance=renamed_instance)
-    current = loaded if revised == original else load_stitch_yaml(file_path, text_override=revised)
+    if revised == original:
+        current = finish_spec(loaded) if loaded.rtl_render is None else loaded
+    else:
+        current = load_stitch_yaml(file_path, text_override=revised)
     return {**_response(current, revised, bundle_buses, cache=cache), **result}
 
 
@@ -254,8 +269,8 @@ def _apply_stitch(filePath, text, bundleBuses, scope, planId, fingerprint, selec
         raise _RpcError(-32010, "The stitch plan no longer matches the current scope", retryable=True)
     if not selected:
         return {**_response(loaded, text, bundleBuses), "applied": 0}
-    if not loaded.lossless:
-        raise _RpcError(-32011, "A partial model cannot apply a stitch plan")
+    if loaded.edit_mode == "readonly":
+        raise _RpcError(-32011, "This project is read-only")
     return _edit_loaded(
         loaded, text, bundleBuses,
         lambda project: {"applied": apply_stitch(project, plan, native, native_plan, selected)},
@@ -351,8 +366,10 @@ def _sub_project_target(loaded, instance_path):
 def _hierarchy_result(loaded, breadcrumb, mode, bundle_buses):
     state = _state(loaded, bundle_buses)
     rtl_file, spec_path = state["wrapperPath"], state["yamlPath"]
+    if mode == "readonly_rtl":
+        state["editMode"] = "readonly"
     state["hierarchyContext"] = {
-        "mode": mode, "canPromoteEditable": mode == "readonly_rtl", "rtlFile": rtl_file,
+        "mode": mode, "canPromoteEditable": mode == "readonly_rtl", "rtlFile": state["originalRtlPath"] or rtl_file,
         "specPath": spec_path, "breadcrumb": breadcrumb,
     }
     return {"state": state, "breadcrumb": breadcrumb, "mode": mode, "rtlFile": rtl_file, "subSpecPath": spec_path}
@@ -376,9 +393,9 @@ def _inspect_hierarchy(filePath, instancePath, text=None, bundleBuses=True):
 
 
 def _prepare_p0_edit(file_path, text, save_to_disk):
-    loaded, original = _loaded(file_path, text)
-    if not loaded.lossless:
-        raise _RpcError(-32011, "A partial model cannot be edited")
+    loaded, original = _baseline_loaded(file_path, text, preview=False)
+    if loaded.edit_mode == "readonly":
+        raise _RpcError(-32011, "This project is read-only")
     files = None
     if save_to_disk is not None and not isinstance(save_to_disk, bool):
         raise ValueError("saveToDisk must be a boolean")
@@ -392,12 +409,10 @@ def _prepare_p0_edit(file_path, text, save_to_disk):
 def _save_p0_edit(loaded, files, response):
     if files is not None:
         files.set(loaded.yaml_path, response["yamlText"])
-        refreshed, _ = _loaded(loaded.yaml_path, response["yamlText"])
-        project = refreshed.project
-        report = DrcChecker.run(project)
-        if report.passed and not refreshed.rtl_render.reason:
-            target = _check_wrapper_output(refreshed, response["yamlText"], wrapper_path(project, resolve=False))
-            files.set(target, refreshed.wrapper_code)
+        project, state = loaded.project, response["state"]
+        if not state["stats"]["drcErrors"] and not state["patchFallbackReason"] and not project.original_rtl:
+            target = _check_wrapper_output(loaded, response["yamlText"], wrapper_path(project, resolve=False))
+            files.set(target, state["wrapperCode"])
         files.commit()
     return {**response, "canvasState": response["state"]}
 
@@ -414,14 +429,16 @@ def _insert_synchronizer(filePath, netName, dstEndpoint=None, syncKind="2ff_sync
         return {**response, "canvasState": response["state"]}
 
     project = loaded.project
-    target = _check_wrapper_output(loaded, original, wrapper_path(project, resolve=False))
-    files.read(target)
+    target = None
+    if not project.original_rtl:
+        target = _check_wrapper_output(loaded, original, wrapper_path(project, resolve=False))
+        files.read(target)
     before = None if is_legacy_text(loaded.yaml_path, original) else snapshot_spec(project)
     generated = None
     if customModule is None:
         module, rtl, _ = generate_synchronizer_rtl(syncKind)
         if module not in project.modules:
-            generated = loaded.yaml_path.parent / f"{module}.sv"
+            generated, = ExportGuard(loaded, original).files(f"{module}.sv", label="Synchronizer RTL")
             if generated.resolve() in (target, loaded.yaml_path):
                 raise ValueError(f"Synchronizer RTL would overwrite a project output: {generated}")
             if files.read(generated) not in (None, rtl.encode()):
@@ -432,10 +449,10 @@ def _insert_synchronizer(filePath, netName, dstEndpoint=None, syncKind="2ff_sync
     with tempfile.TemporaryDirectory(prefix="chip-composer-sync-") as staging:
         result = insert_synchronizer(project, **options, rtl_output_dir=staging if generated else None)
         revised = edit_stitch_yaml(loaded, original, before)
-        staged = load_stitch_yaml(loaded.yaml_path, text_override=revised)
-        report = DrcChecker.run(staged.project)
-        if report.passed and not staged.rtl_render.reason:
-            files.set(target, staged.wrapper_code)
+        if target is not None:
+            staged = load_stitch_yaml(loaded.yaml_path, text_override=revised)
+            if staged.drc_report.passed and not staged.rtl_render.reason:
+                files.set(target, staged.wrapper_code)
         if generated is not None:
             old_source = str(result.rtl_path)
             project.modules[result.module_name].source_file = str(generated)
@@ -512,7 +529,10 @@ def _trace_cross_hierarchy(filePath, endpointOrNet, levelPath=None, direction="b
         if item.clock_domain is not None:
             result["clockDomain"] = item.clock_domain
         if item.source_file and item.line:
-            result["source"] = {"file": "rtl" if Path(item.source_file).suffix.lower() in (".sv", ".v") else "yaml",
+            path = Path(item.source_file)
+            original = loaded.rtl_render.original_path
+            result["source"] = {"file": "rtl" if path.suffix.lower() in (".sv", ".v", ".svh", ".vh")
+                                or (original and path.resolve() == original) else "yaml",
                                 "path": item.source_file, "line": item.line}
         return result
 
@@ -627,6 +647,7 @@ def _promote_sub_project(filePath, instancePath, text=None, bundleBuses=True):
         sub_spec = source.with_name(f"{module}{suffix}")
         project, _ = reverse_import_top(inputs.files, module, **inputs.options)
         project.path = sub_spec
+        project.original_rtl = str(source)
         output = wrapper_path(project)
         for count in itertools.count(1):
             if not output.exists() and output != source and str(output) not in inputs.files:
@@ -872,6 +893,8 @@ def _patch_layout(file_path, text, bundle_buses, positions, *, port_order=None, 
             or snapshot_fingerprint(loaded, original, project_inputs(loaded, original)) != payload["fingerprint"]):
         loaded, _ = _loaded(path, original)
         payload = _response(loaded, original, bundle_buses, cache=False)
+    if loaded.edit_mode == "readonly":
+        raise _RpcError(-32011, "This project is read-only")
     revised, saved_positions, saved_port_order, saved_waypoints, end, delta = edit_layout(
         original, positions, port_order=port_order, edge_waypoints=edge_waypoints, clear=clear,
     )
@@ -890,16 +913,8 @@ def _patch_layout(file_path, text, bundle_buses, positions, *, port_order=None, 
         loaded.project.saved_positions = saved_positions or None
         loaded.project.port_order = deepcopy(saved_port_order)
         loaded.project.edge_waypoints = deepcopy(saved_waypoints)
-    cache_key = _cache_path(path)
-    cached = _BASELINE_CACHE.get(cache_key)
-    if cached is not None and cached[0] == original:
-        baseline = deepcopy(cached[1])
-        if isinstance(baseline.project, _StitchProject):
-            baseline.project.saved_positions = saved_positions or None
-            baseline.project.port_order = deepcopy(saved_port_order)
-            baseline.project.edge_waypoints = deepcopy(saved_waypoints)
-        _BASELINE_CACHE[cache_key] = (revised, baseline)
     payload.update(yamlText=revised, fingerprint=snapshot_fingerprint(loaded, revised, payload["inputPaths"]))
+    _BASELINE_CACHE.pop(_cache_path(path), None)
     _remember_snapshot(key, loaded, payload)
     return payload
 
@@ -915,6 +930,8 @@ def _save_regions(filePath, regions, text=None, bundleBuses=True):
             or snapshot_fingerprint(loaded, original, project_inputs(loaded, original)) != payload["fingerprint"]):
         loaded, _ = _loaded(path, original)
         payload = _response(loaded, original, bundleBuses, cache=False)
+    if loaded.edit_mode == "readonly":
+        raise _RpcError(-32011, "This project is read-only")
     revised, saved, end, delta = edit_regions(original, regions)
     payload = deepcopy(payload)
     state = payload["state"]
@@ -939,13 +956,7 @@ def _save_regions(filePath, regions, text=None, bundleBuses=True):
     ]
     if isinstance(loaded.project, _StitchProject):
         loaded.project.regions = saved
-    cache_key = _cache_path(path)
-    cached = _BASELINE_CACHE.get(cache_key)
-    if cached is not None and cached[0] == original:
-        baseline = deepcopy(cached[1])
-        if isinstance(baseline.project, _StitchProject):
-            baseline.project.regions = deepcopy(saved)
-        _BASELINE_CACHE[cache_key] = (revised, baseline)
+    _BASELINE_CACHE.pop(_cache_path(path), None)
     payload.update(yamlText=revised, fingerprint=snapshot_fingerprint(loaded, revised, payload["inputPaths"]))
     _remember_snapshot(key, loaded, payload)
     return payload
@@ -1037,7 +1048,8 @@ def _sync_diff_payload(project, report):
 
 
 def _sync_diff(filePath, text=None, bundleBuses=True, fileOverrides=None):
-    loaded, _ = _baseline_loaded(filePath, text)
+    # Source sync intentionally compares against the last loaded IP catalog.
+    loaded, _ = _baseline_loaded(filePath, text, validate_inputs=False)
     report = compute_ip_sync_diff(loaded.project, file_overrides=fileOverrides)
     return _sync_diff_payload(loaded.project, report)
 
@@ -1055,7 +1067,7 @@ def _apply_sync_diff(filePath, text=None, acceptRenames=None, bundleBuses=True, 
             else:
                 raise ValueError("Each rename entry must be a [oldPort, newPort] pair")
 
-    loaded, original = _baseline_loaded(filePath, text)
+    loaded, original = _baseline_loaded(filePath, text, validate_inputs=False)
     file_path = loaded.yaml_path
     legacy = is_legacy_text(file_path, original)
     before = None if legacy else snapshot_spec(loaded.project)
@@ -1086,13 +1098,12 @@ def _apply_sync_diff(filePath, text=None, acceptRenames=None, bundleBuses=True, 
 def _surgical_patch(filePath, originalRtl, text=None, oldText=None, bundleBuses=True):
     if not isinstance(originalRtl, str) or not originalRtl.strip():
         raise ValueError("originalRtl must be a nonempty RTL string")
-    new_loaded, _ = _loaded(filePath, text)
-    new_project = new_loaded.project
+    new_project = parse_spec(filePath, text).project
     if oldText is not None:
-        old_project = _loaded(filePath, oldText)[0].project
+        old_project = parse_spec(filePath, oldText).project
     else:
-        output = wrapper_path(new_project)
-        files = [path for path in new_project.ordered_rtl_files() if Path(path) != output]
+        output = Path(new_project.original_rtl) if new_project.original_rtl else wrapper_path(new_project)
+        files = [path for path in new_project.ordered_rtl_files() if Path(path).resolve() != output.resolve()]
         includes = list(dict.fromkeys([str(output.parent), str(new_project.path.parent), *new_project.settings.include_paths]))
         with tempfile.TemporaryDirectory(prefix="chip-composer-patch-") as directory:
             wrapper = Path(directory) / output.name
@@ -1119,6 +1130,53 @@ def _surgical_patch(filePath, originalRtl, text=None, oldText=None, bundleBuses=
         "unpatchableReasons": list(result.unpatchable_reasons),
         "preservedCommentCount": result.preserved_comment_count,
     }
+
+
+def _apply_surgical_patch(filePath, text=None, expectedOriginalSha256=None, bundleBuses=True):
+    if expectedOriginalSha256 is not None and (
+        not isinstance(expectedOriginalSha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expectedOriginalSha256)
+    ):
+        raise ValueError("expectedOriginalSha256 must be a SHA-256 hex digest")
+    live_sha = None
+
+    def refuse(reason):
+        return {"ok": False, "appliedPath": None, "originalSha256": live_sha,
+                "newSha256": None, "hunkCount": 0, "unifiedDiff": "", "reason": str(reason)}
+
+    try:
+        path = Path(filePath).resolve(strict=True)
+        saved_text = read_project_text(path)
+        saved = parse_spec(path, saved_text)
+        desired = saved if text is None or text == saved_text else parse_spec(path, text)
+        source = getattr(desired.project, "_declared_original_rtl", desired.project.original_rtl)
+        saved_source = getattr(saved.project, "_declared_original_rtl", saved.project.original_rtl)
+        if not source or not saved_source:
+            return refuse("A saved manifest must declare original_rtl")
+        target = checked_original(source, saved_source, spec_path=path)
+        data = target.read_bytes()
+        live_sha = hashlib.sha256(data).hexdigest()
+        if expectedOriginalSha256 is not None and live_sha != expectedOriginalSha256.lower():
+            return refuse(f"The original RTL SHA-256 changed on disk: {target}")
+        render = render_project_rtl(desired.project, mode="surgical_patch", original_rtl_text=data.decode("utf-8"))
+        if render.reason or not render.can_apply_patch:
+            return refuse(render.reason or "The surgical patch could not be verified")
+
+        def confirm_baseline():
+            checked_original(source, saved_source, spec_path=path)
+            if target.read_bytes() != data or read_project_text(path) != saved_text:
+                raise ValueError(f"The manifest or original RTL changed while preparing the patch: {target}")
+
+        if render.has_changes:
+            _atomic_write(target, render.code, protect_symlinks=True, pre_replace=confirm_baseline)
+        else:
+            confirm_baseline()
+        return {
+            "ok": True, "appliedPath": str(target), "originalSha256": live_sha,
+            "newSha256": hashlib.sha256(render.code.encode("utf-8")).hexdigest(),
+            "hunkCount": render.hunk_count, "unifiedDiff": render.unified_diff, "reason": None,
+        }
+    except (OSError, UnicodeError, ValueError) as error:
+        return refuse(error)
 
 
 def _connect_bus_groups(filePath, sourceGroup, targetGroup, text=None, replaceExisting=False, bundleBuses=True):
@@ -1424,15 +1482,11 @@ def _smart_connect(filePath, text=None, mode="auto", dryRun=False, bundleBuses=T
 
 
 def _export_table(filePath, outputPath, text=None, format=None):
-    loaded, _ = _loaded(filePath, text)
+    loaded, original = _loaded(filePath, text)
     project = loaded.project
-    target = (loaded.yaml_path.parent / outputPath).resolve()
-    protected = {
-        loaded.yaml_path, wrapper_path(project), *map(Path, project.ordered_rtl_files()),
-        *map(Path, project.source_fingerprints), *map(Path, project.settings.filelists),
-    }
-    if target in protected:
-        raise ValueError(f"Table output would overwrite a project file: {target}")
+    target, = ExportGuard(loaded, original, generated_wrapper=wrapper_path(project)).files(
+        outputPath, label="Table output",
+    )
     output = export_connection_table(project, target, fmt=format)
     rows = len(project.top_ports) + len(project.connections) + len(project.tie_offs)
     return {"ok": True, "outputPath": str(output), "rows": rows}
@@ -1449,16 +1503,12 @@ def _import_table(filePath, tablePath, text=None, replaceExisting=False, bundleB
     return _edit(filePath, text, bundleBuses, apply)
 
 
-def _check_wrapper_output(loaded, original, target):
-    if target.is_symlink():
-        raise ValueError(f"Wrapper output cannot be a symbolic link: {target}")
-    target = target.resolve()
-    project = loaded.project
-    sources = set(project_inputs(loaded, original))
-    if target == loaded.yaml_path.resolve() or str(target) in sources or any(
-        module.source_file and target == Path(module.source_file).resolve() for module in project.modules.values()
-    ):
-        raise ValueError(f"Wrapper output would overwrite a project input: {target}")
+def _check_wrapper_output(loaded, original, target, *, explicit=False):
+    if not explicit:
+        configured = getattr(loaded.project, "output", "") or loaded.project.settings.output_dir
+        if not Path(configured).is_absolute():
+            target = target.relative_to(loaded.yaml_path.parent)
+    target, = ExportGuard(loaded, original).files(target, label="Wrapper output")
     return target
 
 
@@ -1491,14 +1541,15 @@ def _generate(filePath, text=None, outputPath=None, language=None, ansiStyle=Non
     if ansiStyle is not None:
         options.ansi_style = ansiStyle
     if outputPath:
-        target = normalize_output_path(loaded.yaml_path.parent / outputPath, options.language)
+        target = normalize_output_path(Path(outputPath), options.language)
     else:
         target = wrapper_path(project, language=options.language, resolve=False)
-    target = _check_wrapper_output(loaded, original, target)
+    target = _check_wrapper_output(loaded, original, target, explicit=bool(outputPath))
     if render.mode == "clean_wrapper":
-        code = render_project_rtl(project, mode="clean_wrapper", options=options, preview=False).code
+        report = loaded.drc_report if options.language == project.settings.wrapper_language else None
+        code = render_project_rtl(project, mode="clean_wrapper", options=options, preview=False, drc_report=report).code
     else:
-        report = DrcChecker.run(project)
+        report = loaded.drc_report
         if not report.passed and not force:
             raise DrcBlockedError(report)
         code = render.code
@@ -1526,9 +1577,8 @@ def _reverse(sources, topModule, outputYamlPath, bundleBuses=True):
     files, options, warnings = collect_source_inputs(sources)
     project, report = reverse_import_top(files, topModule, **options)
     report.warnings.extend(warnings)
-    target = Path(outputYamlPath).resolve()
-    if str(target) in files or target in (Path(source).resolve() for source in sources):
-        raise ValueError(f"YAML output would overwrite an RTL input: {target}")
+    target, = checked_destinations([outputYamlPath], protected=[*files, *sources, *project.source_fingerprints],
+                                   label="YAML output")
     project.path = target
     output = wrapper_path(project)
     if output.exists() or str(output) in files:
@@ -1609,8 +1659,7 @@ def _save_team_conventions(
         _atomic_write(loaded.yaml_path, response["yamlText"])
         if loaded.lossless:
             refreshed = load_stitch_yaml(loaded.yaml_path, text_override=response["yamlText"])
-            report = DrcChecker.run(refreshed.project)
-            if report.passed and not refreshed.rtl_render.reason:
+            if refreshed.drc_report.passed and not refreshed.rtl_render.reason:
                 target = wrapper_path(refreshed.project, resolve=False)
                 with contextlib.suppress(ValueError):
                     target = _check_wrapper_output(refreshed, response["yamlText"], target)
@@ -1681,21 +1730,9 @@ def _export_ipxact(
     loaded, original = _loaded(filePath, text)
     project = loaded.project
     top_name = project.settings.top_module_name
-    base = loaded.yaml_path.parent if loaded.yaml_path is not None else Path.cwd()
-    if outputPath:
-        candidate = Path(outputPath)
-        target = (candidate if candidate.is_absolute() else base / candidate).resolve()
-    else:
-        target = (base / f"{top_name}.ipxact.xml").resolve()
-    protected = {
-        loaded.yaml_path,
-        wrapper_path(project),
-        *map(Path, project.ordered_rtl_files()),
-        *map(Path, project.source_fingerprints),
-        *map(Path, project.settings.filelists),
-    }
-    if target in protected:
-        raise ValueError(f"IP-XACT output would overwrite a project file: {target}")
+    target, = ExportGuard(loaded, original, generated_wrapper=wrapper_path(project)).files(
+        outputPath or f"{top_name}.ipxact.xml", label="IP-XACT output",
+    )
     write_project_ipxact(
         project,
         target,
@@ -1714,30 +1751,19 @@ def _export_ipxact(
     }
 
 
-def _handoff_directory(loaded, output_dir, filenames):
-    project = loaded.project
-    base = loaded.yaml_path.parent
-    directory = (base / (output_dir or "handoff")).resolve()
-    protected = {
-        loaded.yaml_path, wrapper_path(project),
-        *map(Path, project.ordered_rtl_files()),
-        *map(Path, project.source_fingerprints),
-        *map(Path, project.settings.filelists),
-    }
-    for name in filenames:
-        target = (directory / name).resolve()
-        if target in protected:
-            raise ValueError(f"Handoff export would overwrite a project file: {target}")
-    return directory
+def _handoff_directory(loaded, text, output_dir, filenames):
+    return ExportGuard(loaded, text, generated_wrapper=wrapper_path(loaded.project)).directory(
+        output_dir or "handoff", filenames,
+    )[0]
 
 
 def _export_sdc_upf(filePath, outputDir=None, clockPeriodsNs=None, defaultPeriodNs=10.0, text=None):
-    loaded, _ = _loaded(filePath, text)
+    loaded, original = _loaded(filePath, text)
     project = loaded.project
     top = project.settings.top_module_name
     if clockPeriodsNs is not None and not isinstance(clockPeriodsNs, dict):
         raise ValueError("clockPeriodsNs must be an object keyed by clock name")
-    directory = _handoff_directory(loaded, outputDir, (f"{top}_constraints.sdc", f"{top}_power.upf"))
+    directory = _handoff_directory(loaded, original, outputDir, (f"{top}_constraints.sdc", f"{top}_power.upf"))
     result = build_sdc_upf(project, clock_periods_ns=clockPeriodsNs, default_period_ns=defaultPeriodNs)
     paths = write_sdc_upf(project, directory, result=result)
     return {
@@ -1751,7 +1777,7 @@ def _export_sdc_upf(filePath, outputDir=None, clockPeriodsNs=None, defaultPeriod
 
 
 def _export_pad_wrapper(filePath, outputDir=None, packageName=None, text=None):
-    loaded, _ = _loaded(filePath, text)
+    loaded, original = _loaded(filePath, text)
     project = loaded.project
     top = project.settings.top_module_name
     config = project.io_pad_ring or auto_generate_pad_ring(project)
@@ -1759,7 +1785,7 @@ def _export_pad_wrapper(filePath, outputDir=None, packageName=None, text=None):
         if not isinstance(packageName, str) or not packageName.strip():
             raise ValueError("packageName must be a nonempty string")
         config = replace(config, package_name=packageName)
-    directory = _handoff_directory(loaded, outputDir, (
+    directory = _handoff_directory(loaded, original, outputDir, (
         f"{top}_pad_top.sv", "asic_io_pads.sv", f"{top}_pinout.csv", f"{top}_pinout.md",
     ))
     paths = write_pad_ring_pack(project, directory, config)
@@ -1774,7 +1800,14 @@ def _run_smoke_sim(filePath, cycles=40, resetCycles=5, checkUnknowns=True, trace
     if type(checkUnknowns) is not bool or type(traceVcd) is not bool:
         raise ValueError("checkUnknowns and traceVcd must be booleans")
     loaded, _ = _loaded(filePath, text)
-    result = run_smoke_simulation(loaded.project, options=SmokeTbOptions(
+    source = None
+    if loaded.project.original_rtl:
+        render = loaded.rtl_render
+        if render.reason or not render.can_apply_patch or render.original_path is None:
+            raise _RpcError(-32011, render.reason or "Smoke simulation requires verified original RTL")
+        data = render.code.encode("utf-8")
+        source = SmokeSource(render.original_path, data, render.mode, hashlib.sha256(data).hexdigest())
+    result = run_smoke_simulation(loaded.project, source=source, options=SmokeTbOptions(
         cycles=cycles, reset_cycles=resetCycles, check_unknowns=checkUnknowns, trace_vcd=traceVcd,
     ))
     return {
@@ -1783,6 +1816,8 @@ def _run_smoke_sim(filePath, cycles=40, resetCycles=5, checkUnknowns=True, trace
         "resetsDriven": result.resets_driven, "outputsChecked": result.outputs_checked,
         "summary": result.summary, "stdout": result.stdout, "stderr": result.stderr,
         "durationMs": result.duration_ms,
+        "simulatedSourceMode": result.simulated_source_mode, "simulatedSourceSha256": result.simulated_source_sha256,
+        "simulatedSourcePath": result.simulated_source_path,
         **({"vcdPath": result.vcd_path} if result.vcd_path else {}),
     }
 
@@ -1799,14 +1834,12 @@ def _export_review_pack(
     includeDrc=True,
     includeCdc=True,
 ):
-    loaded, _ = _loaded(filePath, text)
+    loaded, original = _loaded(filePath, text)
     project = loaded.project
-    base = loaded.yaml_path.parent if loaded.yaml_path is not None else Path.cwd()
-    if outputDir:
-        candidate = Path(outputDir)
-        out_dir = (candidate if candidate.is_absolute() else base / candidate).resolve()
-    else:
-        out_dir = (base / "review_pack").resolve()
+    top = _safe_filename(project.settings.top_module_name)
+    out_dir, (markdown, html, svg) = ExportGuard(
+        loaded, original, generated_wrapper=wrapper_path(project),
+    ).directory(outputDir or "review_pack", (f"{top}_review_pack.md", f"{top}_review_pack.html", f"{top}_architecture.svg"))
     effective_author = author or (project.naming_convention.author if project.naming_convention else "")
     generated_at = datetime.now(timezone.utc).date().isoformat()
     options = ReviewPackOptions(
@@ -1819,14 +1852,15 @@ def _export_review_pack(
         include_cdc=bool(includeCdc),
         generated_at=generated_at,
     )
-    written = write_review_pack(project, out_dir, options)
-    summary = build_review_pack(project, options).summary
+    pack = build_review_pack(project, options)
+    for target, content in ((markdown, pack.markdown), (html, pack.html), (svg, pack.svg)):
+        _atomic_write(target, content, protect_symlinks=True)
     return {
         "outputDir": str(out_dir),
-        "markdownPath": str(written["markdown"]),
-        "htmlPath": str(written["html"]),
-        "svgPath": str(written["svg"]),
-        "summary": summary,
+        "markdownPath": str(markdown),
+        "htmlPath": str(html),
+        "svgPath": str(svg),
+        "summary": pack.summary,
     }
 
 
@@ -1894,7 +1928,10 @@ def _compute_arch_diff(filePath=None, gitRef="HEAD", text=None, bundleBuses=True
             "gitRefs": [],
         }
     try:
-        report = diff_spec_against_git_ref(spec, git_ref=effective_ref, text_override=text)
+        loaded, _ = _baseline_loaded(spec, text, preview=False)
+        analyze_spec(loaded)
+        report = diff_spec_against_git_ref(spec, git_ref=effective_ref, head_project=loaded.project,
+                                           head_domains=loaded.domain_report)
     except (ValueError, FileNotFoundError, OSError) as exc:
         return {
             "diff": _empty_arch_diff_error(effective_ref, str(exc)),
@@ -1902,7 +1939,8 @@ def _compute_arch_diff(filePath=None, gitRef="HEAD", text=None, bundleBuses=True
         }
     edges = None
     try:
-        loaded, _ = _loaded(spec, text)
+        if loaded.rtl_render is None:
+            finish_spec(loaded)
         edges = _state(loaded, bundleBuses)["edges"]
     except (ValueError, OSError):
         edges = None
@@ -1949,6 +1987,7 @@ _METHODS = {
     "project.syncDiff": _sync_diff,
     "project.applySyncDiff": _apply_sync_diff,
     "project.surgicalPatch": _surgical_patch,
+    "project.applySurgicalPatch": _apply_surgical_patch,
     "project.toggleInvert": _toggle_invert,
     "project.setConcat": _set_concat,
     "project.setTieOff": _set_tie_off,

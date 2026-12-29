@@ -165,6 +165,8 @@ _SV_PROTOCOLS = {
 }
 _SV_MASTER_ROLES = {"master", "initiator", "producer", "tx", "manager"}
 _SV_SLAVE_ROLES = {"slave", "target", "consumer", "rx", "subordinate"}
+_BUS_ALIASES = {**_SV_PROTOCOLS, "apb3": "apb", "apb4": "apb", "wb": "wishbone",
+                "axil": "axi-lite", "axi_lite": "axi-lite", "axis": "axi-stream"}
 _BRIDGE_NAME = re.compile(
     r"(?:xbar|crossbar|bridge|interconnect|fabric|bus_?matrix|(?:axi|ahb|apb|wb)(?:2|_to_)(?:axi|ahb|apb|wb))\d*(?:_|$)",
     re.IGNORECASE,
@@ -180,6 +182,11 @@ def _shared_protocol(first: str, second: str) -> str | None:
     if second == "axi" and first in {"axi4", "axi-lite"}:
         return first
     return None
+
+
+def bus_alias(name: str) -> str:
+    """Normalize known bus aliases without inferring a protocol from the owning IP."""
+    return _BUS_ALIASES.get(name.lower(), name.lower())
 
 
 def _net_links(project: Project) -> Iterator[BusMatrixEntry]:
@@ -323,7 +330,9 @@ def build_address_map_and_matrix(
     matrix = []
     for entry in _discover_matrix(project):
         candidates = by_instance.get(entry.slave_inst, [])
-        selected = [region for region in candidates if region.bus_name == entry.slave_bus] or candidates
+        selected = [region for region in candidates if region.bus_name == entry.slave_bus] or [
+            region for region in candidates if bus_alias(region.bus_name) == bus_alias(entry.slave_bus)
+        ]
         # Multiple address windows are available in the map while a matrix row has only one address pair.
         if len(selected) == 1:
             region = selected[0]

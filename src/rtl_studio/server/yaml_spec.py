@@ -16,6 +16,7 @@ from pathlib import Path
 
 from pyslang import ast, syntax
 
+from rtl_studio.checker.cdc import DomainReport, analyze_domains
 from rtl_studio.checker.drc import DrcChecker, DrcReport
 from rtl_studio.checker.power_domain import PowerDomainSpec
 from rtl_studio.core.address_map import AddressRegion
@@ -86,6 +87,16 @@ class LoadedSpec:
     lossless: bool = True
     is_virtual_draft: bool = False
     rtl_render: RtlRender | None = None
+    drc_report: DrcReport | None = None
+    domain_report: DomainReport | None = None
+
+    @property
+    def edit_mode(self):
+        if self.yaml_path is None or self.rtl_path is not None:
+            return "readonly"
+        if self.lossless:
+            return "full"
+        return "surgical" if self.project.original_rtl else "readonly"
 
 
 def is_partial_import(project: Project) -> bool:
@@ -1155,11 +1166,12 @@ def _load_yaml(text, path):
     ), doc.get("output", ""))
     project.document_includes = includes
     project.document_defines = defines
-    _set_lossless(project, not _boolean(doc.get("partial_import", "false")))
+    _set_lossless(project, _boolean(doc.get("lossless", "true")) and not _boolean(doc.get("partial_import", "false")))
     project.allow_mixed_timescales = _boolean(doc.get("allow_mixed_timescales", "false"))
     if original_rtl := doc.get("original_rtl", ""):
         if not isinstance(original_rtl, str):
             raise ValueError("original_rtl must be an RTL path")
+        project._declared_original_rtl = path.parent / original_rtl
         project.original_rtl = _resolve(path.parent, original_rtl)
     for key in ("source_glue_inputs", "source_glue_outputs"):
         if key in doc.root:
@@ -1418,8 +1430,8 @@ def render_wrapper(project, options=None, report: DrcReport | None = None, *, pr
 
 def _file_version(path):
     try:
-        status = Path(path).stat()
-        return status.st_mtime_ns, status.st_size
+        with Path(path).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
     except FileNotFoundError:
         return None
 
@@ -1443,14 +1455,14 @@ def import_loss_summary(report: ReverseImportReport) -> tuple[str, ...]:
 
 def render_project_rtl(
     project: Project, *, mode="auto", baseline_project=None, original_rtl_text=None,
-    source_line_map=None, loss_summary=(), options=None, preview=True,
+    source_line_map=None, loss_summary=(), options=None, preview=True, drc_report=None,
 ) -> RtlRender:
     """Render the modeled edits over handwritten RTL, or explicitly reconstruct it."""
     if mode not in _RTL_RENDER_MODES:
         raise ValueError(f"Unsupported RTL render mode: {mode!r}")
     origin = getattr(project, "original_rtl", "")
     if not origin:
-        code = render_wrapper(project, options, preview=preview)
+        code = render_wrapper(project, options, drc_report, preview=preview)
         reason = "Surgical patching requires an original RTL file" if mode == "surgical_patch" else None
         loss = ("The project contains a partial RTL import.",) if is_partial_import(project) else ()
         return RtlRender(code, reason=reason, loss_summary=loss)
@@ -1479,8 +1491,10 @@ def render_project_rtl(
                 status = path.stat()
             settings = project.settings
             files = tuple(dict.fromkeys([*project.ordered_rtl_files(), str(path)]))
+            from .smart_session import _header_inputs
+
             versions = tuple((dep, _file_version(dep)) for dep in sorted({
-                *files, *project.source_fingerprints,
+                *files, *project.source_fingerprints, *_header_inputs(list(files), settings.include_paths),
             } - {str(path)}))
             original_key = (path, status.st_mtime_ns, status.st_size, hashlib.sha256(data).hexdigest())
             baseline_project, report, source_line_map = _source_baseline(
@@ -1496,7 +1510,7 @@ def render_project_rtl(
     source = dict(original_path=path, original_text=text, source_line_map=dict(source_line_map or {}),
                   loss_summary=loss_summary)
     if mode == "clean_wrapper":
-        return RtlRender(render_wrapper(project, options, preview=preview), **source, reason=reason)
+        return RtlRender(render_wrapper(project, options, drc_report, preview=preview), **source, reason=reason)
     if reason:
         return RtlRender(text, "original_exact", **source, reason=reason)
     result = apply_project_surgical_patch(text, baseline_project, project)
@@ -1774,8 +1788,8 @@ def reconcile_wrapper(project, imported):
     project.concats = imported.concats
 
 
-def load_spec(path: str | Path, *, text_override: str | None = None, render_mode="auto") -> LoadedSpec:
-    """Load a Chip Composer manifest or a compatible legacy project."""
+def parse_spec(path: str | Path, text_override=None) -> LoadedSpec:
+    """Build the project graph without rendering or running canvas analyses."""
     path = Path(path).resolve() if text_override is None else Path(os.path.abspath(path))
     text = read_project_text(path) if text_override is None else text_override
     if is_legacy_text(path, text):
@@ -1783,8 +1797,24 @@ def load_spec(path: str | Path, *, text_override: str | None = None, render_mode
         lines, warnings = {}, []
     else:
         project, lines, warnings = _load_yaml(text, path)
-    loaded = LoadedSpec(project, path, lines, {}, "", warnings, lossless=not is_partial_import(project))
-    update_rtl_preview(loaded, render_project_rtl(project, mode=render_mode))
+    return LoadedSpec(project, path, lines, {}, "", warnings, lossless=not is_partial_import(project))
+
+
+def analyze_spec(loaded: LoadedSpec):
+    if loaded.domain_report is None:
+        loaded.domain_report = analyze_domains(loaded.project)
+    if loaded.drc_report is None:
+        loaded.drc_report = DrcChecker.run(loaded.project, domains=loaded.domain_report)
+
+
+def load_spec(path: str | Path, *, text_override: str | None = None, render_mode="auto") -> LoadedSpec:
+    """Load a Chip Composer manifest or a compatible legacy project."""
+    return finish_spec(parse_spec(path, text_override), render_mode)
+
+
+def finish_spec(loaded, render_mode="auto"):
+    analyze_spec(loaded)
+    update_rtl_preview(loaded, render_project_rtl(loaded.project, mode=render_mode, drc_report=loaded.drc_report))
     return loaded
 
 
