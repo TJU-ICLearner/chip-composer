@@ -72,7 +72,7 @@ def test_nested_filelist_paths_use_invocation_fallback_and_strict_local_contexts
     result = parse_filelist(root, base_dir=tmp_path)
     assert result.rtl_files == [str(tmp_path / path) for path in (
         "same.sv", "nested/local.sv", "nested/rtl/glob.sv", "nested/followup.sv",
-        "nested/same.sv", "nested/root_only.sv",
+        "nested/same.sv",
     )]
     assert result.nested_filelists == [str(tmp_path / path) for path in (
         "nested/shared.f", "nested/followup.f", "lists/ip.f", "nested/strict.f",

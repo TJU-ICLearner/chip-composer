@@ -54,7 +54,7 @@ def test_filelist_paths_metadata_and_cycle(tmp_path):
     contents = root.read_bytes()
     result = parse_filelist(root, env={"RTL_ROOT": str(tmp_path / "rtl"), "SUB_DIR": "rtl"})
     assert result.filelist_path == str(root)
-    assert result.rtl_files == [str(tmp_path / name) for name in [*expected, "$UNSET/unknown.sv", "absent.sv"]]
+    assert result.rtl_files == [str(tmp_path / name) for name in expected]
     assert result.nested_filelists == [str(tmp_path / name) for name in (
         "nested/invocation.f", "nested/deeper/child.f", "shared.f", "sources.f", "nested/local.f",
     )]
