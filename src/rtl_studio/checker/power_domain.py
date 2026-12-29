@@ -8,11 +8,15 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal, Self
 
-from pyslang import parsing, syntax
+from pyslang import SourceManager, parsing, syntax
 
-from rtl_studio.core.models import NetType
+from rtl_studio.checker.cdc import _links
+from rtl_studio.core.connection_engine import ConnectionIndex
+from rtl_studio.core.models import parse_endpoint_ref
+from rtl_studio.core.naming import project_preprocessor
 from rtl_studio.core.project import Project
 from rtl_studio.parser.domain_attrs import _port_attributes
+from rtl_studio.parser.slang_parser import _preprocess_options
 
 
 @dataclass
@@ -58,8 +62,10 @@ class PowerCrossing:
     needs_iso: bool
     needs_ls: bool
     protected_kind: str | None = None
-    classification: Literal["protected", "unprotected"] = "unprotected"
+    classification: Literal["protected", "unprotected", "not_required"] = "unprotected"
     reason: str = ""
+    clamp_value: str | None = None
+    isolation_endpoint: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -92,7 +98,7 @@ class PowerDomainReport:
 
 
 _DOMAIN_ATTRIBUTES = ("chip_pwr", "chip_power_domain", "soc_pwr")
-_PROTECTION_ATTRIBUTES = {"chip_iso", "chip_level_shift"}
+_PROTECTION_ATTRIBUTES = {"chip_iso", "chip_level_shift", "chip_ls"}
 _POWER_ATTRIBUTES = set(_DOMAIN_ATTRIBUTES) | _PROTECTION_ATTRIBUTES
 _DEFAULT_DOMAIN = "PD_DEFAULT"
 _VOLTAGE_TOLERANCE = Decimal("0.001")
@@ -105,27 +111,28 @@ def _read_attributes(attributes) -> dict[str, str]:
             if not isinstance(spec, syntax.AttributeSpecSyntax) or spec.name.valueText not in _POWER_ATTRIBUTES:
                 continue
             expr = spec.value.expr if spec.value is not None else None
-            if isinstance(expr, syntax.LiteralExpressionSyntax) and expr.literal.kind == parsing.TokenKind.StringLiteral:
-                if value := expr.literal.valueText.strip():
-                    values[spec.name.valueText] = value
-            elif spec.value is None and spec.name.valueText in _PROTECTION_ATTRIBUTES:
-                values[spec.name.valueText] = "true"
+            marker = "chip_level_shift" if spec.name.valueText == "chip_ls" else spec.name.valueText
+            if isinstance(expr, syntax.LiteralExpressionSyntax):
+                literal = expr.literal
+                if literal.kind == parsing.TokenKind.StringLiteral or marker in _PROTECTION_ATTRIBUTES:
+                    if value := literal.valueText.strip():
+                        values[marker] = value
+            elif spec.value is None and marker in _PROTECTION_ATTRIBUTES:
+                values[marker] = "true"
     return values
 
 
 @dataclass
 class _ModulePowerAttrs:
     domain: str | None
-    protection: set[str]
-    port_protection: dict[str, set[str]]
+    protection: dict[str, str]
+    port_protection: dict[str, dict[str, str]]
 
 
-def _read_source(path: Path) -> dict[str, _ModulePowerAttrs]:
+def _read_source(path: Path, includes, defines) -> dict[str, _ModulePowerAttrs]:
     try:
         source = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        return {}
-    if not any(name in source for name in _POWER_ATTRIBUTES):
         return {}
     modules = {}
 
@@ -133,15 +140,17 @@ def _read_source(path: Path) -> dict[str, _ModulePowerAttrs]:
         attrs = _read_attributes(module.attributes)
         port_protection = {}
         for name, attributes in _port_attributes(module):
-            if protection := _PROTECTION_ATTRIBUTES.intersection(_read_attributes(attributes)):
-                port_protection.setdefault(name, set()).update(protection)
+            values = _read_attributes(attributes)
+            if protection := {key: values[key] for key in _PROTECTION_ATTRIBUTES & values.keys()}:
+                port_protection.setdefault(name, {}).update(protection)
         modules[module.header.name.valueText] = _ModulePowerAttrs(
             next((attrs[key] for key in _DOMAIN_ATTRIBUTES if key in attrs), None),
-            _PROTECTION_ATTRIBUTES.intersection(attrs),
+            {key: attrs[key] for key in _PROTECTION_ATTRIBUTES & attrs.keys()},
             port_protection,
         )
 
-    tree = syntax.SyntaxTree.fromText(source)
+    options = _preprocess_options([path], includes, defines)
+    tree = syntax.SyntaxTree.fromText(source, SourceManager(), path=str(path), options=options)
     tree.root.visit(lookup_table={syntax.SyntaxKind.ModuleDeclaration: parse_module})
     return modules
 
@@ -149,6 +158,7 @@ def _read_source(path: Path) -> dict[str, _ModulePowerAttrs]:
 def _instance_attrs(project: Project) -> dict[str, _ModulePowerAttrs]:
     sources = {}
     result = {}
+    includes, defines = project_preprocessor(project)
     for name, instance in project.instances.items():
         module = project.modules.get(instance.module_name)
         if not module or not module.source_file:
@@ -157,7 +167,7 @@ def _instance_attrs(project: Project) -> dict[str, _ModulePowerAttrs]:
         if not path.is_absolute() and project.path is not None:
             path = Path(project.path).parent / path
         if path not in sources:
-            sources[path] = _read_source(path)
+            sources[path] = _read_source(path, includes, defines)
         if attrs := sources[path].get(instance.module_name):
             result[name] = attrs
     return result
@@ -207,14 +217,15 @@ def _resolve_domains(project, attrs, domain_specs):
     return domains, instance_domains
 
 
-def _endpoint_protection(attrs, owner, port) -> set[str]:
+def _endpoint_protection(attrs, owner, port) -> dict[str, str]:
     annotation = attrs.get(owner)
     if annotation is None:
-        return set()
-    return annotation.protection.union(annotation.port_protection.get(port, ()))
+        return {}
+    return annotation.protection | annotation.port_protection.get(port, {})
 
 
-def _check_crossing(net_name, source, target, src, dst, protection):
+def _check_crossing(net_name, source, target, src, dst, source_protection, target_protection):
+    protection = source_protection | target_protection
     needs_iso = not src.always_on
     # Compare nominal decimal voltages so a difference of exactly 1 mV
     # does not depend on floating-point rounding.
@@ -238,11 +249,17 @@ def _check_crossing(net_name, source, target, src, dst, protection):
         classification = "protected"
         reason = f"Endpoint attributes cover {', '.join(covered).replace('_', ' ')}"
     elif not missing:
+        classification = "not_required"
         reason = "No isolation or level shifting required"
 
+    clamp = protection.get("chip_iso")
+    if clamp:
+        clamp = clamp.lower().removeprefix("clamp").lstrip("_= ")
+        clamp = "Z" if clamp == "z" else clamp if clamp in {"0", "1", "latch"} else "0"
+    isolation_endpoint = (target if "chip_iso" in target_protection else source) if clamp is not None else None
     crossing = PowerCrossing(
         net_name, source, target, src.name, dst.name, src.voltage, dst.voltage,
-        needs_iso, needs_ls, "+".join(covered) or None, classification, reason,
+        needs_iso, needs_ls, "+".join(covered) or None, classification, reason, clamp, isolation_endpoint,
     )
     location = {"net_name": net_name, "src_endpoint": source, "dst_endpoint": target}
     issues = [{"code": code, "severity": "WARNING", "message": message, **location} for code, message in missing]
@@ -264,31 +281,34 @@ def analyze_power_domains(
     crossings = []
     issues = []
     if instance_domains:
-        for net in project.nets.values():
-            if net.net_type != NetType.NORMAL or not net.driver:
+        index = ConnectionIndex(project)
+        seen = set()
+        for link in _links(project, index):
+            if link.source not in index.ports or link.target not in index.ports:
                 continue
-            src_owner, _, src_port = net.driver.partition(".")
-            src_domain = instance_domains.get(src_owner)
-            if src_domain is None:
+            _, src_owner, src_port = parse_endpoint_ref(link.source)
+            _, dst_owner, dst_port = parse_endpoint_ref(link.target)
+            src_domain, dst_domain = instance_domains.get(src_owner), instance_domains.get(dst_owner)
+            if src_domain is None or dst_domain is None or src_domain == dst_domain:
                 continue
-            source_protection = _endpoint_protection(attrs, src_owner, src_port)
-            for sink in dict.fromkeys(net.sinks):
-                dst_owner, _, dst_port = sink.partition(".")
-                dst_domain = instance_domains.get(dst_owner)
-                if dst_domain is None or src_domain == dst_domain:
-                    continue
-                protection = source_protection | _endpoint_protection(attrs, dst_owner, dst_port)
-                crossing, findings = _check_crossing(
-                    net.net_name, net.driver, sink, domains[src_domain], domains[dst_domain], protection,
-                )
-                crossings.append(crossing)
-                issues.extend(findings)
+            net_name = link.net.net_name if link.net else link.conn_id
+            key = (net_name, link.source, link.target)
+            if key in seen:
+                continue
+            seen.add(key)
+            crossing, findings = _check_crossing(
+                net_name, link.source, link.target, domains[src_domain], domains[dst_domain],
+                _endpoint_protection(attrs, src_owner, src_port), _endpoint_protection(attrs, dst_owner, dst_port),
+            )
+            crossings.append(crossing)
+            issues.extend(findings)
 
     classes = Counter(crossing.classification for crossing in crossings)
     severity = Counter(issue["severity"] for issue in issues)
     summary = {
         "domains": len(domains), "instances": len(instance_domains), "crossings": len(crossings),
         "protected": classes["protected"], "unprotected": classes["unprotected"],
+        "not_required": classes["not_required"],
         "warnings": severity["WARNING"], "infos": severity["INFO"],
     }
     return PowerDomainReport(list(domains.values()), instance_domains, crossings, issues, summary)

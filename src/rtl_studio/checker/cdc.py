@@ -5,14 +5,23 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
+from pyslang import SourceManager, syntax
+
 from rtl_studio.core.connection_engine import ConnectionIndex
-from rtl_studio.core.models import Net, NetType, PortDirection, make_inst_ref, parse_endpoint_ref
-from rtl_studio.core.naming import classify_timing, endpoint_drives
+from rtl_studio.core.models import Net, NetType, PortDirection, make_inst_ref, make_top_ref, parse_endpoint_ref
+from rtl_studio.core.naming import TimingSignal, classify_timing, endpoint_drives, project_preprocessor
 from rtl_studio.core.project import Project
-from rtl_studio.parser.domain_attrs import SPECIAL_DOMAINS, AttrDiagnostic, ResetPolarity, parse_file_domain_attrs
+from rtl_studio.core.sv_interface import valid_interface_bindings
+from rtl_studio.parser.domain_attrs import (
+    SPECIAL_DOMAINS, AttrDiagnostic, ModuleDomainAttrs, PortDomainAttr, ResetPolarity,
+    _port_attributes, _read_attributes,
+)
+from rtl_studio.parser.slang_parser import _preprocess_options
+
 
 
 Classification = Literal["planned", "unplanned"]
@@ -86,25 +95,152 @@ class DomainReport(CdcReport):
         return self.crossings
 
 
-_BRIDGE = re.compile(r"sync|cdc|async_fifo|bridge", re.IGNORECASE)
+_SYNC_NAMES = {
+    "async_fifo": r"async_fifo",
+    "handshake": r"handshake_sync|cdc_handshake|sync_handshake",
+    "pulse": r"pulse_sync(?:hronizer)?|sync_pulse",
+    "2ff_sync": r"sync_?2ff|2ff_sync|sync_2flop|bit_sync|cdc_sync",
+    "reset_sync": r"(?:rst|reset)_?sync(?:hronizer)?",
+}
+_BARE_ROLES = {
+    f"{prefix}_{suffix}": role
+    for prefix in ("chip", "soc", "airtl")
+    for suffix, role in (("clk", "clock"), ("rst", "reset"), ("rstn", "reset"))
+}
 _UNTIMED_DOMAINS = frozenset(SPECIAL_DOMAINS.values())
 
 
+@dataclass
+class _ModuleTiming(ModuleDomainAttrs):
+    rtl: dict[str, TimingSignal] = field(default_factory=dict)
+    reset_clocks: dict[str, set[str]] = field(default_factory=dict)
+    data_clocks: dict[str, set[str]] = field(default_factory=dict)
+
+
+def _timing_evidence(module, result):
+    clues = defaultdict(set)
+
+    def inspect(block):
+        statement = block.statement
+        if not isinstance(statement, syntax.TimingControlStatementSyntax):
+            return
+        events = {}
+
+        def edge(event):
+            if event.edge.valueText in {"posedge", "negedge"} and isinstance(event.expr, syntax.IdentifierNameSyntax):
+                events[event.expr.identifier.valueText] = event.edge.valueText
+
+        statement.timingControl.visit(lookup_table={syntax.SyntaxKind.SignalEventExpression: edge})
+        if not events:
+            return
+        body = statement.statement
+        while isinstance(body, syntax.BlockStatementSyntax) and body.items:
+            body = body.items[0]
+        resets = {}
+        if isinstance(body, syntax.ConditionalStatementSyntax):
+            predicate = re.fullmatch(r"([!~]?)\s*([A-Za-z_$][\w$]*)", str(body.predicate).strip())
+            if predicate:
+                low, pin = predicate.groups()
+                named = classify_timing(pin)
+                if (pin in events and len(events) > 1) or (named and named.kind == "reset"):
+                    resets[pin] = ("active_low" if low else "active_high",
+                                   "asynchronous" if pin in events else "synchronous")
+        for pin, edge_kind in events.items():
+            named = classify_timing(pin)
+            if len(events) > 1 and named and named.kind == "reset":
+                resets.setdefault(pin, ("active_low" if edge_kind == "negedge" else "active_high", "asynchronous"))
+        clocks = set(events) - resets.keys()
+        if len(clocks) == 1:
+            clock = next(iter(clocks))
+            clues[clock].add(("clock", "", ""))
+
+            def record_data(reference):
+                result.data_clocks.setdefault(reference.identifier.valueText, set()).add(clock)
+
+            statement.statement.visit(lookup_table={syntax.SyntaxKind.IdentifierName: record_data})
+            for pin, (polarity, synchronization) in resets.items():
+                clues[pin].add(("reset", polarity, synchronization))
+                result.reset_clocks.setdefault(pin, set()).add(clock)
+
+    module.visit(lookup_table={
+        kind: inspect for kind in (syntax.SyntaxKind.AlwaysBlock, syntax.SyntaxKind.AlwaysFFBlock)
+    })
+    for pin, values in clues.items():
+        if len(values) == 1:
+            kind, polarity, synchronization = next(iter(values))
+            named = classify_timing(pin)
+            result.rtl[pin] = TimingSignal(
+                kind, named.domain if named and named.kind == kind else "default", polarity, synchronization,
+            )
+
+
+def _bare_markers(attributes):
+    return {
+        spec.name.valueText for attribute in attributes for spec in attribute.specs
+        if isinstance(spec, syntax.AttributeSpecSyntax) and spec.value is None
+    }
+
+
+def _parse_attrs(path, source, includes, defines):
+    manager = SourceManager()
+    options = _preprocess_options([path], includes, defines)
+    tree = syntax.SyntaxTree.fromText(source.decode("utf-8"), manager, path=str(path), options=options)
+    results = {}
+
+    def parse(module):
+        name = module.header.name.valueText
+        result = _ModuleTiming(name)
+        ports = defaultdict(list)
+        for pin, attributes in _port_attributes(module):
+            ports[pin].extend(attributes)
+        result.cdc_kind = _read_attributes(module.attributes, result, None, ports, manager).get("cdc")
+        if "chip_cdc" in _bare_markers(module.attributes):
+            result.cdc_kind = result.cdc_kind or "custom"
+            result.diagnostics = [d for d in result.diagnostics if d.attribute != "chip_cdc"]
+        for pin, attributes in ports.items():
+            values = _read_attributes(attributes, result, pin, ports, manager)
+            reset, polarity = values.get("reset", (None, None))
+            clock, domain, role = (values.get(key) for key in ("clk", "domain", "role"))
+            if clock in SPECIAL_DOMAINS.values():
+                domain, clock = domain or clock, None
+            bare = _bare_markers(attributes) & _BARE_ROLES.keys()
+            for marker in sorted(bare):
+                role = role or _BARE_ROLES[marker]
+                if role == _BARE_ROLES[marker] == "reset" and reset is None:
+                    reset, polarity = pin, "active_low" if marker.endswith("rstn") else "active_high"
+            result.diagnostics = [d for d in result.diagnostics if d.port_name != pin or d.attribute not in bare]
+            if any((clock, reset, domain, role)):
+                result.ports[pin] = PortDomainAttr(clock, reset, polarity, domain, role)
+        _timing_evidence(module, result)
+        results[name] = result
+
+    tree.root.visit(lookup_table={syntax.SyntaxKind.ModuleDeclaration: parse})
+    return results
+
+
 @lru_cache(maxsize=256)
-def _cached_attrs(path: Path, mtime_ns: int):
-    return parse_file_domain_attrs(path)
+def _cached_attrs(path, content_hash, source, includes, defines):
+    return _parse_attrs(path, source, includes, defines)
 
 
 def _project_attrs(project):
     files = {}
     modules = {}
+    includes, defines = project_preprocessor(project)
+    project_path = getattr(project, "path", None)
+    base = Path(project_path).parent if project_path else Path.cwd()
     for module in project.modules.values():
         if not module.source_file:
             continue
-        path = Path(module.source_file).absolute()
+        path = (base / module.source_file).absolute()
         if path not in files:
             try:
-                files[path] = _cached_attrs(path, path.stat().st_mtime_ns)
+                source = path.read_bytes()
+                # An included file can change independently of the module source.
+                if b"`include" in source or any("`include" in define for define in defines):
+                    files[path] = _parse_attrs(path, source, includes, defines)
+                else:
+                    files[path] = _cached_attrs(path, sha256(source).digest(), source, includes, defines)
             except (OSError, UnicodeError):
                 files[path] = {}
         if attrs := files[path].get(module.module_name):
@@ -129,6 +265,7 @@ class _Link:
     net: Net | None
     invert: bool = False
     whole_signal: bool = True
+    bidirectional: bool = False
 
 
 def _links(project, index):
@@ -144,11 +281,24 @@ def _links(project, index):
                 if (net.driver, target) not in represented:
                     yield _Link(net.driver, target, "", net)
     for binding in project.concats.values():
-        for source in dict.fromkeys(binding.sources):
+        binding_id = f"concat:{binding.target}"
+        for term in dict.fromkeys(binding.terms):
+            net = index.driver_nets.get(term.source)
             yield _Link(
-                source, binding.target, f"concat:{binding.target}", index.driver_nets.get(source),
-                whole_signal=len(binding.sources) == 1,
+                term.source, binding.target, binding_id, net,
+                invert=term.invert, whole_signal=len(binding.sources) == 1,
             )
+    for net in project.nets.values():
+        if net.net_type == NetType.INOUT:
+            members = list(dict.fromkeys(net.inout_members))
+            for source in members:
+                for target in members:
+                    if source != target:
+                        yield _Link(source, target, "", net, whole_signal=False, bidirectional=True)
+    for binding in valid_interface_bindings(project):
+        net = Net(binding.binding_id, binding.instance_name)
+        for source, target in ((binding.source, binding.destination), (binding.destination, binding.source)):
+            yield _Link(source, target, binding.binding_id, net, whole_signal=False, bidirectional=True)
 
 
 def _root_names(roots, ports, kind):
@@ -174,39 +324,80 @@ class _DomainAnalysis:
         attrs = _project_attrs(project)
         self.attrs = {}
         self.markers = {}
-        self.bridges = set()
+        self.named_syncs = set()
+        self.reset_clocks = defaultdict(set)
+        self.rtl_timing = {}
+        self.rtl_data_clocks = {}
         for owner, instance in project.instances.items():
-            module = attrs.get(instance.module_name)
-            if module is not None:
-                self.attrs.update((make_inst_ref(owner, port), attr) for port, attr in module.ports.items())
-                if module.cdc_kind is not None:
-                    self.markers[owner] = module.cdc_kind
-            if _BRIDGE.search(instance.module_name):
-                self.bridges.add(owner)
+            if module := attrs.get(instance.module_name):
+                self._load_module(owner, module)
+            if owner not in self.markers:
+                for kind, pattern in _SYNC_NAMES.items():
+                    if re.search(rf"(?:^|_)(?:{pattern})(?:_\d+|_|$)", instance.module_name, re.I):
+                        self.markers[owner] = kind
+                        self.named_syncs.add(owner)
+                        break
+        if top := attrs.get(project.settings.top_module_name):
+            self._load_module("TOP", top)
         self.report = DomainReport(instance_cdc_kinds=self.markers, attr_diagnostics=[
             diagnostic for module in attrs.values() for diagnostic in module.diagnostics
         ])
         self.links = list(_links(project, index))
-        self.timing = {
-            ref: signal for ref, port in self.ports.items()
-            if (signal := classify_timing(port.port_name)) is not None
-        }
-        self.roles, self.explicit_roles, self.reset_polarities = self._port_roles()
+        self.roles, self.reset_polarities = self._port_roles()
+        self.sync_clocks = {}
+        self._resolve_sync_sides()
         self.timing_sources = set()
+
+    def _local_ref(self, owner, port):
+        return make_top_ref(port) if owner == "TOP" else make_inst_ref(owner, port)
+
+    def _load_module(self, owner, module):
+        self.attrs.update((self._local_ref(owner, pin), attr) for pin, attr in module.ports.items())
+        self.rtl_timing.update((self._local_ref(owner, pin), timing) for pin, timing in module.rtl.items())
+        for port, clocks in module.data_clocks.items():
+            if len(clocks) == 1:
+                self.rtl_data_clocks[self._local_ref(owner, port)] = self._local_ref(owner, next(iter(clocks)))
+        for reset, clocks in module.reset_clocks.items():
+            self.reset_clocks[self._local_ref(owner, reset)].update(self._local_ref(owner, clock) for clock in clocks)
+        if owner != "TOP" and module.cdc_kind:
+            self.markers[owner] = module.cdc_kind
+
+    def _resolve_sync_sides(self):
+        for owner, kind in self.markers.items():
+            if kind == "reset_sync":
+                continue
+            for source, target in (("src", "dst"), ("wr", "rd"), ("w", "r")):
+                clocks = [make_inst_ref(owner, f"{side}_clk") for side in (source, target)]
+                if not all(self.roles.get(clock) == "clock" for clock in clocks):
+                    continue
+                for port in self.project.instances[owner].resolved_ports:
+                    ref = make_inst_ref(owner, port.port_name)
+                    stem = port.port_name.split("_", 1)[0]
+                    if stem in (source, target):
+                        clock = clocks[stem == target]
+                    elif kind in {"pulse", "2ff_sync", "handshake", "async_fifo"}:
+                        clock = clocks[port.direction == PortDirection.OUTPUT]
+                    else:
+                        continue
+                    self.sync_clocks[ref] = clock
+                    if self.roles.get(ref) == "reset" and stem in (source, target):
+                        self.reset_clocks[ref].add(clock)
+                break
 
     def _port_roles(self):
         references = defaultdict(set)
         polarities = defaultdict(set)
         for ref, attr in self.attrs.items():
-            owner = self.owners.get(ref)
-            if owner is None:
-                continue
+            _, owner, _ = parse_endpoint_ref(ref)
             if attr.clock is not None and attr.domain is None:
-                references[make_inst_ref(owner, attr.clock)].add("clock")
+                references[self._local_ref(owner, attr.clock)].add("clock")
             if attr.reset not in (None, "none"):
-                reset_ref = make_inst_ref(owner, attr.reset)
+                reset_ref = self._local_ref(owner, attr.reset)
                 references[reset_ref].add("reset")
-                polarities[reset_ref].add(attr.reset_polarity)
+                if attr.reset_polarity:
+                    polarities[reset_ref].add(attr.reset_polarity)
+                if attr.clock and attr.domain is None:
+                    self.reset_clocks[reset_ref].add(self._local_ref(owner, attr.clock))
 
         explicit = {}
         for ref in self.ports:
@@ -215,12 +406,21 @@ class _DomainAnalysis:
             if role is not None:
                 explicit[ref] = role
 
-        roles = dict(explicit)
-        for ref in self.ports:
-            attr, timing = self.attrs.get(ref), self.timing.get(ref)
-            if timing is not None and (attr is None or attr.domain is None):
-                roles.setdefault(ref, timing.kind)
-        return roles, explicit, polarities
+        self.timing = {}
+        for ref, port in self.ports.items():
+            attr = self.attrs.get(ref)
+            named = classify_timing(port.port_name)
+            rtl = self.rtl_timing.get(ref)
+            marker = None
+            if role := explicit.get(ref):
+                polarity = _single(polarities[ref]) or next(
+                    (item.polarity for item in (rtl, named) if item and item.kind == role), ""
+                )
+                marker = TimingSignal(role, named.domain if named and named.kind == role else "default", polarity)
+            if (marker or attr is None or attr.domain is None) and port.width == 1:
+                if timing := classify_timing(port.port_name, explicit=marker, rtl=rtl):
+                    self.timing[ref] = timing
+        return {ref: timing.kind for ref, timing in self.timing.items()}, polarities
 
     def _timing_domains(self, kind):
         inputs = defaultdict(list)
@@ -235,8 +435,7 @@ class _DomainAnalysis:
             if not link.whole_signal or link.target not in input_refs or link.source not in self.ports:
                 continue
             port = self.ports[link.source]
-            source_roles = self.explicit_roles if link.target in self.explicit_roles else self.roles
-            if port.width == 1 and endpoint_drives(link.source, port) and source_roles.get(link.source, kind) == kind:
+            if port.width == 1 and endpoint_drives(link.source, port) and self.roles.get(link.source, kind) == kind:
                 incoming[link.target].add((link.source, link.invert if kind == "reset" else False))
         roots = {source for drivers in incoming.values() for source, _ in drivers}
         for ref, attr in self.attrs.items():
@@ -246,7 +445,7 @@ class _DomainAnalysis:
                 port = attr.clock if attr.domain is None else None
             if ref not in self.owners or port is None:
                 continue
-            root = make_inst_ref(self.owners[ref], port)
+            root = self._local_ref(self.owners[ref], port)
             root_port = self.ports.get(root)
             if root_port and root_port.width == 1 and self.roles.get(root) == kind and endpoint_drives(root, root_port):
                 roots.add(root)
@@ -271,10 +470,11 @@ class _DomainAnalysis:
             if attr.domain is not None and ref not in self.roles:
                 domains[ref] = attr.domain
             elif attr.clock is not None and attr.domain is None:
-                local_clock = make_inst_ref(owner, attr.clock)
+                local_clock = self._local_ref(owner, attr.clock)
                 if local_clock in timing_domains:
                     domains[ref] = timing_domains[local_clock]
-                    self.inferred_clocks[owner].add(domains[ref])
+                    if owner != "TOP":
+                        self.inferred_clocks[owner].add(domains[ref])
 
         self.report.instance_domains = {
             owner: [self.overrides[owner]] if owner in self.overrides else sorted(clocks)
@@ -284,6 +484,9 @@ class _DomainAnalysis:
             attr = self.attrs.get(ref)
             if owner != "TOP" and ref not in self.roles and (attr is None or attr.clock is None):
                 domain = _single(self.report.instance_domains[owner])
+                if owner not in self.overrides and domain is None:
+                    clock_pin = self.sync_clocks.get(ref) or self.rtl_data_clocks.get(ref)
+                    domain = domains.get(clock_pin)
                 if domain is not None:
                     domains.setdefault(ref, domain)
         self.report.port_clock_domains = domains
@@ -294,7 +497,7 @@ class _DomainAnalysis:
         for ref in (local_ref, root):
             timing = self.timing.get(ref)
             if timing is not None and timing.kind == "reset":
-                return timing.polarity
+                return timing.polarity or "active_high"
         return "active_high"
 
     def resolve_resets(self):
@@ -330,9 +533,13 @@ class _DomainAnalysis:
                 if domain is not None:
                     domains[ref] = domain
                     inferred[owner].add(domain)
-            elif ref not in self.roles and clock is not None and clock not in _UNTIMED_DOMAINS and fallback.get(owner) is not None:
-                domains[ref] = fallback[owner]
-                inferred[owner].add(domains[ref])
+            elif ref not in self.roles and clock is not None and clock not in _UNTIMED_DOMAINS:
+                side_clock = self.sync_clocks.get(ref) or self.rtl_data_clocks.get(ref)
+                matching = [reset for reset in inputs[owner] if side_clock and side_clock in self.reset_clocks[reset]]
+                domain = domains.get(_single(matching), fallback.get(owner))
+                if domain is not None:
+                    domains[ref] = domain
+                    inferred[owner].add(domain)
 
         self.report.port_reset_domains = domains
         self.report.instance_reset_domains = {
@@ -353,14 +560,15 @@ class _DomainAnalysis:
             if special == "async" and source_owner == "TOP" and source is None:
                 source = "async"
         source_marker, target_marker = self.markers.get(source_owner), self.markers.get(target_owner)
+        dual_kinds = {"async_fifo", "handshake", "pulse", "2ff_sync", "custom"}
         if source is not None and source == target:
             # A dual-clock synchronizer's local side matches its neighbor.
             # Use the annotated clock/reset pair to identify its boundary.
             far_source = _single(set(self.report.instance_domains.get(source_owner, ())) - {source})
             far_target = _single(set(self.report.instance_domains.get(target_owner, ())) - {target})
-            if source_marker in ("async_fifo", "handshake") and far_source is not None and self._sync_side(link.source):
+            if source_marker in dual_kinds and far_source is not None and self._sync_side(link.source):
                 source = far_source
-            elif target_marker in ("async_fifo", "handshake") and far_target is not None and self._sync_side(link.target):
+            elif target_marker in dual_kinds and far_target is not None and self._sync_side(link.target):
                 target = far_target
         if (source is None or target is None or source == target
                 or source in {"static", "combinational"} or target == "combinational"):
@@ -374,31 +582,31 @@ class _DomainAnalysis:
             kind = "async_port" if special == "async" else "static_port"
             reason = f"Sink port is explicitly annotated {special}"
         elif kind:
-            reason = f"Crossing uses a module annotated as {kind}"
-        else:
-            explicit_clock = any(
-                ref in self.attrs and self.attrs[ref].clock is not None for ref in (link.source, link.target)
-            )
-            if not explicit_clock and (
-                source_owner in self.bridges or target_owner in self.bridges
-                or {source, target} <= self.inferred_clocks[source_owner]
-                or {source, target} <= self.inferred_clocks[target_owner]
-            ):
-                return
-            if explicit_clock:
-                reason = "Source and sink use different clock domains"
+            reason = (f"Crossing uses recognized synchronizer {kind}"
+                      if source_owner in self.named_syncs or target_owner in self.named_syncs
+                      else f"Crossing uses a module annotated as {kind}")
+        elif any(ref in self.attrs and self.attrs[ref].clock is not None for ref in (link.source, link.target)):
+            reason = "Source and sink use different clock domains"
+
+        suggestion = "Insert 2-FF synchronizer or Async FIFO"
+        if link.bidirectional:
+            suggestion = "Review each signal direction and add a protocol-appropriate CDC bridge"
+        elif (self.ports[link.source].width or 0) > 1:
+            suggestion = "Use a handshake or async FIFO for a coherent bus"
 
         self.report.crossings.append(CdcCrossing(
             link.source, link.target, source, target, link.net.net_id if link.net else "",
             link.net.net_name if link.net else "", link.conn_id,
             rule_id="CDC_PLANNED" if kind else "CDC_CROSSING",
-            classification="planned" if kind else "unplanned", cdc_kind=kind, reason=reason,
+            classification="planned" if kind else "unplanned", cdc_kind=kind, reason=reason, suggestion=suggestion,
         ))
 
     def _sync_side(self, endpoint):
         attr = self.attrs.get(endpoint)
-        return bool(attr and attr.clock and attr.reset and
-                    isinstance(self.report.port_reset_domains.get(endpoint), ResetDomainInfo))
+        return endpoint in self.sync_clocks or bool(
+            attr and attr.clock and attr.reset
+            and isinstance(self.report.port_reset_domains.get(endpoint), ResetDomainInfo)
+        )
 
     def _inspect_rdc(self, link, source_owner, target_owner):
         clock = self.report.port_clock_domains.get(link.source)
@@ -434,7 +642,9 @@ class _DomainAnalysis:
                 continue
             driver, sink = self.ports[link.source], self.ports[link.target]
             source_owner, target_owner = self.owners[link.source], self.owners[link.target]
-            if target_owner == "TOP" or not endpoint_drives(link.source, driver) or sink.direction != PortDirection.INPUT:
+            if target_owner == "TOP":
+                continue
+            if not link.bidirectional and (not endpoint_drives(link.source, driver) or sink.direction != PortDirection.INPUT):
                 continue
             self._inspect_cdc(link, source_owner, target_owner)
             if source_owner != "TOP":

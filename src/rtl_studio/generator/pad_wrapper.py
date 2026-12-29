@@ -18,6 +18,7 @@ from rtl_studio.core.io_pad_ring import (
     IoPadRingConfig,
     IoPadRingReport,
     PortBit,
+    mandatory_timing_ports,
     port_bit_suffix,
     port_bits,
     resolve_pad_port,
@@ -132,20 +133,25 @@ def _instance(module: str, name: str, bindings: list[tuple[str, str]]) -> str:
 
 def generate_pad_wrapper(
     project: Project, config: IoPadRingConfig | None = None, *, top_wrapper_name: str | None = None,
+    preview: bool = False, force: bool = False,
 ) -> tuple[str, str, IoPadRingReport]:
     """Return wrapper RTL, pinout CSV and the pad-ring report.
 
     A foundry replacement takes a package-side PAD and a core-side CORE, with
     the directions defined by the pad type. Supply cells only take PAD. Generic
     bidirectional cells share the external net with the core pin. The RTL preview
-    uses valid signal bindings and ties unmapped inputs low. The report and
-    pinout retain all the original assignments.
+    exposes missing clock and reset ports as open connections and retains the
+    original assignments in its report and pinout.
     """
     top = _top_name(project)
     wrapper = _top_name(project, top_wrapper_name or f"{top}_pad_top")
     if top == wrapper:
         raise ValueError("The pad wrapper and core module must have distinct names")
     report = validate_pad_ring(project, config)
+    if report.summary["errors"] and not (preview or force):
+        errors = ", ".join(f"{issue.code}: {issue.message}" for issue in report.issues if issue.severity == "ERROR")
+        raise ValueError(f"Invalid pad ring: {errors}")
+    timing_inputs = mandatory_timing_ports(project)
     names = {"u_core"}
     external_ports = []
     side_pads: dict[str, list[tuple[IoPadEntry, str, PortBit | None]]] = defaultdict(list)
@@ -181,7 +187,7 @@ def generate_pad_wrapper(
             if shared_pin is not None:
                 signal = shared_pin
             elif not pads and port.direction == PortDirection.INPUT:
-                signal = "1'b0"
+                signal = "" if port.port_name in timing_inputs else "1'b0"
             else:
                 prefix = "core_" if pads else "unused_core_"
                 signal = _reserve_name(prefix + port_bit_suffix(bit), names)
@@ -228,11 +234,12 @@ def generate_pad_wrapper(
 
 
 def write_pad_ring_pack(
-    project: Project, output_dir: str | Path, config: IoPadRingConfig | None = None,
+    project: Project, output_dir: str | Path, config: IoPadRingConfig | None = None, *,
+    preview: bool = False, force: bool = False,
 ) -> dict[str, Path]:
     """Write all four pad-ring artifacts and return their paths."""
     top = _top_name(project)
-    wrapper, pinout_csv, report = generate_pad_wrapper(project, config)
+    wrapper, pinout_csv, report = generate_pad_wrapper(project, config, preview=preview, force=force)
     directory = Path(output_dir)
     paths = {
         "wrapper": directory / f"{top}_pad_top.sv",

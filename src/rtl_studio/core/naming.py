@@ -11,7 +11,14 @@ from .models import PortDirection, parse_endpoint_ref
 CLOCK_PATTERNS = (r"(^|_)(clk|clock|aclk|hclk|pclk|sclk|mclk)(_|$)",)
 RESET_PATTERNS = (r"(^|_)([ahps]?rst|[ahp]?reset)(?:_?n)?(?:_(?:in|out|i|o))?$",)
 _CLOCK = re.compile(r"(?:(.*)_)?(clk|clock|aclk|hclk|pclk|sclk|mclk)(?:_(.+))?")
-_RESET = re.compile(r"(?:(.*?)_)?([ahps]?rst|[ahp]?reset)(_?n[io]?)?")
+_RESET = re.compile(
+    r"(?:(?P<prefix>.+)_)?(?P<stem>[ahps]?rst|[ahp]?reset)(?P<low>_?n[io]?)?"
+    r"(?:_(?P<domain>[a-z0-9]+(?:_[a-z0-9]+)*?))?(?P<domain_low>_n)?"
+)
+_NON_RESET_TOKENS = frozenset(
+    "ack active cfg config cnt count ctrl done en enable err error event fired flag irq "
+    "mask mode pulse req sel status val valid value viol violation".split()
+)
 _DIRECTION_SUFFIX = re.compile(r"_(?:i|o|in|out)$")
 _NON_CLOCK_SUFFIXES = frozenset("en enable sel gate req ack valid ready div cnt count err status".split())
 _TIMING_DOMAINS = {"aclk": "axi", "hclk": "ahb", "pclk": "apb", "mclk": "memory", "sclk": "serial",
@@ -26,19 +33,37 @@ class TimingSignal:
     synchronization: str = ""
 
 
-def classify_timing(name: str) -> TimingSignal | None:
+def classify_timing(
+    name: str, *, explicit: TimingSignal | None = None, rtl: TimingSignal | None = None,
+) -> TimingSignal | None:
+    """Resolve timing roles in order of attribute, RTL usage and name evidence."""
+    if explicit is not None or rtl is not None:
+        return explicit or rtl
     label = _DIRECTION_SUFFIX.sub("", name.lower())
-    if match := _RESET.fullmatch(label):
-        prefix, reset, low = match.groups()
-        domain = prefix or _TIMING_DOMAINS.get(reset, "default")
-        synchronization = {"arst": "asynchronous", "srst": "synchronous"}.get(reset, "")
-        return TimingSignal("reset", domain, "active_low" if low else "active_high", synchronization)
+    if not _NON_RESET_TOKENS.intersection(label.split("_")) and (match := _RESET.fullmatch(label)):
+        prefix, reset, low, domain, domain_low = match.groups()
+        # A prefix plus a trailing qualifier is too ambiguous to infer a reset.
+        if not (prefix and domain):
+            domain = prefix or domain or _TIMING_DOMAINS.get(reset, "default")
+            synchronization = {"arst": "asynchronous", "srst": "synchronous"}.get(reset, "")
+            return TimingSignal("reset", domain, "active_low" if low or domain_low else "active_high", synchronization)
     if match := _CLOCK.fullmatch(label):
         prefix, clock, suffix = match.groups()
         if suffix in _NON_CLOCK_SUFFIXES:
             return None
         return TimingSignal("clock", prefix or suffix or _TIMING_DOMAINS.get(clock, "default"))
+    if label in {"refclk", "gclk"} or re.fullmatch(r"clk\d+", label):
+        return TimingSignal("clock", "default")
     return None
+
+
+def project_preprocessor(project):
+    """Return include paths and defines for current and legacy project settings."""
+    settings = getattr(project, "settings", None)
+    return tuple(
+        tuple(getattr(project, field, None) or getattr(settings, field, None) or ())
+        for field in ("include_paths", "defines")
+    )
 
 
 def endpoint_drives(ref, port):

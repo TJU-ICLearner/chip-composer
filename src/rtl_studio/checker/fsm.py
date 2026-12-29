@@ -2,14 +2,14 @@
 
 from collections import defaultdict, deque
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from pyslang import SourceManager, parsing, syntax
 
-from rtl_studio.core.naming import classify_timing
-from rtl_studio.parser.slang_parser import _line_at
+from rtl_studio.core.naming import classify_timing, project_preprocessor
+from rtl_studio.parser.slang_parser import _line_at, _preprocess_options
 
 
 @dataclass
@@ -289,6 +289,7 @@ def _procedural_catalog(module, line_at):
     cases = defaultdict(list)
     register_inputs = defaultdict(list)
     reset_values = defaultdict(list)
+    guarded_writes = defaultdict(list)
     for member in module.members:
         if member.kind not in {
             syntax.SyntaxKind.AlwaysBlock, syntax.SyntaxKind.AlwaysCombBlock, syntax.SyntaxKind.AlwaysFFBlock,
@@ -325,12 +326,34 @@ def _procedural_catalog(module, line_at):
                         reset_values[write.target].append(write.value)
                     else:
                         register_inputs[write.target].append(write.value)
+                        active_guards = tuple(
+                            guard for guard in write.guards if _reset_level(guard[0], async_levels) is None
+                        )
+                        guarded_writes[write.target].append(replace(write, guards=active_guards))
         for selector, statement, guards in process_cases:
             cases[selector].append(_Case(
                 sequential, guards, line_at(statement.caseKeyword), list(_case_branches(statement, line_at)),
                 feedback[selector],
             ))
-    return cases, register_inputs, reset_values
+    return cases, register_inputs, reset_values, guarded_writes
+
+
+def _guarded_state_branches(writes, state_var, states):
+    """Capture state transitions expressed as equality branches outside the case."""
+    for write in writes:
+        for index, (predicate, positive) in enumerate(write.guards):
+            expr = _predicate_expr(predicate)
+            kind = getattr(expr, "kind", None)
+            expected = (syntax.SyntaxKind.EqualityExpression if positive
+                        else syntax.SyntaxKind.InequalityExpression)
+            if kind != expected:
+                continue
+            left, right = _name(expr.left), _name(expr.right)
+            state = right if left == state_var else left if right == state_var else None
+            if state in states:
+                remaining = write.guards[:index] + write.guards[index + 1:]
+                yield (state,), [replace(write, guards=remaining)]
+                break
 
 
 def _transitions(cases: list[_Case], states: Mapping[str, int | None], state_var: str, next_var: str | None):
@@ -407,7 +430,7 @@ def _lint(state_var: str, reset: str | None, states: list[FsmState], edges: list
 
 def _extract_module(module, source_file, line_at) -> Iterator[FsmInfo]:
     enum_variables, parameters = _declaration_catalog(module, line_at)
-    cases, register_inputs, reset_values = _procedural_catalog(module, line_at)
+    cases, register_inputs, reset_values, guarded_writes = _procedural_catalog(module, line_at)
     module_name = module.header.name.valueText
     for state_var, candidates in cases.items():
         enum_states = enum_variables.get(state_var)
@@ -427,6 +450,9 @@ def _extract_module(module, source_file, line_at) -> Iterator[FsmInfo]:
             selected = [case for case in candidates if case.sequential]
         if not selected:
             continue
+        branches = list(_guarded_state_branches(guarded_writes[state_var], state_var, known))
+        if branches:
+            selected.append(_Case(True, (), selected[0].line, branches, set()))
         if enum_states is None:
             labels = {label for case in selected for names, _ in case.branches for label in names or ()}
             if not known.keys() & labels:
@@ -451,10 +477,12 @@ def _extract_module(module, source_file, line_at) -> Iterator[FsmInfo]:
 
 def extract_fsms_from_source(
     source_text: str, *, module_name: str | None = None, source_file: str | None = None,
+    include_paths=(), defines=(),
 ) -> list[FsmInfo]:
     """Read declared modules without elaborating dependencies or evaluating guards."""
     manager = SourceManager()
-    tree = syntax.SyntaxTree.fromText(source_text, manager, path=source_file or "")
+    options = _preprocess_options([source_file] if source_file else [], include_paths, defines)
+    tree = syntax.SyntaxTree.fromText(source_text, manager, path=source_file or "", options=options)
     result = []
 
     def line_at(token):
@@ -468,15 +496,19 @@ def extract_fsms_from_source(
     return result
 
 
-def extract_fsms_from_file(path: str | Path, *, module_name: str | None = None) -> list[FsmInfo]:
+def extract_fsms_from_file(path: str | Path, *, module_name: str | None = None, include_paths=(), defines=()) -> list[FsmInfo]:
     path = Path(path)
-    return extract_fsms_from_source(path.read_text(encoding="utf-8"), module_name=module_name, source_file=str(path))
+    return extract_fsms_from_source(
+        path.read_text(encoding="utf-8"), module_name=module_name, source_file=str(path),
+        include_paths=include_paths, defines=defines,
+    )
 
 
 def extract_project_fsms(project: Any) -> dict[str, list[FsmInfo]]:
     """Scan each readable catalog source once and group the results by catalog module."""
     result = {}
     by_file = {}
+    includes, defines = project_preprocessor(project)
     project_path = getattr(project, "path", None)
     base = Path(project_path).parent if project_path else Path.cwd()
     for attribute in ("modules", "ip_library"):
@@ -494,7 +526,7 @@ def extract_project_fsms(project: Any) -> dict[str, list[FsmInfo]]:
             path = base / source
             if path not in by_file:
                 try:
-                    fsms = extract_fsms_from_file(path)
+                    fsms = extract_fsms_from_file(path, include_paths=includes, defines=defines)
                 except (OSError, UnicodeError):
                     by_file[path] = None
                 else:

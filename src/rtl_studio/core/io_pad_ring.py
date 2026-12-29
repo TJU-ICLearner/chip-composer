@@ -6,10 +6,10 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import count
+from math import isqrt
 from typing import TYPE_CHECKING, Literal, Self
 
 from .models import PortDirection, TopPort, _Serializable
-from .naming import classify_timing
 
 if TYPE_CHECKING:
     from .project import Project
@@ -18,7 +18,7 @@ PadSide = Literal["NORTH", "SOUTH", "EAST", "WEST"]
 PadType = Literal["IN", "OUT", "INOUT", "PWR", "GND", "ANALOG"]
 PadIssueCode = Literal[
     "PAD_DUPLICATE_PIN", "PAD_DUPLICATE_NAME", "PAD_MISSING_POWER", "PAD_UNMAPPED_PORT",
-    "PAD_DIRECTION_MISMATCH", "PAD_UNKNOWN_PORT",
+    "PAD_DIRECTION_MISMATCH", "PAD_UNKNOWN_PORT", "PAD_MISSING_TIMING_PAD", "PAD_PIN_OUT_OF_RANGE",
 ]
 PadSeverity = Literal["ERROR", "WARNING", "INFO"]
 PortBit = tuple[str, int | None]
@@ -50,7 +50,9 @@ _DIRECTION_SIDES: dict[PortDirection, PadSide] = {
     PortDirection.OUTPUT: "EAST",
     PortDirection.INOUT: "SOUTH",
 }
-_RESET_TOKEN = re.compile(r"(?:^|_)(?:[ahps]?rst|[ahp]?reset)n?(?:_|$)", re.IGNORECASE)
+_PACKAGE_SIZES = (
+    (48, "QFN48"), (64, "QFN64"), (100, "QFP100"), (144, "BGA144"), (196, "BGA196"), (256, "BGA256"),
+)
 _PACKED_RANGE = re.compile(r"\[\s*([+-]?\d+)\s*:\s*([+-]?\d+)\s*\]")
 _BIT_SELECT = re.compile(r"([^\[\]]+)\[\s*([+-]?\d+)\s*\]")
 
@@ -157,11 +159,12 @@ def resolve_pad_port(project: Project, reference: str | None) -> PortBit | None:
 
 
 def auto_generate_pad_ring(
-    project: Project, *, package_name: str = "QFN48", include_power_pads: bool = True,
+    project: Project, *, package_name: str | None = None, include_power_pads: bool = True,
 ) -> IoPadRingConfig:
     """Assign sequential package pins and one VDD/VSS pair per side by default."""
     side_entries: dict[PadSide, list[IoPadEntry]] = {side: [] for side in PAD_SIDES}
     used_names = set()
+    timing_inputs = mandatory_timing_ports(project)
     if include_power_pads:
         for index, side in enumerate(PAD_SIDES):
             for io_type, supply in (("PWR", "VDD"), ("GND", "VSS")):
@@ -171,7 +174,7 @@ def auto_generate_pad_ring(
 
     for port in sorted(project.top_ports.values(), key=lambda port: port.order):
         side = _DIRECTION_SIDES[port.direction]
-        if classify_timing(port.port_name) or _RESET_TOKEN.search(port.port_name):
+        if port.port_name in timing_inputs:
             side = "NORTH"
         for index in port_bits(port):
             bit = (port.port_name, index)
@@ -189,14 +192,32 @@ def auto_generate_pad_ring(
     entries = [entry for side in PAD_SIDES for entry in side_entries[side]]
     for number, entry in enumerate(entries, start=1):
         entry.pin_number = number
+    size = len(entries)
+    if package_name is None:
+        package_name = next((name for capacity, name in _PACKAGE_SIZES if size <= capacity), None)
+        if package_name is None:
+            package_name = f"BGA{(isqrt(size - 1) + 1) ** 2}"
     return IoPadRingConfig(package_name, entries)
+
+
+def mandatory_timing_ports(project: Project) -> set[str]:
+    """Find the core timing inputs that need external package pads."""
+    from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
+
+    trees = build_clock_reset_trees(project)
+    return {
+        root.port_name for root in trees.clock_trees + trees.reset_trees
+        if root.kind == "top_port"
+    }
 
 
 def validate_pad_ring(project: Project, config: IoPadRingConfig | None = None) -> IoPadRingReport:
     """Check physical uniqueness, port binding, per-bit coverage and supply presence."""
     if config is None:
-        config = auto_generate_pad_ring(project)
+        config = project.io_pad_ring or auto_generate_pad_ring(project)
     entries = sorted(config.entries, key=lambda entry: entry.pin_number)
+    package = re.fullmatch(r"(?:[A-Z]*QFN|[A-Z]*QFP|[A-Z]*BGA)(\d+)", config.package_name, re.IGNORECASE)
+    capacity = int(package[1]) if package else None
     sides: dict[str, list[IoPadEntry]] = {side: [] for side in PAD_SIDES}
     issues: list[PadRingIssue] = []
     names: set[str] = set()
@@ -208,6 +229,11 @@ def validate_pad_ring(project: Project, config: IoPadRingConfig | None = None) -
         sides[entry.side].append(entry)
         types[entry.io_type] += 1
         details = (entry.pad_name, entry.pin_number)
+        if entry.pin_number < 1 or (capacity is not None and entry.pin_number > capacity):
+            issues.append(PadRingIssue(
+                "PAD_PIN_OUT_OF_RANGE", "ERROR",
+                f"Pin {entry.pin_number} is outside the pin range of {config.package_name}.", *details,
+            ))
         if entry.pin_number in pins:
             issues.append(PadRingIssue(
                 "PAD_DUPLICATE_PIN", "ERROR", f"Package pin {entry.pin_number} is assigned more than once.", *details,
@@ -248,11 +274,14 @@ def validate_pad_ring(project: Project, config: IoPadRingConfig | None = None) -
     for io_type, supply in (("PWR", "VDD"), ("GND", "VSS")):
         if not types[io_type]:
             issues.append(PadRingIssue("PAD_MISSING_POWER", "WARNING", f"The package has no {supply} ({io_type}) pad."))
+    timing_inputs = mandatory_timing_ports(project)
     for port in project.top_ports.values():
         missing = [port_bit_ref((port.port_name, index)) for index in port_bits(port)
                    if (port.port_name, index) not in mapped]
         if missing:
-            issues.append(PadRingIssue("PAD_UNMAPPED_PORT", "WARNING", f"No pad assigned to {', '.join(missing)}."))
+            mandatory = port.port_name in timing_inputs
+            code, severity = ("PAD_MISSING_TIMING_PAD", "ERROR") if mandatory else ("PAD_UNMAPPED_PORT", "WARNING")
+            issues.append(PadRingIssue(code, severity, f"No pad assigned to {', '.join(missing)}."))
 
     severities = Counter(issue.severity for issue in issues)
     summary = {
