@@ -12,12 +12,21 @@ const { IpTreeProvider, REVEAL_RTL_SOURCE } = requireWithVscode("../out/ipTreePr
 const { RpcError } = require("../out/rpcClient");
 const { logicalDraftPath, PREVIEW_SCHEME } = requireWithVscode("../out/sessionStore");
 
+async function waitForOperation(posts, requestId) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const message = posts.find((item) => item.type === "operationResult" && item.requestId === requestId);
+    if (message) return message;
+    await wait(5);
+  }
+  assert.fail(`Missing operation result for ${requestId}`);
+}
+
 function mockWorkbench() {
   const opened = [];
   const shown = [];
   const log = [];
   const settings = {};
-  let saved;
+  const saved = new Set();
   let themeChanged;
   let selectionChanged;
   let documentChanged;
@@ -50,7 +59,7 @@ function mockWorkbench() {
       async save() {
         await writeFile(uri.fsPath, contents);
         doc.isDirty = false;
-        saved(doc);
+        saved.forEach((listener) => listener(doc));
         return true;
       },
     };
@@ -94,12 +103,12 @@ function mockWorkbench() {
     }),
     openTextDocument: open,
     onDidChangeTextDocument(listener) { documentChanged = listener; return disposable(); },
-    onDidSaveTextDocument(listener) { saved = listener; return disposable(); },
+    onDidSaveTextDocument(listener) { saved.add(listener); return { dispose: () => saved.delete(listener) }; },
     onDidOpenTextDocument: disposable,
     onDidCloseTextDocument: disposable,
     onDidChangeConfiguration: disposable,
   });
-  return Object.assign(workbench, { open, fireSave: (doc) => saved(doc), fireTheme: () => themeChanged(),
+  return Object.assign(workbench, { open, fireSave: (doc) => saved.forEach((listener) => listener(doc)), fireTheme: () => themeChanged(),
     fireSelection: (textEditor) => selectionChanged({ textEditor }) });
 }
 
@@ -476,7 +485,7 @@ test("reveals the existing canvas beside the source and delivers viewSymbol afte
   ready(1);
   assert.equal(posts[0].type, "state");
   assert.equal(posts.filter(({ type }) => type === "viewSymbol").length, 1);
-  assert.deepEqual(posts.at(-1), { type: "viewSymbol", payload: target });
+  assert.deepEqual(posts.at(-1), { type: "viewSymbol", payload: { ...target, filePath: wrapperPath } });
   assert.equal(await panel.viewSymbol(vscode.Uri.file(wrapperPath), { symbol: "pclk" }), true);
   assert.deepEqual(posts.slice(-2).map(({ type }) => type), ["state", "viewSymbol"]);
 });
@@ -769,6 +778,8 @@ test("diagram and search requests reach the Webview, and diagram exports preserv
   const svg = '<svg xmlns="http://www.w3.org/2000/svg"><title>总线</title></svg>';
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jSakAAAAASUVORK5CYII=", "base64");
   const directory = dirname(yamlPath);
+  await writeFile(join(directory, "architecture.svg"), "<svg/>");
+  await writeFile(join(directory, "top.png"), Buffer.from("old PNG"));
   await panel.handleMessage({ type: "exportDiagram", format: "svg", content: svg, suggestedName: "../architecture.svg" });
   await panel.handleMessage({ type: "exportDiagram", format: "png", content: png.toString("base64") });
   await panel.handleMessage({ type: "exportDiagram", format: "png", content: `data:image/png;base64,${png.toString("base64")}`,
@@ -1139,7 +1150,7 @@ test("Smart Open draft edits stay in memory with virtual RTL preview and Save As
   assert.equal(firstState.mode, "draft");
   assert.equal(firstState.dirty, true);
   receive({ type: "quickAdd", ctx: firstState.ctx, requestId: "req-add", packageId: "pkg:a", position: { x: 100, y: 200 } });
-  await wait(20);
+  await waitForOperation(posts, "req-add");
   assert.deepEqual(calls.at(-1), ["project.instantiateIp", {
     moduleName: "ip_a", packageId: "pkg:a", position: { x: 100, y: 200 }, filePath: draftPath, text: draftYaml, bundleBuses: true,
   }]);
@@ -1153,7 +1164,7 @@ test("Smart Open draft edits stay in memory with virtual RTL preview and Save As
   vscode.window.showSaveDialog = async () => vscode.Uri.file(savedPath);
   const currentState = posts.findLast((m) => m.type === "state");
   receive({ type: "saveDraft", ctx: currentState.ctx, requestId: "req-save" });
-  await wait(30);
+  await waitForOperation(posts, "req-save");
   assert.deepEqual((await readdir(directory)).sort(), ["ip_a.sv", "saved_top.soc.yaml"]);
   assert.equal(await readFile(savedPath, "utf8"), editedYaml);
   assert.equal(posts.findLast((m) => m.type === "state").mode, "existing");
@@ -1208,7 +1219,7 @@ test("v2.1 Webview IPC handles planStitch, applyStitch, previewInstance, cancelO
   const ctx0 = posts.findLast((m) => m.type === "state").ctx;
   const scope = { mode: "clk-rst", owners: ["u_ip"] };
   send({ type: "planStitch", ctx: ctx0, requestId: "req-plan", scope });
-  await wait(20);
+  await waitForOperation(posts, "req-plan");
   const planMsg = posts.find((m) => m.type === "stitchPlan");
   assert.equal(planMsg.requestId, "req-plan");
   assert.equal(planMsg.plan.planId, "plan-1");
@@ -1216,16 +1227,14 @@ test("v2.1 Webview IPC handles planStitch, applyStitch, previewInstance, cancelO
   assert.equal("requestId" in calls.at(-1)[1], false);
 
   send({ type: "applyStitch", ctx: ctx0, requestId: "req-apply", planId: "plan-1", selected: [{ id: "r1" }] });
-  await wait(30);
-  const applyRes = posts.findLast((m) => m.type === "operationResult");
+  const applyRes = await waitForOperation(posts, "req-apply");
   assert.equal(applyRes.requestId, "req-apply");
   assert.equal(applyRes.ok, true);
   assert.equal(applyRes.applied, 1);
 
   // Stale ctx0 is rejected with latest state + operationResult { ok: false }
   send({ type: "disconnect", ctx: ctx0, requestId: "req-stale", connIds: ["c1"] });
-  await wait(20);
-  const staleRes = posts.findLast((m) => m.type === "operationResult");
+  const staleRes = await waitForOperation(posts, "req-stale");
   assert.equal(staleRes.requestId, "req-stale");
   assert.equal(staleRes.ok, false);
   assert.equal(staleRes.issues[0].code, "-32010");
@@ -1233,15 +1242,14 @@ test("v2.1 Webview IPC handles planStitch, applyStitch, previewInstance, cancelO
   // Preview instance -> confirm updateInstance commits preview snapshot cleanly
   const ctx1 = posts.findLast((m) => m.type === "state").ctx;
   send({ type: "previewInstance", ctx: ctx1, requestId: "req-prev", instanceName: "u_ip", newName: "u_ip2", params: { W: "16" } });
-  await wait(20);
+  await waitForOperation(posts, "req-prev");
   const previewMsg = posts.find((m) => m.type === "instancePreview");
   assert.equal(previewMsg.requestId, "req-prev");
   assert.deepEqual(previewMsg.affectedConnIds, ["c1"]);
   assert.equal(previewMsg.parameters[0].effective, "16");
 
   send({ type: "updateInstance", ctx: ctx1, requestId: "req-upd", instanceName: "u_ip", newName: "u_ip2", params: { W: "16" } });
-  await wait(30);
-  assert.equal(posts.findLast((m) => m.type === "operationResult").ok, true);
+  assert.equal((await waitForOperation(posts, "req-upd")).ok, true);
   assert.equal(posts.findLast((m) => m.type === "state").state.wrapperCode, updatedCode);
 });
 
@@ -1784,4 +1792,81 @@ test("v3.4 CanvasPanel forwards tape-out actions and opens localized export link
   assert.equal(sdc.payload.upfPath, upfPath);
   assert.equal(sdc.payload.issueCount, 0);
   assert.deepEqual(posted.find(({ type }) => type === "smokeSimResult").payload, smokeResult);
+});
+
+test("allows read-only and surgical signoff and table exports with the active model", async (t) => {
+  for (const [mode, editMode] of [["inspect", "readonly"], ["existing", "surgical"]]) {
+    const cases = [];
+    const { panel, posts, originalRtlPath } = await sourceWorkbench(t, (method, params) => {
+      cases.push([method, params]);
+      if (method === "project.exportTable") return { outputPath: params.outputPath };
+      if (method === "project.exportSdcUpf") return { sdcPath: "out.sdc", upfPath: "out.upf", issues: [] };
+      if (method === "project.exportPadWrapper") return { padWrapperPath: "pads.sv", pinoutMdPath: "pads.md" };
+      if (method === "project.runSmokeSim") return { passed: true, summary: "Complete", stdout: "", stderr: "" };
+      throw new Error("Unexpected RPC " + method);
+    }, mode);
+    assert.equal(posts.findLast(({ type }) => type === "state").editMode, editMode);
+    vscode.window.showSaveDialog = async ({ defaultUri }) => defaultUri;
+    await panel.exportTable();
+    await panel.exportSdcUpf();
+    await panel.exportPadWrapper();
+    await panel.runSmokeSim();
+    assert.deepEqual(cases.map(([method]) => method), [
+      "project.exportTable", "project.exportSdcUpf", "project.exportPadWrapper", "project.runSmokeSim",
+    ]);
+    assert.equal(cases.every(([, { text }]) => text.includes("original_rtl: handwritten.v")), true);
+    assert.equal((await readFile(originalRtlPath, "utf8")).includes("always"), true);
+  }
+});
+
+test("loads Git refs only on demand with a legacy RPC fallback and allows local chunk and worker CSP sources", async (t) => {
+  let legacy = false;
+  const { panel, posts, calls, ready } = await mutationWorkbench(t, "chip", "top: top\n", (method, params, snapshot) => {
+    if (method === "project.listGitRefs") {
+      if (legacy) throw new RpcError(-32601, "Method not found");
+      return { gitRefs: [{ ref: "HEAD~1", label: "Previous commit" }] };
+    }
+    return snapshot(params.text, "module top; endmodule\n");
+  });
+  ready(1);
+  assert.equal(calls.some(([method]) => method === "project.listGitRefs"), false);
+  await panel.handleMessage({ type: "listGitRefs" });
+  assert.deepEqual(posts.at(-1), { type: "gitRefs", gitRefs: [{ ref: "HEAD~1", label: "Previous commit" }] });
+  legacy = true;
+  await panel.handleMessage({ type: "listGitRefs" });
+  assert.deepEqual(posts.at(-1), { type: "gitRefs", gitRefs: [] });
+  const html = await panel.view.renderHtml({
+    cspSource: "local-origin", asWebviewUri: ({ fsPath }) => fsPath,
+  }, vscode.Uri.file("/assets"));
+  assert.match(html, /script-src 'nonce-[^']+' local-origin; connect-src local-origin; worker-src blob: local-origin;/);
+  assert.match(html, /type="module" src="[^"]+index\.js"/);
+});
+
+test("confirms a surgical patch and checks the original SHA-256 again before applying it", async (t) => {
+  const { createHash } = require("node:crypto");
+  const hash = (text) => createHash("sha256").update(text).digest("hex");
+  let preview;
+  const { panel, calls, originalRtlPath, originalText, yamlPath } = await sourceWorkbench(t, async (method, params) => {
+    if (method === "project.previewRtlChanges") return preview;
+    if (method !== "project.applySurgicalPatch") throw new Error("Unexpected RPC " + method);
+    assert.equal(params.filePath, yamlPath);
+    assert.equal(params.expectedOriginalSha256, hash(originalText));
+    await writeFile(originalRtlPath, preview.proposedText);
+    return { ok: true, appliedPath: originalRtlPath, newSha256: hash(preview.proposedText), hunkCount: 1 };
+  }, "existing");
+  panel.activeState.sourceHasChanges = true;
+  preview = { canApplyPatch: true, hasChanges: true, originalText, proposedText: originalText.replace("tap = clk", "tap = !clk") };
+  vscode.window.showWarningMessage = async (_message, options, apply) => {
+    assert.equal(options.modal, true);
+    await writeFile(originalRtlPath, "// external edit\n" + originalText);
+    return apply;
+  };
+  await assert.rejects(panel.applySurgicalPatch(), /Original RTL or the project changed/);
+  assert.equal(calls.some(([method]) => method === "project.applySurgicalPatch"), false);
+  assert.match(await readFile(originalRtlPath, "utf8"), /external edit/);
+
+  await writeFile(originalRtlPath, originalText);
+  vscode.window.showWarningMessage = async (_message, _options, apply) => apply;
+  await panel.applySurgicalPatch();
+  assert.equal(await readFile(originalRtlPath, "utf8"), preview.proposedText);
 });

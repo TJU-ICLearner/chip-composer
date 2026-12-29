@@ -251,3 +251,41 @@ test("SmartOpen cancellation immediately disposes the scan client and untrusted 
   assert.ok(finishedScanId);
   assert.equal(acceptedCount, 0);
 });
+
+test("SmartOpen confirms unsaved resolved filelist inputs outside the manifest directory", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "composer-filelist-input-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const manifest = join(root, "manifest", "rtl.f");
+  const rtl = join(root, "ip", "module.sv");
+  const nested = join(root, "ip", "files.f");
+  const header = join(root, "ip", "defines.svh");
+  const unrelated = join(root, "manifest", "untouched.sv");
+  await Promise.all([mkdir(join(root, "ip")), mkdir(join(root, "manifest"))]);
+  await Promise.all([writeFile(manifest, "-F ../ip/files.f"), writeFile(nested, "module.sv"),
+    writeFile(rtl, "module top; endmodule"), writeFile(header, "`define WIDTH 8"), writeFile(unrelated, "")]);
+  setupVscode({ showQuickPick: async (options, { placeHolder }) => {
+    assert.deepEqual(options, ["Use Saved RTL", "Save and Scan"]);
+    assert.equal(placeHolder, "defines.svh");
+    return "Use Saved RTL";
+  } });
+  vscode.workspace.textDocuments = [header, unrelated].map((path) => ({ uri: vscode.Uri.file(path), isDirty: true }));
+  const candidate = { id: "root", kind: "wrapper", path: rtl, top: "top" };
+  const accepted = [];
+  const smart = new SmartOpen({
+    createScanClient: () => ({
+      dispose() {},
+      async request(method, params) {
+        return method === "workspace.inspectTargets"
+          ? { scanId: params.scanId, fingerprint: "fingerprint", intent: "wrapper", candidates: [candidate], selectedIds: ["root"], issues: [] }
+          : { mode: "inspect", yamlText: "", inputPaths: [manifest, nested, header, rtl], issues: [] };
+      },
+    }),
+    getAddTarget() {}, finishOpenProgress() {}, publishOpenProgress() {},
+    acceptSmart: async (...args) => { accepted.push(args); },
+  });
+  t.after(() => smart.dispose());
+  await smart.open(vscode.Uri.file(manifest));
+  assert.equal(accepted.length, 1);
+  assert.deepEqual(accepted[0][6].targets, [{ path: manifest, kind: "file", explicit: true }]);
+  assert.equal(vscode.workspace.textDocuments.every(({ isDirty }) => isDirty), true);
+});

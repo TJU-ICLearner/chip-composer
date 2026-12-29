@@ -104,13 +104,36 @@ export function resolveSymbolFocus(state: CanvasState, target: SymbolTarget): Sy
     if (instances.length) return result([], [], instances.map(({ id }) => id));
   }
 
+  const pathKey = (path?: string) => {
+    if (!path) return undefined;
+    const normalized = path.replace(/\\/g, '/');
+    const root = state.yamlPath.replace(/\\/g, '/').replace(/[^/]+$/, '');
+    const absolute = /^(?:[a-z]:)?\//i.test(normalized) ? normalized : root + normalized;
+    const parts: string[] = [];
+    for (const part of absolute.split('/')) {
+      if (part === '..') parts.pop();
+      else if (part !== '.') parts.push(part);
+    }
+    return parts.join('/');
+  };
+  const targetPath = pathKey(target.filePath);
+  const activePath = pathKey(target.fileKind === 'yaml' ? state.yamlPath :
+    state.hierarchyContext?.rtlFile || state.originalRtlPath || state.wrapperPath);
+  if (targetPath && targetPath !== activePath) {
+    const child = ips.filter((node) => pathKey(node.sourceFile) === targetPath);
+    if (child.length === 1) return result([], [], [child[0].id]);
+  }
+
   const exact = match(false);
   if (exact) return exact;
-  if (target.line) {
-    const ids = syncIds(state, { fileKind: target.fileKind ?? 'verilog', line: target.line });
+  if (target.line && targetPath && targetPath === activePath) {
+    const fileKind = target.fileKind ?? 'verilog';
+    const mapped = fileKind === 'verilog' && Boolean(state.originalRtlPath && state.sourceLineMap);
+    const ids = mapped ? new Set(Object.entries(state.sourceLineMap ?? {}).filter(([, line]) => line === target.line)
+      .map(([key]) => key.replace(/^(ip|pin|port|conn):/, ''))) : syncIds(state, { fileKind, line: target.line });
     const endpoints = pins.filter(({ pin }) => ids.has(pin.endpoint)).map(({ pin }) => pin.endpoint);
     const nodes = state.nodes.filter(({ id }) => ids.has(id)).map(({ id }) => id);
-    const matchingSignals = signals.filter(({ line }) => line === target.line);
+    const matchingSignals = mapped ? [] : signals.filter(({ line }) => line === target.line);
     const lineEdges = new Set(matchingSignals.map(({ wire }) => wire.edgeId));
     const wires = signals.filter(({ wire }) => ids.has(wire.connId ?? '') ||
       ids.has(wire.edgeId) && !lineEdges.has(wire.edgeId));

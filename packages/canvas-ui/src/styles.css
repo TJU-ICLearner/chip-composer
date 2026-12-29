@@ -113,13 +113,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outl
 }
 .canvas-overlays[data-has-legend='true'] { grid-template-columns: minmax(0, 1fr) var(--legend-width); }
 .toolbar-area { grid-column: 1; grid-row: 1; position: relative; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.canvas-controls, .sync-pill, .signal-legend, .power-legend-alert {
-  margin: 6px 2px 2px; padding: 5px 8px; border-radius: 7px; font-size: 11px; font-weight: 600;
-  color: var(--red); background: color-mix(in srgb, var(--red) 12%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--red) 38%, var(--border));
-}
-
-.breadcrumb-bar {
+.canvas-controls, .sync-pill, .signal-legend, .breadcrumb-bar {
   background: var(--toolbar-bg);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -143,7 +137,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outl
 }
 .canvas-toolbar button[data-result='pass'], .canvas-toolbar button[data-result='pass'] > span { color: var(--green); }
 .canvas-toolbar button[data-result='fail'], .canvas-toolbar button[data-result='fail'] > span { color: var(--red); }
-.toolbar-utilities { display: flex; align-items: center; gap: 1px; margin-left: 4px; padding-left: 4px; border-left: 1px solid var(--border); }
+.toolbar-more { position: relative; }
+.toolbar-measure { position: absolute; visibility: hidden; pointer-events: none; width: max-content; inset: 0 auto auto 0; }
+.toolbar-more .toolbar-more-items { max-width: none; width: max-content; }
+:is(.toolbar-utilities, .toolbar-measure) { flex: 0 0 auto; display: flex; align-items: center; gap: 1px; margin-left: 4px; padding-left: 4px; border-left: 1px solid var(--border); }
 .canvas-toolbar .icon-tool { width: 30px; padding-inline: 0; }
 .canvas-toolbar .icon-tool > span { margin: 0; }
 .canvas-toolbar .yaml-button > span { font: 600 11px var(--mono); }
@@ -162,8 +159,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outl
 }
 .toolbar-more-items button { text-align: start; }
 .sync-pill {
-  padding: 4px 9px; border-radius: 30px; font: 600 11px var(--mono); color: var(--cyan);
-  border-color: color-mix(in srgb, var(--cyan) 37%, var(--border));
+  padding: 4px 9px; font: 600 11px var(--mono); color: var(--cyan);
 }
 .trace-chip {
   pointer-events: auto; padding: 4px 10px; border-radius: 20px; font-size: 11px; font-weight: 600;
@@ -454,6 +450,9 @@ button.port-stub:hover { border-color: currentColor; }
 .smart-open-progress li + li::before { content: '→ '; color: var(--muted); }
 .smart-open-progress li[aria-current='step'] { color: var(--cyan); font-weight: 700; }
 .smart-open-progress progress { flex: 1 1 44px; min-width: 32px; max-width: 96px; height: 6px; accent-color: var(--cyan); }
+.import-notes h3 { margin: 8px 10px 0; font-size: 11px; }
+.rtl-reload { pointer-events: auto; }
+.search-reveal { margin-inline-start: auto; }
 .issue-list { padding: 0 10px 0 24px; margin: 6px 0; max-height: 150px; overflow: auto; }
 .issue-list li { margin-block: 3px; }
 .issue-list [data-severity='error'] { color: var(--red); }
@@ -587,6 +586,11 @@ button.port-stub:hover { border-color: currentColor; }
   stroke-dasharray: none; fill: none;
 }
 .canvas-area .react-flow .bus-edge.signal-sv_interface { stroke-width: var(--signal-weight); }
+.canvas-area .react-flow .wire-interaction:hover .bus-edge {
+  opacity: 1; filter: brightness(1.25); stroke-width: calc(var(--signal-weight, 2px) + 1.5px);
+}
+.fsm-state[role="button"] { cursor: pointer; }
+.fsm-state[role="button"]:is(:hover, :focus-visible) circle { stroke-width: 3px; }
 .bus-edge.warning { --wire-alert: var(--amber); }
 .bus-edge.error { --wire-alert: var(--red); }
 .bus-edge:is(.warning, .error) {

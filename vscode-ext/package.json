@@ -2,7 +2,7 @@
   "name": "chip-composer",
   "displayName": "Chip Composer",
   "description": "Digital IC and ASIC RTL integration workbench for VS Code",
-  "version": "3.4.4",
+  "version": "3.5.0",
   "publisher": "tju-iclearner",
   "license": "MIT",
   "engines": {
@@ -56,6 +56,7 @@
       { "command": "socComposer.addTargets", "title": "%command.addTargets%", "category": "Chip Composer" },
       { "command": "socComposer.saveDraft", "title": "%command.saveDraft%", "category": "Chip Composer" },
       { "command": "socComposer.openOriginalRtl", "title": "%command.openOriginalRtl%", "category": "Chip Composer" },
+      { "command": "socComposer.applySurgicalPatch", "title": "%command.applySurgicalPatch%", "category": "Chip Composer" },
       { "command": "socComposer.previewRtlChanges", "title": "%command.previewRtlChanges%", "category": "Chip Composer" },
       { "command": "socComposer.previewWrapper", "title": "%command.previewWrapper%", "category": "Chip Composer" },
       { "command": "socComposer.regenerateCleanWrapperPreview", "title": "%command.regenerateCleanWrapperPreview%", "category": "Chip Composer" },
@@ -168,6 +169,11 @@
           "type": "boolean",
           "default": false,
           "description": "Run Verilator lint automatically when the RTL wrapper or spec YAML is saved."
+        },
+        "socComposer.autoRefreshOnRtlSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.autoRefreshOnRtlSave%"
         },
         "socComposer.autoGenerateWrapper": {
           "type": "boolean",

@@ -70,7 +70,7 @@ it('initializes and updates the theme through the bridge and sends toolbar actio
   fireEvent.click(screen.getByRole('button', { name: 'Open YAML' }));
   expect(postMessage).toHaveBeenLastCalledWith({ type: 'openYaml' });
   push({ type: 'cursorChanged', fileKind: 'verilog', line: 18 });
-  expect(screen.getByRole('status').textContent).toContain('Synced · Wrapper Line 18');
+  expect(screen.getByRole('status').textContent).toContain('Synced · RTL Line 18');
   const language = screen.getByRole('button', { name: 'Switch language' });
   expect(language.textContent).toBe('EN/中文');
   fireEvent.click(language);
@@ -310,7 +310,7 @@ it('groups selected IPs, redirects external wires on collapse, and saves ungroup
   expect(screen.queryByRole('region', { name: 'Memory Subsys' })).toBeNull();
 });
 
-it('requests a scoped Sync Diff and applies the checked rename through the toolbar drawer', () => {
+it('requests a scoped Sync Diff and applies the checked rename through the toolbar drawer', async () => {
   const { push, postMessage } = connectedCanvas();
   const { state } = acceptanceState([], true, []);
   const ctx = { sessionId: 'sync', revision: 1, instancePath: [] };
@@ -323,7 +323,7 @@ it('requests a scoped Sync Diff and applies the checked rename through the toolb
   push({ type: 'syncDiffResult', ctx: { ...ctx, instancePath: ['sub'] }, requestId: request.requestId, diff });
   expect(screen.queryByRole('checkbox')).toBeNull();
   push({ type: 'syncDiffResult', ctx, requestId: request.requestId, diff });
-  fireEvent.click(screen.getByRole('checkbox', { name: 'u_fifo.wr_en → u_fifo.wr_enable' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'u_fifo.wr_en → u_fifo.wr_enable' }));
   fireEvent.click(screen.getByRole('button', { name: 'Apply Sync' }));
   const apply = postMessage.mock.lastCall?.[0];
   expect(apply).toMatchObject({ type: 'applySyncDiff', ctx, acceptRenames: [rename] });
@@ -740,7 +740,7 @@ it('supports v2.1 SmartOpenBar, StitchReview, Quick Add context menu, rollback o
   // 2. Root-level draft bar + Save as .chip.yaml + visible solid concat node/wires
   push({ type: 'state', state, ctx, mode: 'draft', fingerprint: 'fp-1', bundleBuses: true });
   expect(screen.getByText('Draft (Unsaved)')).toBeTruthy();
-  expect(screen.getByRole('button', { name: '1 issue' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Import Notes (1)' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Save as .chip.yaml' }));
   const saveCall = postMessage.mock.calls.at(-1)?.[0];
   expect(saveCall).toMatchObject({ type: 'saveDraft', ctx });
@@ -945,7 +945,7 @@ it('opens backend FSM data with a reset state, solid transitions and a static li
   expect(button.dataset.status).toBe('error');
   button.focus();
   fireEvent.click(button);
-  const drawer = screen.getByRole('dialog', { name: 'State Machines' });
+  const drawer = await screen.findByRole('dialog', { name: 'State Machines' });
   expect(within(drawer).getByText('GPIO event controller')).toBeTruthy();
   expect(within(drawer).getByText('FSM_UNREACHABLE_STATE')).toBeTruthy();
   expect(within(drawer).getByText('FSM_DEADLOCK_STATE')).toBeTruthy();
@@ -981,7 +981,7 @@ it('posts v3.1 commands from crossing badges, slice badges, and pin context menu
 
   const badge = screen.getByRole('button', { name: '[7:0]' });
   fireEvent.click(badge);
-  const slice = screen.getByRole('dialog', { name: 'Bit-Slice 抽位编辑' });
+  const slice = await screen.findByRole('dialog', { name: 'Bit-Slice 抽位编辑' });
   fireEvent.change(within(slice).getByRole('textbox', { name: /源位段/ }), { target: { value: '[15:8]' } });
   fireEvent.click(within(slice).getByRole('button', { name: '应用' }));
   expect(postMessage).toHaveBeenLastCalledWith({ type: 'updateBitSlice',
@@ -1022,7 +1022,7 @@ it('shows the four package sides, filters pinmux entries, exports the pad wrappe
   expect(screen.queryByRole('button', { name: 'IO Pad Ring' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Views' }));
   fireEvent.click(screen.getByRole('button', { name: 'IO Pad Ring' }));
-  const dialog = screen.getByRole('dialog', { name: 'IO Pad Ring' });
+  const dialog = await screen.findByRole('dialog', { name: 'IO Pad Ring' });
   const svg = within(dialog).getByRole('group', { name: 'Package pin diagram · QFN48' });
   for (const side of ['NORTH', 'SOUTH', 'EAST', 'WEST']) expect(within(svg).getByText(side)).toBeTruthy();
   expect(within(svg).getByText(state.topModule)).toBeTruthy();
@@ -1038,7 +1038,7 @@ it('shows the four package sides, filters pinmux entries, exports the pad wrappe
   fireEvent.click(within(dialog).getByRole('button', { name: 'Export Pad Wrapper' }));
   expect(postMessage).toHaveBeenLastCalledWith({ type: 'exportPadWrapper' });
   fireEvent.click(within(table).getByRole('button', { name: 'gpio[0]' }));
-  expect(screen.queryByRole('dialog', { name: 'IO Pad Ring' })).toBeNull();
+  expect(screen.getByRole('dialog', { name: 'IO Pad Ring' })).toBe(dialog);
   await waitFor(() => expect(container.querySelector('.canvas-node-focus[data-id="top_inouts"]')).toBeTruthy());
 });
 
@@ -1052,7 +1052,7 @@ it('filters active diagnostics and pans to the exact wire and IP with a temporar
     yamlLine: 0, verilogLine: 0, waived: false, quickFixes: [] };
   push({ type: 'state', state: { ...state, ioPadRing: preview.ioPadRing,
     drcFindings: [activeDrc, { ...activeDrc, ruleId: 'WAIVED', waived: true }] }, bundleBuses: false });
-  const pill = () => screen.getByRole('button', { name: /Issues.*DRC 1.*CDC.*RDC.*PWR.*FSM.*PAD 1/ });
+  const pill = () => screen.getByRole('button', { name: /⛔.*⚠.*DRC 1.*CDC.*RDC.*PWR.*FSM.*PAD 1/ });
   const path = () => container.querySelector(`[data-testid="rf__edge-${cdc.id}"] .bus-edge`);
   await waitFor(() => expect(path()).toBeTruthy());
   fireEvent.click(pill());
@@ -1126,7 +1126,7 @@ it('opens a folded bus to pulse the specific member of an active crossing', asyn
   member.cdcClassification = 'unplanned';
   push({ type: 'state', state, bundleBuses: true });
   await waitFor(() => expect(container.querySelector(`[data-testid="rf__edge-${bus.id}"]`)).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: /Issue.*CDC/ }));
+  fireEvent.click(screen.getByRole('button', { name: /⚠.*CDC/ }));
   fireEvent.click(within(screen.getByRole('dialog', { name: 'Diagnostics' })).getByRole('button', { name: /clk_core.*clk_peri/ }));
   const memberEdge = `${bus.id}/${member.connId}`;
   await waitFor(() => expect(container.querySelector(`[data-testid="rf__edge-${memberEdge}"] .canvas-wire-focus`)).toBeTruthy());
@@ -1211,14 +1211,14 @@ it('tries the requested line index before a partial name match', async () => {
   const { state } = acceptanceState(acceptanceEdges(), true);
   state.lineIndex.yaml['300'] = ['u_apb'];
   push({ type: 'state', state });
-  push({ type: 'viewSymbol', payload: { symbol: 'U_GPIO', line: 300, fileKind: 'yaml' } });
+  push({ type: 'viewSymbol', payload: { symbol: 'U_GPIO', line: 300, fileKind: 'yaml', filePath: state.yamlPath } });
   await waitFor(() => expect(container.querySelector('[data-id="u_apb"] .ip-card[data-highlighted="true"]')).toBeTruthy());
   expect(container.querySelector('[data-id="u_gpio"] .ip-card[data-highlighted="true"]')).toBeNull();
   push({ type: 'viewSymbol', payload: { symbol: 'U_GP' } });
   await waitFor(() => expect(container.querySelector('[data-id="u_gpio"] .ip-card[data-highlighted="true"]')).toBeTruthy());
 });
 
-it('closes the Views menu and Arch Diff drawer before exiting the overlay and leaving the hierarchy', () => {
+it('closes the Views menu and Arch Diff drawer before exiting the overlay and leaving the hierarchy', async () => {
   const { postMessage, push } = connectedCanvas();
   const hierarchy: HierarchyContext = { mode: 'editable', canPromoteEditable: false, breadcrumb: [
     { instance: 'acceptance_top', module: 'acceptance_top' }, { instance: 'u_cluster', module: 'cluster' },
@@ -1233,7 +1233,7 @@ it('closes the Views menu and Arch Diff drawer before exiting the overlay and le
   fireEvent.click(views);
   fireEvent.click(screen.getByRole('button', { name: 'Arch Diff (Git)' }));
   push({ type: 'archDiffResult', payload: createPreviewArchDiff() });
-  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(await screen.findByRole('dialog')).toBeTruthy();
   escape();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByRole('button', { name: 'Exit Diff' })).toBeTruthy();
@@ -1248,7 +1248,7 @@ it('keeps tape-out IPC actions in the localized Views menu and renders host resu
   const { postMessage, push } = connectedCanvas();
   push({ type: 'state', language: 'zh', state: acceptanceState([], false, []).state });
   const openViews = () => fireEvent.click(screen.getByRole('button', { name: 'IC 视图' }));
-  expect(screen.getByRole('button', { name: '0 告警' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '✓ 0' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: '运行 Smoke 仿真' })).toBeNull();
   openViews();
   fireEvent.click(screen.getByRole('button', { name: '导出 SDC / UPF' }));
@@ -1274,4 +1274,17 @@ it('keeps tape-out IPC actions in the localized Views menu and renders host resu
   expect(within(dialog).getByText('%Error: X on gpio_irq')).toBeTruthy();
   fireEvent.keyDown(dialog, { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: 'Smoke 仿真' })).toBeNull();
+});
+
+it('keeps a surgical project editable and posts the opt-in patch action', () => {
+  const { push, postMessage } = connectedCanvas();
+  const { state } = acceptanceState([], false, []);
+  const source = { ...state, originalRtlPath: '/design/top.sv', partialImport: true, sourceHasChanges: true };
+  push({ type: 'state', state: source, mode: 'existing', editMode: 'surgical' });
+  expect(screen.getByRole('button', { name: 'Smart Connect' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Apply Patch to Original RTL' }));
+  expect(postMessage).toHaveBeenLastCalledWith({ type: 'applySurgicalPatch' });
+  push({ type: 'state', state: source, mode: 'inspect', editMode: 'readonly', canSaveDraft: false });
+  expect(screen.queryByRole('button', { name: 'Smart Connect' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Apply Patch to Original RTL' })).toBeNull();
 });

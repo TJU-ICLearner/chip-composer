@@ -137,3 +137,15 @@ it('links SVG hover and selection with the table and reveals the original RTL li
   expect(onRevealSource).toHaveBeenCalledWith(sourceFile, 121);
   expect(other.dataset.highlighted).toBe('true');
 });
+
+it('prefers localized lint and reveals RTL from state circles and lint items', () => {
+  const { onRevealSource } = open({
+    ...machine, states: [{ name: 'IDLE', line: 40 }, 'GRACE'], transitions: [],
+    issues: [{ code: 'FSM_UNREACHABLE_STATE', message: 'Backend English', state: 'GRACE', line: 82 }],
+  }, 'zh');
+  expect(screen.queryByText('Backend English')).toBeNull();
+  expect(screen.getByText(/不可达.*GRACE/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'IDLE · 跳转到 RTL' }));
+  fireEvent.click(screen.getByRole('button', { name: 'L82' }));
+  expect(onRevealSource.mock.calls).toEqual([[sourceFile, 40], [sourceFile, 82]]);
+});

@@ -6,8 +6,9 @@ export type SignalKind = 'clock' | 'reset' | 'bus_ctrl' | 'bus_data' | 'irq' | '
 export type ColorMode = 'semantic' | 'clock' | 'reset' | 'power';
 export type SessionMode = 'existing' | 'draft' | 'inspect';
 export type CanvasContext = { sessionId: string; revision: number; instancePath: string[] };
+export type EditMode = 'readonly' | 'surgical' | 'full';
 export type Issue = { code: string; severity: 'info' | 'warning' | 'error'; message: string;
-  path?: string; line?: number; expression?: string };
+  path?: string; line?: number; expression?: string; rtlFile?: string; rtlLine?: number };
 export type ParameterMeta = { name: string; defaultExpr: string; effective: string; overridable: boolean; sourceLine?: number };
 export type ConcatEdge = { target: string; sources: string[]; verilogLine?: number };
 export type StitchScope = { mode: 'auto' | 'exact' | 'clk-rst' | 'bus'; owners: string[];
@@ -256,10 +257,11 @@ export interface ClockResetTreeNode {
   polarity?: ResetPolarity;
   children?: ClockResetTreeNode[];
 }
+type IssueWithOptionalSeverity = Omit<Issue, 'severity'> & { severity?: Issue['severity'] | Uppercase<Issue['severity']>; endpoint?: string };
 export interface ClockResetTreeReport {
   clockTrees: ClockResetTreeNode[];
   resetTrees: ClockResetTreeNode[];
-  issues?: { code: string; message: string }[];
+  issues?: IssueWithOptionalSeverity[];
 }
 
 export type AddressValue = number | string;
@@ -272,7 +274,7 @@ export interface AddressRegion {
 }
 export interface AddressMapReport {
   regions: AddressRegion[];
-  issues?: { code: string; message: string; regionIds?: string[] }[];
+  issues?: (IssueWithOptionalSeverity & { regionIds?: string[] })[];
   matrix?: { masters: string[]; slaves: string[]; links: { master: string; slave: string; protocol: string }[] };
 }
 
@@ -432,6 +434,7 @@ export interface HierarchyContext {
 }
 
 export interface CanvasState {
+  editMode?: EditMode;
   originalRtlPath?: string | null;
   sourceLineMap?: Record<string, number>;
   rtlRenderMode?: 'original_exact' | 'surgical_patch' | 'clean_wrapper';
@@ -589,8 +592,8 @@ export type ConnectMessage = {
 
 type LegacyHostMessage =
   | { type: 'ready'; api?: 1 }
-  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number; key?: string }
-  | { type: 'openOriginalRtl' }
+  | { type: 'revealSource'; file: FileKind | 'rtl'; path?: string; line: number; key?: string; preserveFocus?: boolean }
+  | { type: 'openOriginalRtl' | 'applySurgicalPatch' | 'reloadRtl' | 'listGitRefs' }
   | { type: 'previewRtlChanges' }
   | ConnectMessage
   | { type: 'disconnect'; connIds?: string[]; endpoint?: string }
@@ -709,12 +712,14 @@ export type SymbolTarget = {
   netName?: string;
   line?: number;
   fileKind?: FileKind;
+  filePath?: string;
 };
 
 export type CanvasMessage =
   | { type: 'state'; state: HostCanvasState; language?: Language; bundleBuses?: boolean; theme?: Theme;
     ctx?: CanvasContext; mode?: SessionMode; dirty?: boolean; lossless?: boolean; canUndo?: boolean; canRedo?: boolean;
-    fingerprint?: string }
+    fingerprint?: string; editMode?: EditMode; canSaveDraft?: boolean; rtlChanged?: boolean }
+  | { type: 'gitRefs'; gitRefs: GitRefOption[] }
   | OpenProgress
   | ({ type: 'syncDiffResult'; diff: IpSyncDiffPayload } & Partial<RequestContext>)
   | (RequestContext & { type: 'stitchPlan'; plan: StitchPlan })

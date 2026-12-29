@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
-import { basename, dirname, relative, isAbsolute, sep } from "node:path";
+import { basename, dirname, relative, isAbsolute, resolve, sep } from "node:path";
 import * as vscode from "vscode";
 import { logicalDraftPath } from "./sessionStore";
 import type { Candidate, Doc, Intent, ScanProgress, ScanResult, SessionContext, SmartSession, SymbolTarget, Target } from "./types";
@@ -54,6 +54,23 @@ function directory(target: Target): string {
   return target.kind === "folder" ? target.path : dirname(target.path);
 }
 
+export interface SmartOpenRecipe {
+  targets: Target[];
+  candidates: Pick<Candidate, "path" | "kind" | "top">[];
+  intent: Intent;
+}
+
+export async function refreshSmart(rpc: RpcClient, recipe: SmartOpenRecipe, draftPath: string, bundleBuses: boolean): Promise<SmartSession> {
+  const scanId = randomUUID();
+  const scan = await rpc.request("workspace.inspectTargets", { scanId, targets: recipe.targets, limits });
+  if (scan.scanId !== scanId || scan.truncated) throw new Error("The RTL scan is incomplete.");
+  const selected = recipe.candidates.map((candidate) => scan.candidates.find(({ path, kind, top }) =>
+    path === candidate.path && kind === candidate.kind && top === candidate.top));
+  if (selected.some((candidate) => !candidate)) throw new Error("The selected RTL design could not be found on disk.");
+  return rpc.request("project.openSmart", { scanId, fingerprint: scan.fingerprint, intent: recipe.intent,
+    candidateIds: selected.map((candidate) => candidate!.id), draftPath, bundleBuses });
+}
+
 export interface AddTarget {
   ctx: SessionContext;
   doc: Doc;
@@ -68,7 +85,7 @@ interface SmartOpenHost {
   getAddTarget(): AddTarget | undefined;
   acceptSmart(
     result: SmartSession, draftPath: string, add?: AddTarget, token?: vscode.CancellationToken, launch?: LaunchCommand,
-    symbol?: SymbolTarget,
+    symbol?: SymbolTarget, recipe?: SmartOpenRecipe,
   ): Promise<void>;
 }
 
@@ -108,6 +125,7 @@ export class SmartOpen implements vscode.Disposable {
     this.scan = { id, cancel: () => cancel.cancel() };
     let retry: "Select .f" | "Add Search Path" | undefined;
     let baseUri: vscode.Uri | undefined;
+    let rescan = false;
     try {
       await vscode.window.withProgress({
         location: vscode.ProgressLocation.Notification, title: "Chip Composer", cancellable: true,
@@ -128,7 +146,7 @@ export class SmartOpen implements vscode.Disposable {
           const { targets, skipped } = await normalizeTargets(clicked, selected, cancel.token, adding);
           if (!current()) return;
           if (skipped.length) void vscode.window.showWarningMessage(skipped.join("\n"));
-          if (!targets.length || !await this.confirmDiskInputs(targets, cancel.token) || !current()) return;
+          if (!targets.length) return;
           baseUri = vscode.Uri.file(directory(targets[0]));
           client = this.host.createScanClient(vscode.Uri.file(targets[0].path), report);
           const scan = await client.request("workspace.inspectTargets", { scanId: id, targets, limits });
@@ -161,6 +179,9 @@ export class SmartOpen implements vscode.Disposable {
             ...(add && { addTo: add.doc }),
           });
           if (!current()) return;
+          const confirmed = await this.confirmDiskInputs(targets, result.inputPaths ?? [], draftPath, cancel.token);
+          if (confirmed === "rescan") rescan = true;
+          if (confirmed !== "continue" || !current()) return;
           if (add) {
             const added = Math.max(0, result.state.nodes.filter((node) => node.kind === "ip").length - add.instanceCount);
             const unresolved = selection.candidates.reduce((sum, candidate) => sum + candidate.unresolved, 0);
@@ -171,11 +192,8 @@ export class SmartOpen implements vscode.Disposable {
             }, cancel.token);
             if (!choice || !current()) return;
           }
-          if (symbol) {
-            await this.host.acceptSmart(result, draftPath, add, cancel.token, client.verifiedLaunch, symbol);
-          } else {
-            await this.host.acceptSmart(result, draftPath, add, cancel.token, client.verifiedLaunch);
-          }
+          await this.host.acceptSmart(result, draftPath, add, cancel.token, client.verifiedLaunch, symbol,
+            { targets, candidates: selection.candidates, intent: selection.intent });
         } catch (error) {
           if (current()) throw error;
         } finally {
@@ -191,7 +209,9 @@ export class SmartOpen implements vscode.Disposable {
       }
       cancel.dispose();
     }
-    if (retry) {
+    if (rescan) {
+      await this.open(clicked, selected, adding, symbol);
+    } else if (retry) {
       const extra = await this.pickTargets(retry === "Add Search Path", baseUri, retry === "Select .f");
       if (extra?.length) {
         const original = selected?.length ? selected : clicked ? [clicked] : [];
@@ -222,26 +242,31 @@ export class SmartOpen implements vscode.Disposable {
       ids: candidates.map((candidate) => candidate.id), candidates };
   }
 
-  private async confirmDiskInputs(targets: Target[], token: vscode.CancellationToken): Promise<boolean> {
-    const dirty = vscode.workspace.textDocuments.filter((document) => document.isDirty && document.uri.scheme === "file"
-      && supported.test(basename(document.uri.fsPath))
-      && targets.some((target) => {
-        if (target.path === document.uri.fsPath) return true;
-        const rel = relative(directory(target), document.uri.fsPath);
+  private async confirmDiskInputs(targets: Target[], inputPaths: string[], draftPath: string,
+    token: vscode.CancellationToken): Promise<"continue" | "cancel" | "rescan"> {
+    const inputs = new Set(inputPaths.map((path) => resolve(dirname(draftPath), path)));
+    const documents = vscode.workspace.textDocuments.filter((document) => document.isDirty && document.uri.scheme === "file"
+      && supported.test(basename(document.uri.fsPath)) && !/\.yaml$/i.test(document.uri.fsPath));
+    const matches = await Promise.all(documents.map(async (document) => {
+      const path = await realpath(document.uri.fsPath).catch(() => document.uri.fsPath);
+      return inputs.has(path) || targets.some((target) => {
+        if (target.path === path) return true;
+        if (target.kind !== "folder") return false;
+        const rel = relative(target.path, path);
         return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
-      }));
-    if (!dirty.length) return true;
-    // Existing project text overlays are loaded separately by the host after classification.
+      });
+    }));
+    const dirty = documents.filter((_, index) => matches[index]);
+    if (!dirty.length) return "continue";
     const choice = await vscode.window.showQuickPick(["Use Saved RTL", "Save and Scan"], {
       title: "Selected design has unsaved files", placeHolder: dirty.map((document) => basename(document.uri.fsPath)).join(", "),
     }, token);
-    if (!choice || token.isCancellationRequested) return false;
-    if (choice === "Save and Scan") {
-      for (const document of dirty) {
-        if (token.isCancellationRequested || !await document.save()) return false;
-      }
+    if (!choice || token.isCancellationRequested) return "cancel";
+    if (choice === "Use Saved RTL") return "continue";
+    for (const document of dirty) {
+      if (token.isCancellationRequested || !await document.save()) return "cancel";
     }
-    return true;
+    return "rescan";
   }
 
   private pickTargets(folders: boolean, defaultUri?: vscode.Uri, filelistOnly = false): Thenable<vscode.Uri[] | undefined> {

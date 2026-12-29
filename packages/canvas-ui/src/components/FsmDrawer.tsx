@@ -30,8 +30,8 @@ function stateIssue(fsm: CanvasFsmInfo, state: string, code: string) {
     (!issue.state && issue.message?.split(/[^\w$]+/).includes(state))));
 }
 
-function FsmDiagram({ fsm, language, mode, interaction }: {
-  fsm: CanvasFsmInfo; language: Language; mode: LabelMode; interaction: TransitionInteraction;
+function FsmDiagram({ fsm, language, mode, interaction, onRevealSource }: {
+  fsm: CanvasFsmInfo; language: Language; mode: LabelMode; interaction: TransitionInteraction; onRevealSource: RevealSource;
 }) {
   const copy = strings(language);
   const arrowId = useId();
@@ -74,7 +74,14 @@ function FsmDiagram({ fsm, language, mode, interaction }: {
       const reset = state === fsm.resetState || Boolean(flags?.isReset ?? flags?.is_reset);
       const unreachable = (flags?.isReachable ?? flags?.is_reachable) === false || stateIssue(fsm, state, 'FSM_UNREACHABLE_STATE');
       const deadlock = Boolean(flags?.isDeadlock ?? flags?.is_deadlock) || stateIssue(fsm, state, 'FSM_DEADLOCK_STATE');
-      return <g key={state} className="fsm-state" data-state={state} data-unreachable={unreachable} data-deadlock={deadlock}
+      const line = flags?.line ?? fsm.issues.find((issue) => issue.state === state)?.line ?? fsm.line;
+      const source = fsm.sourceFile;
+      const reveal = source && line ? () => onRevealSource(source, line) : undefined;
+      return <g key={state} role={reveal ? 'button' : undefined} tabIndex={reveal ? 0 : undefined}
+        aria-label={reveal ? `${state} · ${copy.jumpRtl}` : undefined} onClick={reveal}
+        onKeyDown={reveal ? (event) => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); reveal(); }
+        } : undefined} className="fsm-state" data-state={state} data-unreachable={unreachable} data-deadlock={deadlock}
         data-reset={reset} transform={`translate(${x}, ${y})`}>
         <title>{[state, reset && copy.resetState, unreachable && copy.fsmUnreachable, deadlock && copy.fsmDeadlock].filter(Boolean).join(' · ')}</title>
         <circle r={stateRadius} />{reset && <circle r={stateRadius - 5} />}
@@ -127,7 +134,7 @@ function FsmPanel({ fsm, language, mode, onRevealSource }: {
     {fsm.fsmName !== fsm.stateVar && <h3>{fsm.fsmName}</h3>}
     <dl className="fsm-metadata"><div><dt>{copy.stateVariable}</dt><dd>{fsm.stateVar}</dd></div>
       <div><dt>{copy.resetState}</dt><dd>{fsm.resetState ?? '—'}</dd></div></dl>
-    <FsmDiagram fsm={fsm} language={language} mode={mode} interaction={interaction} />
+    <FsmDiagram fsm={fsm} language={language} mode={mode} interaction={interaction} onRevealSource={onRevealSource} />
     <section className="fsm-transitions">
       <h3 id={tableTitle}>{copy.fsmTransitions}</h3>
       {fsm.transitions.length ? <div className="fsm-table-scroll">
@@ -157,9 +164,16 @@ function FsmPanel({ fsm, language, mode, onRevealSource }: {
       </div> : <p className="fsm-empty">{copy.fsmNoTransitions}</p>}
     </section>
     <section className="fsm-lint"><h3>{copy.fsmLint}</h3>
-      {fsm.issues.length ? <ul>{fsm.issues.map((issue, index) => <li key={`${issue.code}/${index}`} data-severity={issue.severity?.toLowerCase() ?? 'warning'}>
-        <code>{issue.code}</code><span>{issue.message || messageByCode.get(issue.code)}{issue.state && ` · ${issue.state}`}</span>
-      </li>)}</ul> : <p className="fsm-clean">✓ {copy.fsmClean}</p>}
+      {fsm.issues.length ? <ul>{fsm.issues.map((issue, index) => {
+        const localized = messageByCode.get(issue.code);
+        const message = (language === 'zh' && localized) || issue.message || localized;
+        const line = issue.line ?? fsm.line;
+        return <li key={`${issue.code}/${index}`} data-severity={issue.severity?.toLowerCase() ?? 'warning'}>
+          <code>{issue.code}</code><span>{message}{issue.state && ` · ${issue.state}`}</span>
+          {line && fsm.sourceFile && <button type="button" className="fsm-source-line"
+            onClick={() => onRevealSource(fsm.sourceFile!, line)}>L{line}</button>}
+        </li>;
+      })}</ul> : <p className="fsm-clean">✓ {copy.fsmClean}</p>}
     </section>
   </>;
 }
@@ -174,7 +188,8 @@ export function FsmDrawer({ card, language, onClose, onRevealSource }: {
   const [active, setActive] = useState(0);
   const machines = card.fsms ?? [];
   const selected = Math.min(active, machines.length - 1);
-  const fsm = machines[selected];
+  const machine = machines[selected];
+  const fsm = machine && { ...machine, sourceFile: machine.sourceFile || card.sourceFile, line: machine.line ?? card.sourceLine };
   const [labelModes, setLabelModes] = useState<Partial<Record<number, LabelMode>>>({});
   const preferIndex = fsm && (fsm.transitions.length >= 5 ||
     fsm.transitions.some(({ condition }) => (condition?.length ?? 0) > 24));

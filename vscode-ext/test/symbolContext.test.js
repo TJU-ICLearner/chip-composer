@@ -81,3 +81,19 @@ test("returns a YAML target with a YAML line number for a quoted scalar", () => 
     symbol: "u_core", kind: "auto", netName: "u_core", portName: "u_core", line: 2, fileKind: "yaml",
   });
 });
+
+test("recognizes SystemVerilog array instances, implicit pins, macros and sliced nets at token boundaries", () => {
+  const lines = ["module top;", "dut #(.W(32)) u[3:0] (", "  .clk,", ...Array(140).fill("  // Other ports"),
+    "  .data(wdata[31:0]),", "  .enable(`EN),", "  .fixed(1'b0)", ");", "reg done;", "endmodule"];
+  const text = lines.join("\n");
+  const at = (line, token, end = true, from = 0) => {
+    const character = lines[line].indexOf(token, from) + (end ? token.length : 0);
+    return resolveSymbolContext(text, 0, 0, line, character);
+  };
+  assert.deepEqual(at(1, "u", true, lines[1].indexOf("u[")), { symbol: "u", kind: "instance", instanceName: "u", line: 2 });
+  assert.deepEqual(at(2, "clk"), { symbol: "clk", kind: "port", instanceName: "u", portName: "clk", netName: "clk", line: 3 });
+  assert.deepEqual(at(143, "wdata"), { symbol: "wdata", kind: "net", instanceName: "u", portName: "data", netName: "wdata", line: 144 });
+  assert.equal(at(144, "`EN").netName, "EN");
+  assert.equal(at(145, "b0", false), undefined);
+  assert.equal(at(147, "reg"), undefined);
+});

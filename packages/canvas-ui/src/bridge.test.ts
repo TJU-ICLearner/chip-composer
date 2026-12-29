@@ -3,7 +3,7 @@ import { HostBridge } from './bridge';
 import type { CanvasMessage, HostMessage } from './types';
 
 describe('host bridge', () => {
-  it('accepts the backend smoke payload and simulates a complete standalone run', () => {
+  it('accepts the backend smoke payload and simulates a complete standalone run', async () => {
     const host = new EventTarget();
     const bridge = new HostBridge(Object.assign(host, { acquireVsCodeApi: () => ({ postMessage: vi.fn() }) }) as unknown as Window);
     const receive = vi.fn();
@@ -20,6 +20,7 @@ describe('host bridge', () => {
     vi.useFakeTimers();
     try {
       const preview = new HostBridge(new EventTarget() as unknown as Window);
+      await preview.previewReady;
       preview.subscribe(receive);
       preview.post({ type: 'ready' });
       expect(receive).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'state',
@@ -54,8 +55,9 @@ describe('host bridge', () => {
     expect(receive.mock.calls).toEqual([[update]]);
   });
 
-  it('publishes a folded acceptance fixture and echoes exact source reveals in the browser', () => {
+  it('publishes a folded acceptance fixture and echoes exact source reveals in the browser', async () => {
     const bridge = new HostBridge(new EventTarget() as unknown as Window);
+    await bridge.previewReady;
     const receive = vi.fn<(message: CanvasMessage) => void>();
     bridge.subscribe(receive);
     bridge.post({ type: 'ready' });
@@ -69,8 +71,9 @@ describe('host bridge', () => {
     expect(receive).toHaveBeenLastCalledWith({ type: 'cursorChanged', fileKind: 'verilog', line: 9 });
   });
 
-  it('keeps preview RTL, YAML and routing in sync when a port is promoted, renamed and removed', () => {
+  it('keeps preview RTL, YAML and routing in sync when a port is promoted, renamed and removed', async () => {
     const bridge = new HostBridge(new EventTarget() as unknown as Window);
+    await bridge.previewReady;
     const receive = vi.fn<(message: CanvasMessage) => void>();
     bridge.subscribe(receive);
     const lastState = () => receive.mock.calls.map(([message]) => message).reverse()
@@ -90,8 +93,9 @@ describe('host bridge', () => {
     expect(receive).toHaveBeenLastCalledWith({ type: 'cursorChanged', fileKind: 'yaml', line: 1 });
   });
 
-  it('persists tie-off, floating and width mapping changes in the standalone preview', () => {
+  it('persists tie-off, floating and width mapping changes in the standalone preview', async () => {
     const bridge = new HostBridge(new EventTarget() as unknown as Window);
+    await bridge.previewReady;
     const receive = vi.fn<(message: CanvasMessage) => void>();
     bridge.subscribe(receive);
     const lastState = () => receive.mock.calls.map(([message]) => message).reverse()
@@ -132,7 +136,7 @@ describe('host bridge', () => {
     expect(receive).toHaveBeenLastCalledWith({ type: 'smartConnectResult', applied: 0, skipped: 0, widthMismatches: [] });
   });
 
-  it('forwards v2.1 inbound protocol messages and supports preview planStitch, previewInstance, and quickAdd', () => {
+  it('forwards v2.1 inbound protocol messages and supports preview planStitch, previewInstance, and quickAdd', async () => {
     const host = new EventTarget();
     const postMessage = vi.fn();
     const bridge = new HostBridge(Object.assign(host, { acquireVsCodeApi: () => ({ postMessage }) }) as unknown as Window);
@@ -150,6 +154,7 @@ describe('host bridge', () => {
     expect(receive.mock.calls.map(([msg]) => msg)).toEqual(messages);
 
     const preview = new HostBridge(new EventTarget() as unknown as Window);
+    await preview.previewReady;
     const previewEvents: CanvasMessage[] = [];
     preview.subscribe((msg) => previewEvents.push(msg));
     preview.post({ type: 'ready', api: 1 });
@@ -172,8 +177,9 @@ describe('host bridge', () => {
   });
 });
 
-it('applies synchronizers and slices and traverses bubbled ports in the standalone preview', () => {
+it('applies synchronizers and slices and traverses bubbled ports in the standalone preview', async () => {
   const bridge = new HostBridge(new EventTarget() as unknown as Window);
+  await bridge.previewReady;
   const receive = vi.fn<(message: CanvasMessage) => void>();
   bridge.subscribe(receive);
   const lastState = () => receive.mock.calls.map(([message]) => message).reverse().find((message) => message.type === 'state')?.state;

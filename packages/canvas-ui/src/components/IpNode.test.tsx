@@ -16,7 +16,7 @@ it('uses summary LOD strictly below 0.55 with the same socket IDs and both exter
   card.hasWarning = true;
   const props: NodeProps<IpFlowNode> = { id: card.id, type: 'ipNode', selected: false, dragging: false,
     zIndex: 0, selectable: true, deletable: false, draggable: true, isConnectable: true, positionAbsoluteX: 0, positionAbsoluteY: 0,
-    data: { card, open: new Set([groupKey(card, group)]), synced: new Set(), language: 'zh', showClockDomains: true, cdcCount: 2,
+    data: { card, open: new Set([groupKey(card, group)]), synced: new Set(), language: 'zh', showClockDomains: true, cdcCount: 2, diffStatus: 'modified',
       onReveal: vi.fn(), onPromote: vi.fn(), onToggle: vi.fn(), onRevealRtl: vi.fn(), onEditTieOff: vi.fn(), onSetFloating: vi.fn() } };
   let setZoom: (zoom: number) => void;
   function Harness() {
@@ -34,6 +34,7 @@ it('uses summary LOD strictly below 0.55 with the same socket IDs and both exter
   expect(screen.getByText('clk_a · clk_b')).toBeTruthy();
   act(() => setZoom(0.549));
   expect(container.querySelector('[data-lod="summary"]')).toBeTruthy();
+  expect(container.querySelectorAll('.diff-status-pill')).toHaveLength(1);
   expect(container.querySelector('.pin-row, .group-row')).toBeNull();
   expect(screen.getByText(/^IF [1-9]/)).toBeTruthy();
   expect(screen.getByLabelText('1 个错误 · 1 个警告 · 2 个 CDC')).toBeTruthy();

@@ -40,6 +40,7 @@ export function SyncDiffPanel({ diff, language, pending, error, onApply, onClose
     </header>
     <div className="sync-diff-body">
       {!diff && pending && <p role="status">{copy.loadingSyncDiff}</p>}
+      {!pending && !error && !diff && <p role="status">{copy.noSyncChanges}</p>}
       {diff && !diff.hasChanges && <p role="status">{copy.noSyncChanges}</p>}
       {diff?.diagnostics?.map((message) => <p key={message} className="mapping-error">{message}</p>)}
       {diff?.hasChanges && <>

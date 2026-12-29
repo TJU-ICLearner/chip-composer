@@ -60,6 +60,8 @@ export class RpcClient {
   private starting?: Promise<ChildProcessWithoutNullStreams>;
   private readonly pending = new Map<number, PendingRequest>();
   private nextId = 1;
+  private healthCheck?: ChildProcessWithoutNullStreams;
+  private responses = 0;
   private disposed = false;
   private launch?: LaunchCommand;
 
@@ -117,7 +119,9 @@ export class RpcClient {
     const line = JSON.stringify(request) + "\n";
     return new Promise<RpcMethods[M]["result"]>((resolveRequest, rejectRequest) => {
       const timer = setTimeout(() => {
-        this.stopChild(child, new Error(`Chip Composer backend timed out during ${method}.`));
+        this.pending.delete(id);
+        rejectRequest(new Error(`Chip Composer backend timed out during ${method}.`));
+        if (!this.starting && method !== "ping") this.checkHealth(child);
       }, timeoutMs);
       this.pending.set(id, {
         method,
@@ -131,6 +135,20 @@ export class RpcClient {
         }
       });
     });
+  }
+
+  private checkHealth(child: ChildProcessWithoutNullStreams): void {
+    if (this.healthCheck === child) return;
+    this.healthCheck = child;
+    const responses = this.responses;
+    void this.send(child, "ping", undefined, this.options.handshakeTimeoutMs ?? 10_000).then(
+      () => {},
+      () => {
+        if (responses === this.responses && !this.pending.size) {
+          this.stopChild(child, new Error("Chip Composer backend failed its health check."));
+        }
+      },
+    ).finally(() => { if (this.healthCheck === child) this.healthCheck = undefined; });
   }
 
   dispose(): void {
@@ -279,6 +297,7 @@ export class RpcClient {
       return;
     }
     const pending = this.pending.get(response.id);
+    this.responses++;
     if (!pending) {
       return;
     }

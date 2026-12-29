@@ -52,6 +52,8 @@ export function TopToolbar(props: Props) {
   const viewsButton = useRef<HTMLButtonElement>(null);
   const [viewsOpen, setViewsOpen] = useState(false);
   const toolbar = useRef<HTMLDivElement>(null);
+  const row = useRef<HTMLDivElement>(null);
+  const probe = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   useImperativeHandle(props.ref, () => ({
     dismissMenu() {
@@ -70,13 +72,24 @@ export function TopToolbar(props: Props) {
   }), [viewsOpen]);
   useLayoutEffect(() => {
     const area = toolbar.current;
-    if (!area) return;
-    const update = () => setNarrow(area.clientWidth > 0 && area.clientWidth < 880);
-    const observer = new ResizeObserver(update);
+    const content = row.current;
+    if (!area || !content) return;
+    const update = () => {
+      if (!area.clientWidth) return;
+      if (!narrow) {
+        setNarrow(area.clientWidth < 680 || content.scrollWidth > content.clientWidth);
+        return;
+      }
+      const fullWidth = [...content.children].reduce((width, item) =>
+        item === menu.current ? width : width + (item as HTMLElement).offsetWidth, 24);
+      if (Math.max(702, fullWidth + 22) < area.clientWidth) setNarrow(false);
+    };
     update();
-    observer.observe(area);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    for (const element of [area, content, probe.current]) if (element) observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  });
   useLayoutEffect(() => {
     if (!viewsOpen) return;
     const element = views.current;
@@ -125,7 +138,7 @@ export function TopToolbar(props: Props) {
   return (
     <div className="toolbar-area" ref={toolbar}>
       <div className="canvas-controls">
-        <div className="canvas-toolbar" role="toolbar" aria-label={copy.canvas}>
+        <div className="canvas-toolbar" ref={row} role="toolbar" aria-label={copy.canvas}>
           {props.onSmartConnect && <button type="button" onClick={props.onSmartConnect}>
             <span className="toolbar-glyph" aria-hidden="true">✨</span> {copy.smartConnect}
           </button>}
@@ -160,7 +173,7 @@ export function TopToolbar(props: Props) {
                 onClick={() => chooseView(props.onRunSmokeSim!)}>{copy.runSmokeSim}</button>}
             </div>}
           </div>
-          {narrow ? <details ref={menu} className="toolbar-more" onKeyDown={(event) => {
+          {narrow ? <><div ref={probe} className="toolbar-measure" inert aria-hidden="true">{secondaryActions}</div><details ref={menu} className="toolbar-more" onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.stopPropagation();
               if (menu.current) menu.current.open = false;
@@ -171,7 +184,7 @@ export function TopToolbar(props: Props) {
             <div className="toolbar-more-items" onClick={() => { if (menu.current) menu.current.open = false; }}>
               {secondaryActions}
             </div>
-          </details> : <div className="toolbar-utilities">{secondaryActions}</div>}
+          </details></> : <div className="toolbar-utilities">{secondaryActions}</div>}
         </div>
       </div>
       {props.children}

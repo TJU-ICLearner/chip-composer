@@ -75,3 +75,17 @@ it('uses Chinese labels, closes with Escape, and clears the query when reopened'
   rerender(<CanvasSearch {...options} language="zh" />);
   expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe('');
 });
+
+it('jumps to the active RTL result with Cmd+Enter and the reveal button', () => {
+  const options = props();
+  const onReveal = vi.fn();
+  render(<CanvasSearch {...options} onReveal={onReveal} />);
+  const input = screen.getByRole('combobox');
+  fireEvent.change(input, { target: { value: 'sys_clk' } });
+  fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+  expect(onReveal).toHaveBeenLastCalledWith(expect.objectContaining({ category: 'NET', label: 'sys_clk' }));
+  const option = screen.getAllByRole('option').find((item) => within(item).queryByText('sys_clk'))!;
+  fireEvent.click(within(option).getByRole('button', { name: 'Jump to RTL' }));
+  expect(onReveal).toHaveBeenCalledTimes(2);
+  expect(options.onSelectEdge).not.toHaveBeenCalled();
+});

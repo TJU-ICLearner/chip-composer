@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { busToggleLabel, strings } from './i18n';
 
 it('localizes actions and retains RTL terminology', () => {
-  expect(strings('en').syncedLine('verilog', 9)).toBe('Synced · Wrapper Line 9');
+  expect(strings('en').syncedLine('verilog', 9)).toBe('Synced · RTL Line 9');
   expect(strings('zh').syncedLine('verilog', 9)).toBe('已同步 · RTL 第 9 行');
   expect(strings('en').syncedLine('yaml', 9)).toBe('Synced · YAML Line 9');
   expect(strings('zh').syncedLine('yaml', 9)).toBe('已同步 · YAML 第 9 行');

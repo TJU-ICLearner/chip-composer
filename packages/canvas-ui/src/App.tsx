@@ -1,27 +1,21 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { Background, ConnectionMode, getViewportForBounds, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow, useStore, useStoreApi,
   type Connection, type OnConnectEnd, type OnConnectStart, type OnNodesChange, type Viewport } from '@xyflow/react';
 import type { HostBridge } from './bridge';
 import { pinBitRange, pinCanDrive, pinCanReceive, type SliceConnection } from './bitSlices';
-import { AddressMapDrawer } from './components/AddressMapDrawer';
 import { AlignBar, computeAlignedPositions, type AlignAction, type AlignBox } from './components/AlignBar';
-import { ArchDiffDrawer } from './components/ArchDiffDrawer';
-import { BitSliceModal, type BitSlicePrompt } from './components/BitSliceModal';
+import type { BitSlicePrompt } from './components/BitSliceModal';
 import { BreadcrumbBar } from './components/BreadcrumbBar';
 import { BoundaryPortNode, type BoundaryFlowNode } from './components/BoundaryPortNode';
 import { BusEdge, SignalMarkers, type BusFlowEdge } from './components/BusEdge';
 import { CanvasSearch } from './components/CanvasSearch';
 import { CanvasMenu } from './components/CanvasMenu';
-import { ClockResetTreeDrawer } from './components/ClockResetTreeDrawer';
 import { ConcatNode, type ConcatFlowNode } from './components/ConcatNode';
 import { CrossTraceDrawer } from './components/CrossTraceDrawer';
-import { DftBroadcastModal } from './components/DftBroadcastModal';
 import { DiagnosticsDrawer, DiagnosticsPill } from './components/DiagnosticsDrawer';
 import { EdgeActionMenu } from './components/EdgeActionMenu';
-import { FsmDrawer } from './components/FsmDrawer';
 import { GlueConcatDialog } from './components/GlueConcatDialog';
 import { InstanceEditPopover } from './components/InstanceEditPopover';
-import { IoPadRingDrawer } from './components/IoPadRingDrawer';
 import { IpNode, type IpFlowNode } from './components/IpNode';
 import { RegionNode, type RegionFlowNode } from './components/RegionNode';
 import { SignalLegend } from './components/SignalLegend';
@@ -29,14 +23,12 @@ import { SmartConnectBanner } from './components/SmartConnectBanner';
 import { SmartOpenBar } from './components/SmartOpenBar';
 import { SmokeSimModal } from './components/SmokeSimModal';
 import { StitchReview } from './components/StitchReview';
-import { SyncDiffPanel } from './components/SyncDiffPanel';
 import { SyncInsertPopover, type Crossing } from './components/SyncInsertPopover';
 import { TieOffPopover, type TieOffPrompt } from './components/TieOffPopover';
 import { TopToolbar, type SignoffView, type ToolbarHandle } from './components/TopToolbar';
 import { WidthMappingPopover } from './components/WidthMappingPopover';
 import { collectDiagnostics, topPortEndpoint, type DiagnosticTarget } from './diagnostics';
 import { buildDomainView, cdcStatus, unassignedPower } from './domains';
-import { exportCanvasToSvg, svgToPngDataUrl } from './export/exportDiagram';
 import { allGroups, applyPortOrder, classifyEdges, concatGraph, connectionEndpoints, expandBundles, presentationState,
   reorderNodePorts, structuredMembers, syncIds, type DisplayEdge } from './graph';
 import { strings } from './i18n';
@@ -44,15 +36,23 @@ import { layoutCanvas, rerouteMovedNodes, type CanvasLayout } from './layout/elk
 import { defaultPinFilter, groupKey, hasPinFilter, ipSummaryGeometry, isIndividualGroup, layoutGroups, LOD_ZOOM, nodeGeometry, PIN_PAGE_SIZE,
   pinWindow, visibleEdges, type Point } from './layout/geometry';
 import { canvasRegions, projectRegions, regionBounds, regionNodeId } from './layout/regions';
-import { CodePreview } from './preview/CodePreview';
 import { matchesFocusedWire, resolveSymbolFocus, type SymbolFocus } from './symbolFocus';
 import { traceFromEdge, traceFromEndpoint, traceFromNode } from './trace/traceNet';
 import type { ArchitectureDiffReport, BubbleUpResult, CanvasContext, CanvasEdge, CanvasMessage, CanvasNode, CanvasNodeData, CanvasRegion, CanvasState,
   ColorMode, ConnectMessage, CrossHierarchyHop, CrossHierarchyTrace, DiagramFormat,
-  EditMessage, FileKind, GitRefOption, HostMessage, InstancePreview, IpSyncDiffPayload, Language, OpenProgress, OperationResult, PinFilterState, PinPort,
+  EditMessage, EditMode, FileKind, GitRefOption, HostMessage, InstancePreview, IpSyncDiffPayload, Language, OpenProgress, OperationResult, PinFilterState, PinPort,
   RequestContext, SdcUpfResult, SessionMode, SignalKind, SmokeSimResult, SourceLines, StitchPlan, StitchScope, SymbolTarget, Theme, VerilatorResult,
   WidthMismatchPrompt } from './types';
 
+const AddressMapDrawer = lazy(() => import('./components/AddressMapDrawer').then((module) => ({ default: module.AddressMapDrawer })));
+const ArchDiffDrawer = lazy(() => import('./components/ArchDiffDrawer').then((module) => ({ default: module.ArchDiffDrawer })));
+const BitSliceModal = lazy(() => import('./components/BitSliceModal').then((module) => ({ default: module.BitSliceModal })));
+const ClockResetTreeDrawer = lazy(() => import('./components/ClockResetTreeDrawer').then((module) => ({ default: module.ClockResetTreeDrawer })));
+const DftBroadcastModal = lazy(() => import('./components/DftBroadcastModal').then((module) => ({ default: module.DftBroadcastModal })));
+const FsmDrawer = lazy(() => import('./components/FsmDrawer').then((module) => ({ default: module.FsmDrawer })));
+const IoPadRingDrawer = lazy(() => import('./components/IoPadRingDrawer').then((module) => ({ default: module.IoPadRingDrawer })));
+const SyncDiffPanel = lazy(() => import('./components/SyncDiffPanel').then((module) => ({ default: module.SyncDiffPanel })));
+const CodePreview = lazy(() => import('./preview/CodePreview').then((module) => ({ default: module.CodePreview })));
 const nodeTypes = { ipNode: IpNode, boundaryPort: BoundaryPortNode, concat: ConcatNode, region: RegionNode };
 const edgeTypes = { bus: BusEdge };
 const emptyLayout: CanvasLayout = { positions: {}, routes: {} };
@@ -126,6 +126,9 @@ export function App({ bridge }: { bridge: HostBridge }) {
 function Canvas({ bridge }: { bridge: HostBridge }) {
   const [state, setState] = useState<CanvasState>();
   const [mode, setMode] = useState<SessionMode>();
+  const [editMode, setEditMode] = useState<EditMode>('full');
+  const [canSaveDraft, setCanSaveDraft] = useState<boolean>();
+  const [rtlChanged, setRtlChanged] = useState(false);
   const [context, setContext] = useState<CanvasContext>();
   const [openProgress, setOpenProgress] = useState<OpenProgress>();
   const [feedback, setFeedback] = useState<RequestFeedback>({});
@@ -159,6 +162,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const [moved, setMoved] = useState<Record<string, Point>>({});
   const [measured, setMeasured] = useState<Record<string, { width: number; height: number }>>({});
   const [layoutRequest, setLayoutRequest] = useState(0);
+  const layoutRevision = useRef(0);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [selectedIps, setSelectedIps] = useState<ReadonlySet<string>>(new Set());
   const [collapsedRegions, setCollapsedRegions] = useState<ReadonlySet<string>>(new Set());
@@ -224,7 +228,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const markerPrefix = useId();
   const hierarchy = state?.hierarchyContext;
   const levelPath = context?.instancePath ?? hierarchy?.breadcrumb.slice(1).map(({ instance }) => instance) ?? [];
-  const readOnly = mode === 'inspect' || hierarchy?.mode === 'readonly_rtl';
+  const readOnly = editMode === 'readonly';
   const parentDepth = (hierarchy?.breadcrumb.length ?? 0) - 2;
   const hasSmartConnectBanner = !readOnly && Boolean(smartConnectResult?.widthMismatches.length);
   const diagnostics = useMemo(() => state ? collectDiagnostics(state, language) : [], [state, language]);
@@ -279,6 +283,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     setSyncDiffOpen(false);
     setCanvasMenu(undefined);
     setBatchDelete(undefined);
+    setReview(undefined);
     setInstancePreview(undefined);
     setFeedback((previous) => Object.fromEntries(Object.entries(previous).filter(([surface, value]) =>
       value.pending || ['open', 'review', 'layout', 'canvas', 'syncDiff'].includes(surface))));
@@ -311,7 +316,12 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           setContext(message.ctx);
           setMode(message.mode);
           setOpenProgress(undefined);
-          readOnlySnapshot.current = message.mode === 'inspect' || snapshot.hierarchyContext?.mode === 'readonly_rtl';
+          const access = message.editMode ?? snapshot.editMode ?? (message.mode === 'inspect' || snapshot.hierarchyContext?.mode === 'readonly_rtl'
+            ? 'readonly' : snapshot.originalRtlPath && snapshot.partialImport ? 'surgical' : message.lossless === false ? 'readonly' : 'full');
+          setEditMode(access);
+          setCanSaveDraft(message.canSaveDraft);
+          setRtlChanged(Boolean(message.rtlChanged));
+          readOnlySnapshot.current = access === 'readonly';
           if (revisionChanged) {
             setSpotlight(undefined);
             frameSpotlight.current = false;
@@ -416,6 +426,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           setBubbleResult(message.payload);
           break;
         }
+        case 'gitRefs':
+          setGitRefs(message.gitRefs);
+          setSelectedGitRef((current) => message.gitRefs.some(({ ref }) => ref === current)
+            ? current : message.gitRefs[0]?.ref ?? current);
+          break;
         case 'archDiffResult': {
           if (message.ctx && !sameScope(currentContext.current, message.ctx)) break;
           const requestId = message.requestId ?? [...pendingRequests.current].find(([, request]) => request.type === 'computeArchDiff')?.[0];
@@ -627,7 +642,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     }
     return counts;
   }, [regionView.wires]);
-  const hasLegend = domainView ? domainView.legend.length > 0 : signalCounts.size > 0;
+  const hasLegend = !diagnosticsOpen && !signoffView && !fsmNodeId && !crossTrace &&
+    (domainView ? domainView.legend.length > 0 : signalCounts.size > 0);
   useEffect(() => {
     if (activeSignalFilter && !signalCounts.has(activeSignalFilter)) setActiveSignalFilter(null);
   }, [activeSignalFilter, signalCounts]);
@@ -655,9 +671,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   useEffect(() => {
     const input = layoutSources.current;
     if (!input.state?.nodes.length) return;
-    let current = true;
-    void layoutCanvas(input.graphNodes, input.displayedEdges, input.open, undefined, input.state.savedPositions).then((next) => {
-      if (!current) return;
+    const revision = ++layoutRevision.current;
+    const current = () => layoutRevision.current === revision;
+    void layoutCanvas(input.graphNodes, input.displayedEdges, input.open, undefined, input.state.savedPositions, current).then((result) => {
+      if (!result || !current()) return;
+      let next = result;
       const saved = layoutSources.current.state?.savedPositions ?? {};
       const positions = Object.fromEntries(Object.entries(saved).filter(([id]) => Object.hasOwn(next.positions, id)));
       next = rerouteMovedNodes(next, input.graphNodes, input.displayedEdges, input.open, positions);
@@ -674,7 +692,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       setLayout(next);
       setRoutedLayoutInput(layoutInput);
     });
-    return () => { current = false; };
+    return () => { layoutRevision.current++; };
   }, [layoutInput, layoutRequest]);
 
   useEffect(() => {
@@ -779,12 +797,12 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     bridge.post({ type: 'drillDown', instance, module });
   };
 
-  const reveal = useCallback((source: SourceLines) => {
+  const reveal = useCallback((source: SourceLines, preserveFocus = false) => {
     const key = state?.originalRtlPath ? source.endpoint ?? source.id : undefined;
     if (source.verilogLine || key) {
-      bridge.post({ type: 'revealSource', file: 'verilog', line: source.verilogLine || 1, ...(key && { key }) });
+      bridge.post({ type: 'revealSource', file: 'verilog', line: source.verilogLine || 1, ...(key && { key }), ...(preserveFocus && { preserveFocus }) });
     } else if (source.yamlLine) {
-      bridge.post({ type: 'revealSource', file: 'yaml', line: source.yamlLine });
+      bridge.post({ type: 'revealSource', file: 'yaml', line: source.yamlLine, ...(preserveFocus && { preserveFocus }) });
     }
   }, [bridge, state?.originalRtlPath]);
 
@@ -1203,7 +1221,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       return;
     }
     showEdgeMenu(wire, { x: event.clientX, y: event.clientY }, event.metaKey || event.ctrlKey || event.shiftKey);
-    if (readOnly && event.type === 'click') reveal(wire);
+    if (event.type === 'click') reveal(wire, !readOnly);
   }
 
   useEffect(() => {
@@ -1220,26 +1238,24 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         canvasMenu || batchDelete || syncDiffOpen || crossTrace || syncInsert || signoffView || diagnosticsOpen);
       const hasPopover = hasOverlay || Boolean(review);
       if (key === 'escape') {
-        if (spotlight) {
-          frameSpotlight.current = false;
-          setSpotlight(undefined);
-        } else if (smokeResult) setSmokeResult(undefined);
+        if (smokeResult) setSmokeResult(undefined);
+        else if (modalOpen) closePopovers();
         else if (toolbar.current?.dismissMenu()) { /* The toolbar restores focus to its trigger. */ }
         else if (hasOverlay) closePopovers();
         else if (review) setReview(undefined);
-        else if (archDiff) {
-          setArchDiff(undefined);
-          setSearchHit(undefined);
-          setSelected(new Set());
-          setSelectedIps(new Set());
-        }
-        else if (trace || selected.size || selectedIps.size || searchHit || focusedTarget) {
+        else if (spotlight) {
+          frameSpotlight.current = false;
+          setSpotlight(undefined);
+        } else if (trace || selected.size || selectedIps.size || searchHit || focusedTarget || activeSignalFilter || domainFilter) {
           setSelected(new Set());
           setSelectedIps(new Set());
           setTraceStart(undefined);
           setSearchHit(undefined);
           setFocusedTarget(undefined);
-        } else if (parentDepth >= 0) navigateBreadcrumb(parentDepth);
+          setActiveSignalFilter(null);
+          setDomainFilter(null);
+        } else if (archDiff) setArchDiff(undefined);
+        else if (parentDepth >= 0) navigateBreadcrumb(parentDepth);
         else return;
         event.preventDefault();
         return;
@@ -1298,7 +1314,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [archDiff, batchDelete, bitSlice, canvasMenu, changeColorMode, closePopovers, concatTarget, crossTrace, disconnect, diagnosticsOpen,
+  }, [activeSignalFilter, domainFilter, archDiff, batchDelete, bitSlice, canvasMenu, changeColorMode, closePopovers, concatTarget, crossTrace, disconnect, diagnosticsOpen,
     displayedEdges, editedInstance, fitBounds, flow, focusedTarget, fsmCard, menuWire, navigateBreadcrumb, openSearch, parentDepth,
     prompt, readOnly, removeIps, review, searchHit, searchOpen, selected, selectedIps, sendRequest, showEdgeMenu, signoffView,
     smokeResult, spotlight, state?.nodes, syncDiffOpen, syncInsert, tiePrompt, trace]);
@@ -1521,7 +1537,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
     if (anchor) setMenu({ edgeId: hit.edgeId, anchor });
   }
 
-  function focusDiagnostic(target: DiagnosticTarget, keep?: 'diagnostics') {
+  function focusDiagnostic(target: DiagnosticTarget, keep?: 'diagnostics' | 'ioPadRing') {
     closePopovers(keep);
     if ('padRing' in target) {
       setSignoffView('ioPadRing');
@@ -1611,6 +1627,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
       if (!root.current) return;
       const { format } = exportRequest;
       try {
+        const { exportCanvasToSvg, svgToPngDataUrl } = await import('./export/exportDiagram');
+        if (!current || !root.current) return;
         const svg = exportCanvasToSvg(root.current, { theme, title: state.topModule });
         if (format === 'reviewPack') {
           if (!current) return;
@@ -1715,7 +1733,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
         <div className="canvas-overlays" ref={overlays} data-has-legend={hasLegend}>
           <TopToolbar ref={toolbar} language={language} theme={theme} folded={folded} cursor={cursor} running={running} result={result}
             colorMode={colorMode} onColorMode={changeColorMode}
-            onOpenView={(view) => { closePopovers(); setSignoffView(view); }}
+            onOpenView={(view) => {
+              closePopovers();
+              setSignoffView(view);
+              if (view === 'archDiff') bridge.post({ type: 'listGitRefs' });
+            }}
             onExportSdcUpf={state ? () => {
               sdcVersion.current = stateVersion.current;
               setSdcResult(undefined);
@@ -1756,9 +1778,15 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             onOpenYaml={readOnly ? undefined : () => bridge.post({ type: 'openYaml' })}
             onLanguage={(next) => { setLanguage(next); bridge.post({ type: 'toggleLanguage', language: next }); }}>
             <SmartOpenBar progress={openProgress} mode={mode} issues={state?.issues} language={language}
-              pending={feedback.open?.pending} error={feedback.open?.error}
+              pending={feedback.open?.pending} error={feedback.open?.error} editMode={editMode}
+              canSaveDraft={canSaveDraft} rtlChanged={rtlChanged}
+              onReload={() => bridge.post({ type: 'reloadRtl' })}
+              onReveal={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })}
               rtlSource={state?.originalRtlPath ? {
                 path: state.originalRtlPath, hunkCount: state.patchHunkCount, partialImport: state.partialImport,
+                onApplyPatch: editMode === 'surgical' || editMode === 'full' && state.sourceHasChanges
+                  ? () => bridge.post({ type: 'applySurgicalPatch' }) : undefined,
+                patchDisabled: !state.sourceHasChanges,
                 onOpen: () => bridge.openOriginalRtl(), onPreviewDiff: () => bridge.previewRtlChanges(),
               } : undefined}
               onCancel={(scanId) => {
@@ -1793,7 +1821,17 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
               {feedback.canvas?.error ?? feedback.layout?.error}
             </p>}
             <CanvasSearch open={searchOpen} language={language} nodes={state?.nodes ?? []} edges={displayedEdges}
-              onSelectNode={selectSearchNode} onSelectEdge={selectSearchEdge} onClose={() => setSearchOpen(false)} />
+              onSelectNode={selectSearchNode} onSelectEdge={selectSearchEdge} onReveal={(match) => {
+                if (match.category === 'NET') {
+                  const edge = displayedEdges.find(({ id }) => id === match.edgeId);
+                  const member = edge && structuredMembers(edge).find(({ connId }) => connId === match.connId);
+                  if (edge) reveal(member ? { ...edge, id: `${edge.id}/${member.connId}`, verilogLine: member.verilogLine ?? edge.verilogLine } : edge);
+                } else {
+                  const source = 'endpoint' in match ? pinsByEndpoint.get(match.endpoint)?.pin
+                    : state?.nodes.find(({ id }) => id === match.nodeId);
+                  if (source) reveal(source);
+                }
+              }} onClose={() => setSearchOpen(false)} />
           </TopToolbar>
           {hasLegend && (domainView && colorMode !== 'semantic' ?
             <SignalLegend mode={colorMode} domains={domainView.legend} language={language} activeFilter={domainFilter}
@@ -1806,14 +1844,15 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           onClick={() => { closePopovers(); setDiagnosticsOpen(!diagnosticsOpen); }} />}
         {diagnosticsOpen && <DiagnosticsDrawer issues={diagnostics} language={language}
           onFocus={(target) => focusDiagnostic(target, 'diagnostics')}
+          onReveal={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })}
           onClose={() => setDiagnosticsOpen(false)} />}
-        {signoffView === 'ioPadRing' && <IoPadRingDrawer report={state?.ioPadRing} topModule={state?.topModule ?? ''} language={language}
+        {signoffView === 'ioPadRing' && <Suspense fallback={null}><IoPadRingDrawer report={state?.ioPadRing} topModule={state?.topModule ?? ''} language={language}
           onClose={() => setSignoffView(undefined)} onExport={() => bridge.post({ type: 'exportPadWrapper' })}
           onFocusFor={(port) => {
             const endpoint = topPortEndpoint(port);
             const target = pinsByEndpoint.get(endpoint);
-            return target ? () => focusDiagnostic({ nodeId: target.node.id, endpoint }) : undefined;
-          }} />}
+            return target ? () => focusDiagnostic({ nodeId: target.node.id, endpoint }, 'ioPadRing') : undefined;
+          }} /></Suspense>}
         {(smokeRunning || sdcResult) && <div className="tapeout-toasts">
           {smokeRunning && <p className="tapeout-toast" role="status">{copy.smokeRunning}</p>}
           {sdcResult && <aside className="tapeout-toast tapeout-result" role="status">
@@ -1825,21 +1864,21 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           </aside>}
         </div>}
         {smokeResult && <SmokeSimModal result={smokeResult} language={language} onClose={() => setSmokeResult(undefined)} />}
-        {fsmCard && <FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)}
-          onRevealSource={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })} />}
-        {signoffView === 'clockResetTrees' && <ClockResetTreeDrawer report={state?.clockResetTrees} language={language}
+        {fsmCard && <Suspense fallback={null}><FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)}
+          onRevealSource={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })} /></Suspense>}
+        {signoffView === 'clockResetTrees' && <Suspense fallback={null}><ClockResetTreeDrawer report={state?.clockResetTrees} language={language}
           onFocusIp={(nodeId, endpoint) => {
             selectSearchNode(nodeId, endpoint);
             if (!readOnly && state?.nodes.some((node) => node.id === nodeId && node.kind === 'ip')) setSelectedIps(new Set([nodeId]));
           }}
-          onClose={() => setSignoffView(undefined)} />}
-        {signoffView === 'addressMapMatrix' && <AddressMapDrawer report={state?.addressMap} language={language}
-          onClose={() => setSignoffView(undefined)} />}
-        {signoffView === 'dftBroadcast' && <DftBroadcastModal pins={state?.dftPins} language={language} readOnly={readOnly}
+          onClose={() => setSignoffView(undefined)} /></Suspense>}
+        {signoffView === 'addressMapMatrix' && <Suspense fallback={null}><AddressMapDrawer report={state?.addressMap} language={language}
+          onClose={() => setSignoffView(undefined)} /></Suspense>}
+        {signoffView === 'dftBroadcast' && <Suspense fallback={null}><DftBroadcastModal pins={state?.dftPins} language={language} readOnly={readOnly}
           {...feedback.dft}
           onClose={() => setSignoffView(undefined)}
-          onBroadcast={(payload) => sendRequest('dft', { type: 'broadcastDft', payload }, () => setSignoffView(undefined))} />}
-        {signoffView === 'archDiff' && <ArchDiffDrawer language={language} diff={archDiff} gitRefs={gitRefs}
+          onBroadcast={(payload) => sendRequest('dft', { type: 'broadcastDft', payload }, () => setSignoffView(undefined))} /></Suspense>}
+        {signoffView === 'archDiff' && <Suspense fallback={null}><ArchDiffDrawer language={language} diff={archDiff} gitRefs={gitRefs}
           selectedRef={selectedGitRef} {...feedback.archDiff}
           onSelectRef={setSelectedGitRef}
           onCompare={(gitRef) => sendRequest('archDiff', { type: 'computeArchDiff', payload: { gitRef } })}
@@ -1853,7 +1892,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
               (netName && edge.netName === netName));
             if (wire) selectSearchEdge(wire.id);
           }}
-          onClose={() => setSignoffView(undefined)} />}
+          onClose={() => setSignoffView(undefined)} /></Suspense>}
         {!readOnly && selectedIpList.length >= 2 && <AlignBar count={selectedIpList.length} language={language}
           pending={feedback.layout?.pending} raised={hasSmartConnectBanner} onAction={alignSelectedIps} />}
         {syncInsert && !readOnly && <SyncInsertPopover wire={syncInsert.wire} crossing={syncInsert.crossing} language={language}
@@ -1861,11 +1900,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           {...feedback.syncInsert} onClose={() => setSyncInsert(undefined)} onInsert={(syncKind, target) =>
             sendRequest('syncInsert', { type: 'insertSynchronizer', payload: { ...(target ?? { netName: syncInsert.wire.netName,
               dstEndpoint: syncInsert.wire.targetEndpoint }), syncKind } }, () => setSyncInsert(undefined))} />}
-        {bitSlice && !readOnly && <BitSliceModal prompt={bitSlice} language={language} wires={sliceWires}
+        {bitSlice && !readOnly && <Suspense fallback={null}><BitSliceModal prompt={bitSlice} language={language} wires={sliceWires}
           sources={slicePins.filter(({ node, pin }) => pinBitRange(pin) && pinCanDrive(node.kind, pin)).map(({ pin }) => pin)}
           destinations={slicePins.filter(({ node, pin }) => pinBitRange(pin) && pinCanReceive(node.kind, pin)).map(({ pin }) => pin)}
           {...feedback.bitSlice} onClose={() => setBitSlice(undefined)} onApply={(payload) =>
-            sendRequest('bitSlice', { type: 'updateBitSlice', payload }, () => setBitSlice(undefined))} />}
+            sendRequest('bitSlice', { type: 'updateBitSlice', payload }, () => setBitSlice(undefined))} /></Suspense>}
         {crossTrace && <CrossTraceDrawer endpointOrNet={crossTrace.endpointOrNet} trace={crossTrace.result}
           language={language} onClose={closeCrossTrace} onJump={(hop) => { jumpingTrace.current = true; setTraceJump({ hop }); }} />}
         {bubbleResult && <div className="bubble-up-result" role={bubbleResult.ok ? 'status' : 'alert'}>
@@ -1929,13 +1968,13 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
               path: contextNode.sourceFile, line: contextNode.sourceLine ?? 1 });
           }}
           onClose={() => setCanvasMenu(undefined)} />}
-        {syncDiffOpen && <SyncDiffPanel key={context?.revision} diff={syncDiff} language={language} {...feedback.syncDiff}
+        {syncDiffOpen && <Suspense fallback={null}><SyncDiffPanel key={context?.revision} diff={syncDiff} language={language} {...feedback.syncDiff}
           onClose={() => setSyncDiffOpen(false)} onApply={readOnly ? undefined : (acceptRenames) => {
             sendRequest('syncDiff', { type: 'applySyncDiff', acceptRenames }, () => {
               setSyncDiff(undefined);
               setSyncDiffOpen(false);
             });
-          }} />}
+          }} /></Suspense>}
         {instanceEditor && editedInstance && !readOnly && <InstanceEditPopover node={editedInstance} language={language}
           x={canvasAnchor(root.current, instanceEditor.anchor).screenX} y={canvasAnchor(root.current, instanceEditor.anchor).screenY}
           existingNames={state?.nodes.filter((node) => node.kind === 'ip').map((node) => node.id) ?? []}
@@ -1970,8 +2009,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           onClose={() => setTiePrompt(undefined)}
           onApply={(message) => sendRequest('tie', message, () => setTiePrompt(undefined))} />}
       </main>
-      {bridge.preview && state && <CodePreview host={bridge.preview} state={state} language={language}
-        cursor={cursor} onCursor={(fileKind, line) => setCursor({ fileKind, line })} />}
+      {bridge.preview && state && <Suspense fallback={null}><CodePreview host={bridge.preview} state={state} language={language}
+        cursor={cursor} onCursor={(fileKind, line) => setCursor({ fileKind, line })} /></Suspense>}
     </div>
   );
 }

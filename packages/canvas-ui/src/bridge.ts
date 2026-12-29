@@ -1,4 +1,4 @@
-import { createPreviewHost, type PreviewHost } from './preview/host';
+import type { PreviewHost } from './preview/host';
 import type { ArchCrossingDiff, ArchDiffSummary, ArchInstanceDiff, ArchitectureDiffReport, ArchNetDiff, ArchTieOffDiff,
   ArchTopPortDiff, CanvasMessage, CrossHierarchyHop, CrossHierarchyTrace, DiffStatus, GitRefOption, HostMessage,
   SmokeSimResult } from './types';
@@ -10,7 +10,7 @@ type HostWindow = Window & { acquireVsCodeApi?: () => VSCodeApi };
 const inboundTypes = new Set<CanvasMessage['type']>(['state', 'cursorChanged', 'viewSymbol', 'widthMismatch', 'smartConnectResult',
   'verilatorResult', 'languageChanged', 'themeChanged', 'requestExportDiagram', 'requestExportReviewPack', 'openSearch',
   'openProgress', 'stitchPlan', 'instancePreview', 'operationResult', 'syncDiffResult', 'crossHierarchyTraceResult',
-  'bubbleUpResult', 'archDiffResult', 'smokeSimResult', 'sdcUpfResult']);
+  'bubbleUpResult', 'archDiffResult', 'smokeSimResult', 'sdcUpfResult', 'gitRefs']);
 
 type HostTraceHop = {
   level_path: string[]; instance_name?: string | null; port_name: string; net_name?: string;
@@ -142,18 +142,23 @@ function normalizeGitRefs(raw: any): GitRefOption[] | undefined {
 }
 
 export class HostBridge {
-  readonly preview?: PreviewHost;
+  preview?: PreviewHost;
+  readonly previewReady?: Promise<PreviewHost>;
   private readonly api?: VSCodeApi;
   private readonly subscribers = new Set<Receiver>();
 
   constructor(private readonly hostWindow: HostWindow = window) {
     this.api = hostWindow.acquireVsCodeApi?.();
-    if (!this.api) this.preview = createPreviewHost((message) => this.emit(message));
+    if (!this.api) {
+      this.previewReady = import('./preview/host').then(({ createPreviewHost }) =>
+        this.preview = createPreviewHost((message) => this.emit(message)));
+    }
   }
 
   post(message: HostMessage) {
     if (this.api) this.api.postMessage(message);
-    else this.preview?.receive(message);
+    else if (this.preview) this.preview.receive(message);
+    else void this.previewReady?.then((preview) => preview.receive(message));
   }
 
   openOriginalRtl() {

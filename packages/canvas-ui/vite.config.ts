@@ -5,12 +5,18 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   build: {
-    // Keep ELK and the client in one script for the webview's fixed asset contract.
+    cssCodeSplit: false,
     chunkSizeWarningLimit: 2000,
     rollupOptions: {
       output: {
         entryFileNames: 'assets/index.js',
-        assetFileNames: 'assets/[name][extname]',
+        chunkFileNames: 'assets/chunks/[name]-[hash].js',
+        manualChunks(id) {
+          if (id.includes('/node_modules/elkjs/')) return 'vendor-elk';
+          if (/[/]node_modules[/](?:react|react-dom|scheduler)[/]/.test(id)) return 'vendor-react';
+          if (id.includes('/node_modules/@xyflow/')) return 'vendor-flow';
+        },
+        assetFileNames: (asset) => asset.names.some((name) => name.endsWith('.css')) ? 'assets/index.css' : 'assets/[name][extname]',
       },
     },
   },
