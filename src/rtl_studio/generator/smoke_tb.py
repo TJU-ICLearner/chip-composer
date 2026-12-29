@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import asdict, dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
 from rtl_studio.checker.clock_reset_tree import build_clock_reset_trees
@@ -64,9 +65,20 @@ class SmokeSimResult:
     tb_path: str | None = None
     vcd_path: str | None = None
     duration_ms: int = 0
+    simulated_source_mode: str | None = None
+    simulated_source_sha256: str | None = None
+    simulated_source_path: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass(frozen=True)
+class SmokeSource:
+    path: Path
+    content: bytes
+    mode: str
+    sha256: str
 
 
 def _clock_periods(clocks: list[str], options: SmokeTbOptions) -> dict[str, int]:
@@ -293,13 +305,16 @@ def _run(command: list[str], directory: Path, deadline: float) -> subprocess.Com
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def _build_command(executable, project, files, paths, wrapper, options):
+def _build_command(executable, project, files, paths, wrapper, options, *, original=None):
     ordered = [Path(path).resolve() for path in project.ordered_rtl_files()]
-    sources = list(dict.fromkeys(path for path in ordered if path.suffix.lower() in {".sv", ".v"}))
+    sources = list(dict.fromkeys(
+        wrapper if path == original else path for path in ordered if path.suffix.lower() in {".sv", ".v"}
+    ))
     if wrapper not in sources:
         sources.append(wrapper)
     includes = dict.fromkeys([
         *(Path(path).resolve() for path in project.settings.include_paths),
+        *([original.parent] if original is not None else []),
         *(path.parent for path in [*ordered, wrapper]),
     ])
     return [
@@ -317,7 +332,7 @@ def _build_command(executable, project, files, paths, wrapper, options):
 
 def run_smoke_simulation(
     project: Project, *, work_dir: str | Path | None = None, wrapper_path: str | Path | None = None,
-    options: SmokeTbOptions | None = None, timeout_sec: int = 60,
+    source: SmokeSource | None = None, options: SmokeTbOptions | None = None, timeout_sec: int = 60,
 ) -> SmokeSimResult:
     """Build and run a temporary Verilator model.
 
@@ -333,6 +348,16 @@ def run_smoke_simulation(
     options = options or SmokeTbOptions()
     phase = "setup"
     try:
+        original = Path(project.original_rtl).resolve() if project.original_rtl else None
+        if source is not None:
+            original = source.path.resolve()
+            if source.mode not in {"original_exact", "surgical_patch"} or sha256(source.content).hexdigest() != source.sha256:
+                raise ValueError("The reviewed RTL does not match its source provenance")
+            result.simulated_source_mode = source.mode
+            result.simulated_source_sha256 = source.sha256
+            result.simulated_source_path = str(original)
+        elif original is not None and wrapper_path is None:
+            raise ValueError("Original-backed smoke simulation requires reviewed RTL bytes")
         executable = shutil.which("verilator")
         if not executable:
             result.summary = "Verilator not found in PATH"
@@ -350,17 +375,27 @@ def run_smoke_simulation(
         with tempfile.TemporaryDirectory(prefix="rtl-studio-smoke-") as temporary:
             directory = Path(temporary).resolve()
             paths = _write_files(files, directory)
-            if wrapper_path is None:
+            if source is not None:
+                wrapper = directory / (original.stem + (".sv" if original.suffix.lower() == ".svh" else ".v"
+                                                       if original.suffix.lower() == ".vh" else original.suffix))
+                wrapper.write_bytes(source.content)
+            elif wrapper_path is None:
                 generation = GenerationOptions.from_project(project)
                 generation.emit_header = False
                 wrapper = normalize_output_path(directory / files.top_module, generation.language)
                 wrapper.write_text(WrapperGenerator.generate(project, generation), encoding="utf-8")
+                result.simulated_source_mode = "clean_wrapper"
+                result.simulated_source_sha256 = sha256(wrapper.read_bytes()).hexdigest()
             else:
                 wrapper = Path(wrapper_path).resolve(strict=True)
+                result.simulated_source_mode = "explicit_wrapper"
+                result.simulated_source_sha256 = sha256(wrapper.read_bytes()).hexdigest()
+                result.simulated_source_path = str(wrapper)
 
             deadline = started + timeout_sec
             phase = "build"
-            build = _run(_build_command(executable, project, files, paths, wrapper, options), directory, deadline)
+            build = _run(_build_command(executable, project, files, paths, wrapper, options, original=original),
+                         directory, deadline)
             result.stdout, result.stderr = build.stdout, build.stderr
             result.exit_code = build.returncode
             if build.returncode:

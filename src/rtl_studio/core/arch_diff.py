@@ -588,9 +588,10 @@ def _is_unplanned_rdc(crossing: RdcCrossing) -> bool:
     return crossing.classification == "unplanned" and not crossing.waived
 
 
-def _diff_crossings(base_project: Project, head_project: Project) -> list[CrossingDiff]:
+def _diff_crossings(base_project: Project, head_project: Project, head_domains=None) -> list[CrossingDiff]:
     base_domains = analyze_domains(base_project)
-    head_domains = analyze_domains(head_project)
+    if head_domains is None:
+        head_domains = analyze_domains(head_project)
 
     base_cdc = {
         (c.source_endpoint, c.target_endpoint, c.source_domain, c.target_domain): c
@@ -656,6 +657,7 @@ def compute_architecture_diff(
     *,
     base_label: str = "base",
     head_label: str = "current",
+    head_domains=None,
 ) -> ArchitectureDiffReport:
     """Compare two in-memory Project graphs without mutating disk state."""
     instance_diffs, inst_statuses = _diff_instances(base_project, head_project)
@@ -664,7 +666,7 @@ def compute_architecture_diff(
     interface_diffs, iface_statuses = _diff_interfaces(base_project, head_project)
     tie_off_diffs = _diff_tie_offs(base_project, head_project)
     floating_diffs = _diff_floating_outputs(base_project, head_project)
-    crossing_diffs = _diff_crossings(base_project, head_project)
+    crossing_diffs = _diff_crossings(base_project, head_project, head_domains)
 
     node_statuses: dict[str, NodeEdgeStatus] = {**inst_statuses, **top_statuses}
     edge_statuses: dict[str, NodeEdgeStatus] = {**net_statuses, **iface_statuses}
@@ -839,6 +841,8 @@ def diff_spec_against_git_ref(
     git_ref: str = "HEAD",
     *,
     text_override: str | None = None,
+    head_project: Project | None = None,
+    head_domains=None,
 ) -> ArchitectureDiffReport:
     """Compare a working-tree spec file against its revision at git_ref without leaving temp files."""
     ref = _validate_git_ref(git_ref)
@@ -859,21 +863,23 @@ def diff_spec_against_git_ref(
     if show is None or show.returncode != 0:
         raise ValueError(f"Spec file {rel_path!r} does not exist at git ref {ref!r}")
 
-    from rtl_studio.server.yaml_spec import load_spec
+    from rtl_studio.server.yaml_spec import parse_spec
 
     try:
-        base_project = load_spec(spec, text_override=show.stdout).project
+        base_project = parse_spec(spec, show.stdout).project
     except (ValueError, FileNotFoundError, OSError) as exc:
         raise ValueError(f"Failed to load spec {rel_path!r} at git ref {ref!r}: {exc}") from None
 
-    try:
-        current_project = load_spec(spec, text_override=text_override).project
-    except (ValueError, FileNotFoundError, OSError) as exc:
-        raise ValueError(f"Failed to load current spec {spec.name!r}: {exc}") from None
+    if head_project is None:
+        try:
+            head_project = parse_spec(spec, text_override).project
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            raise ValueError(f"Failed to load current spec {spec.name!r}: {exc}") from None
 
     return compute_architecture_diff(
         base_project,
-        current_project,
+        head_project,
         base_label=ref,
         head_label="working",
+        head_domains=head_domains,
     )

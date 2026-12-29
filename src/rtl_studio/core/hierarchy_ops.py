@@ -6,7 +6,8 @@ import tempfile
 from collections import defaultdict, deque
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
-from itertools import chain, count
+from difflib import SequenceMatcher
+from itertools import accumulate, chain, count
 from pathlib import Path
 from threading import RLock
 from typing import Literal
@@ -18,9 +19,10 @@ from rtl_studio.core.models import PortDirection, PortInfo, WidthMapping, make_i
 from rtl_studio.core.naming import is_scope_name_available, sanitize_identifier
 from rtl_studio.core.project import Project
 from rtl_studio.generator.surgical_patch import (
-    PatchEdit, _Change, _Source, _index_source, _plan, _port_changes, _syntax_errors,
+    PatchEdit, _Change, _Source, _index_source, _plan, _port_changes, _port_name, _syntax_errors, _verify_semantics,
 )
 from rtl_studio.parser.reverse_import import reverse_import_top
+from rtl_studio.server.export_guard import checked_original
 from rtl_studio.server.protocol import instance_package
 from rtl_studio.server.yaml_spec import (
     dump_stitch_yaml, edit_stitch_yaml, find_sub_spec, load_spec,
@@ -117,11 +119,26 @@ class _Level:
 
 def _root_level(project, root_path=None):
     path = Path(root_path).resolve() if root_path is not None else project.path
+    if path is not None and path.suffix.lower() in {".sv", ".v", ".svh", ".vh"}:
+        return _Level(project, rtl=path.resolve(), handwritten=True)
+    if project.original_rtl:
+        source = Path(project.original_rtl).resolve()
+        lines = {}
+        if source.is_file():
+            parsed = _Source(source.read_bytes().decode("utf-8"), project.settings, path=source)
+            modules, _, _ = _index_source(parsed.tree)
+            top = next((module for module in modules if module.header.name.valueText == project.settings.top_module_name), None)
+            if top is not None:
+                for port in getattr(top.header.ports, "ports", ()):
+                    if isinstance(port, syntax.SyntaxNode):
+                        try:
+                            lines[_port_name(port)] = parsed.line(parsed.bounds(port)[0])
+                        except ValueError:
+                            continue
+        return _Level(project, spec=path, rtl=source, handwritten=True, port_lines=lines)
     if path is None:
         return _Level(project)
     path = Path(path).resolve()
-    if path.suffix.lower() in {".v", ".sv"}:
-        return _Level(project, rtl=path, handwritten=True)
     return _Level(project, spec=path, rtl=wrapper_path(project, base_dir=path.parent))
 
 
@@ -152,7 +169,8 @@ class _Hierarchy:
             if spec not in self.imports:
                 self.imports[spec] = load_spec(spec)
             loaded = self.imports[spec]
-            if wrapper_path(loaded.project) != source:
+            origin = loaded.project.original_rtl
+            if (Path(origin).resolve() if origin else wrapper_path(loaded.project)) != source:
                 spec = None
         identity = (spec or source, module.module_name, () if spec else overrides)
         ancestry = self.ancestors[level.path]
@@ -162,8 +180,9 @@ class _Hierarchy:
         self.ancestors[path] = ancestry | {identity}
         if spec is not None:
             return _Level(
-                loaded.project, path, spec, source,
-                port_lines={name: loaded.line_map.get(f"top_port:{name}") for name in loaded.project.top_ports},
+                loaded.project, path, spec, source, bool(loaded.project.original_rtl),
+                port_lines={name: (loaded.rtl_render.source_line_map if loaded.project.original_rtl else loaded.line_map)
+                            .get(f"top_port:{name}") for name in loaded.project.top_ports},
             )
         if not source.is_file():
             return None
@@ -236,7 +255,7 @@ class _Trace:
         is_top, owner, name = parse_endpoint_ref(ref)
         if is_top:
             module_name = level.module
-            source_file = str(level.spec or level.rtl) if level.spec or level.rtl else None
+            source_file = str(level.rtl if level.handwritten else level.spec or level.rtl) if level.spec or level.rtl else None
             line = level.port_lines.get(name)
         else:
             module_name = project.instances[owner].module_name
@@ -469,12 +488,12 @@ def _patch_handwritten(level, text, owner, pin_name, exposed, *, new_port):
             "add_top_port", port=exposed, wire_width=port.width, direction=port.direction.lower(),
             wire_type="logic signed" if port.signed else "logic",
         )
-        patch = _plan(text, [edit], settings.wrapper_language, settings)
+        patch = _plan(text, [edit], settings.wrapper_language, settings, path=level.rtl, verify=False)
         if not patch.ok:
             raise ValueError("; ".join(patch.unpatchable_reasons))
         text = patch.patched_text
 
-    source = _Source(text, settings)
+    source = _Source(text, settings, path=level.rtl)
     modules, _, instances = _index_source(source.tree)
     matches = [item for item in modules if item.header.name.valueText == level.module]
     if len(matches) != 1:
@@ -542,7 +561,7 @@ def _patch_handwritten(level, text, owner, pin_name, exposed, *, new_port):
     patched = source.data
     for change in sorted(changes, key=lambda item: item.start, reverse=True):
         patched = patched[:change.start] + change.text + patched[change.end:]
-    if _syntax_errors(_Source(patched.decode(), settings).tree) - _syntax_errors(source.tree):
+    if _syntax_errors(_Source(patched.decode(), settings, path=level.rtl).tree) - _syntax_errors(source.tree):
         raise ValueError(f"Exposing {owner}.{pin_name} introduced an RTL syntax error")
     return patched.decode()
 
@@ -638,13 +657,8 @@ class _FileEdits:
                 backup.unlink(missing_ok=True)
 
 
-def _render_level(level, files):
+def _stage_manifest(level, files):
     project = level.project
-    if not getattr(project, "lossless", True):
-        raise ValueError("Cannot regenerate a wrapper from a partial RTL import")
-    imported = {*project.ordered_rtl_files(), getattr(project, "original_rtl", "")}
-    if level.spec == level.rtl or str(level.rtl) in imported:
-        raise ValueError(f"Wrapper output would overwrite a project source: {level.rtl}")
     manifest = files.read(level.spec)
     if manifest is None:
         code = dump_stitch_yaml(project, base_dir=level.spec.parent)
@@ -657,7 +671,36 @@ def _render_level(level, files):
         loaded.project = project
         code = edit_stitch_yaml(loaded, original, before)
     files.set(level.spec, code)
+
+
+def _render_level(level, files):
+    project = level.project
+    if not getattr(project, "lossless", True):
+        raise ValueError("Cannot regenerate a wrapper from a partial RTL import")
+    imported = {*project.ordered_rtl_files(), project.original_rtl}
+    if level.spec == level.rtl or str(level.rtl) in imported:
+        raise ValueError(f"Wrapper output would overwrite a project source: {level.rtl}")
+    _stage_manifest(level, files)
     files.set(level.rtl, render_wrapper(project))
+
+
+def _verify_root_patch(level, edits):
+    root_edit = edits[level.rtl]
+    before = root_edit.before.splitlines(keepends=True)
+    after = root_edit.after.splitlines(keepends=True)
+    offsets = list(accumulate(map(len, before), initial=0))
+    changes = [
+        _Change(offsets[start], offsets[end], b"".join(after[new_start:new_end]), "Expose hierarchy port")
+        for tag, start, end, new_start, new_end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+        if tag != "equal"
+    ]
+    files = tuple(Path(path).resolve() for path in level.project.ordered_rtl_files())
+    original, patched = root_edit.before.decode(), root_edit.after.decode()
+    source = _Source(original, level.project.settings, path=level.rtl, files=files)
+    overrides = {path: edit.after.decode() for path, edit in edits.items() if path in files}
+    reasons = _verify_semantics(source, original, patched, changes, level.rtl, files, level.module, overrides=overrides)
+    if reasons:
+        raise ValueError("\n".join(reasons))
 
 
 def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_spec_path, *, persist=True,
@@ -667,7 +710,8 @@ def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_
     root = _root_level(deepcopy(root_project), root_spec_path)
     if root.spec is not None and root.project.path != root.spec:
         root.project.path = root.spec
-        root.rtl = wrapper_path(root.project)
+        if not root.handwritten:
+            root.rtl = wrapper_path(root.project)
     scope = root.label
     try:
         if not instance_path:
@@ -701,11 +745,16 @@ def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_
                 level, owner, child_port, top_port_name if depth == 0 else None,
             )
             if changed and persist and level.handwritten:
+                if level.project.original_rtl:
+                    declared = getattr(level.project, "_declared_original_rtl", level.project.original_rtl)
+                    checked_original(declared, level.project.original_rtl, spec_path=level.spec)
                 raw = files.read(level.rtl)
                 if raw is None:
                     raise ValueError(f"No writable RTL source for {level.module!r}")
                 edited = _patch_handwritten(level, raw.decode(), owner, child_port, name, new_port=name not in names_before)
                 files.set(level.rtl, edited)
+                if level.spec is not None:
+                    _stage_manifest(level, files)
                 action = "patch_rtl_port"
             elif changed and level.spec is not None and persist:
                 _render_level(level, files)
@@ -716,7 +765,10 @@ def _prepare_bubble(root_project, instance_path, port_name, top_port_name, root_
             ))
             child_port, child = name, level
         result.top_port_name = child_port
-        result.modified_files = [str(path) for path in files.changed()]
+        edits = files.changed()
+        if root.project.original_rtl and root.rtl in edits:
+            _verify_root_patch(root, edits)
+        result.modified_files = [str(path) for path in edits]
     except (OSError, ValueError) as error:
         result.conflicts.append(f"{scope}: {error}")
     return result, root.project, files

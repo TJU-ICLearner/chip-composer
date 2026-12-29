@@ -4,7 +4,7 @@
     "result": {
       "api": 1,
       "canvas": 2,
-      "methods": ["backend.capabilities", "project.applyStitch", "project.openSmart", "project.planStitch", "project.prepareSaveAs", "project.previewInstance", "workspace.inspectTargets"],
+      "methods": ["backend.capabilities", "project.applyStitch", "project.applySurgicalPatch", "project.openSmart", "project.planStitch", "project.prepareSaveAs", "project.previewInstance", "workspace.inspectTargets"],
       "pyslang": "<version>",
       "backendVersion": "<version>",
       "previewRtlChanges": true,
