@@ -84,11 +84,33 @@ export async function rejectExisting(path: string): Promise<void> {
   if (present) throw new Error(`Choose a new filename. ${basename(path)} already exists.`);
 }
 
+export async function nextAvailableProjectPath(directory: string, topModule: string): Promise<string> {
+  const stem = (topModule || "soc_top").trim() || "soc_top";
+  for (let index = 1; ; index++) {
+    const filename = index === 1 ? `${stem}.chip.yaml` : `${stem}.${index}.chip.yaml`;
+    const candidate = resolve(directory, filename);
+    const exists = await lstat(candidate).then(() => true, (error: unknown) => {
+      if (!isMissing(error)) throw error;
+      return false;
+    });
+    if (!exists) return candidate;
+  }
+}
+
+export function normalizeSaveAsUri(uri: vscode.Uri): vscode.Uri {
+  if (uri.scheme !== "file") return uri;
+  const path = uri.fsPath;
+  if (/\.(?:chip|soc|composer|stitch)\.yaml$/i.test(path) || /^soc_top\.yaml$/i.test(basename(path))) return uri;
+  if (/\.yaml$/i.test(path)) return vscode.Uri.file(path.replace(/\.yaml$/i, ".chip.yaml"));
+  return uri;
+}
+
 export async function saveDraftAs(
   uri: vscode.Uri,
   doc: Doc,
   prepare: (destination: string) => Promise<Snapshot & { outputPath: string }>,
 ): Promise<{ result: Snapshot & { outputPath: string }; destination: string }> {
+  uri = normalizeSaveAsUri(uri);
   if (uri.scheme !== "file" || !/\.(?:chip|soc|composer|stitch)\.yaml$/i.test(uri.fsPath)) {
     throw new Error("Choose a local .chip.yaml, .soc.yaml, .composer.yaml, or .stitch.yaml project filename.");
   }

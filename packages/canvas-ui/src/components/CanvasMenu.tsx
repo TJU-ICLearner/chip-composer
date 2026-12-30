@@ -5,16 +5,16 @@ import { useCanvasPopover } from './useCanvasPopover';
 
 const actions = {
   en: { add: 'Quick Add IP…', search: 'Search IP library…', edit: 'Edit Instance & Params', duplicate: 'Duplicate',
-    enter: 'Enter Sub-Layer', rtl: 'Open RTL', delete: 'Delete', confirm: 'Confirm Delete', empty: 'No matching IP packages' },
+    enter: 'Enter Sub-Layer', fsm: 'View FSM', rtl: 'Open RTL', delete: 'Delete', confirm: 'Confirm Delete', empty: 'No matching IP packages' },
   zh: { add: '快速添加 IP…', search: '搜索 IP 库…', edit: '编辑实例和参数', duplicate: '复制实例',
-    enter: '进入子层', rtl: '打开 RTL', delete: '删除', confirm: '确认删除', empty: '没有匹配的 IP 包' },
+    enter: '进入子层', fsm: '查看状态机', rtl: '打开 RTL', delete: '删除', confirm: '确认删除', empty: '没有匹配的 IP 包' },
 };
 
 export function CanvasMenu({ language, x, y, packages, node, pin, readOnly, pending, error, onAdd, onEdit,
-  onDuplicate, onEnter, onOpenRtl, onDelete, onClose, region, onGroup, onUngroup, onConnectSlice, onCrossTrace, onBubbleUp }: {
+  onDuplicate, onEnter, onOpenFsm, onOpenRtl, onDelete, onClose, region, onGroup, onUngroup, onConnectSlice, onCrossTrace, onBubbleUp }: {
   language: Language; x: number; y: number; packages: IpTreeEntry[]; node?: CanvasNode; region?: CanvasRegion; readOnly?: boolean;
   pending?: boolean; error?: string;
-  onAdd: (id: string) => void; onEdit: () => void; onDuplicate: () => void; onEnter: () => void;
+  onAdd: (id: string) => void; onEdit: () => void; onDuplicate: () => void; onEnter: () => void; onOpenFsm?: () => void;
   onOpenRtl: () => void; onDelete: () => void; onClose: () => void;
   onGroup?: (label: string) => void; onUngroup?: () => void;
   pin?: string; onConnectSlice?: () => void; onCrossTrace?: () => void; onBubbleUp?: () => void;
@@ -53,6 +53,7 @@ export function CanvasMenu({ language, x, y, packages, node, pin, readOnly, pend
       {!readOnly && <><button type="button" onClick={onEdit}>{copy.edit}</button>
         <button type="button" disabled={pending} onClick={onDuplicate}>{copy.duplicate}</button></>}
       {node.hasChildren && <button type="button" onClick={onEnter}>{copy.enter}</button>}
+      {Boolean(node.fsms?.length) && onOpenFsm && <button type="button" onClick={onOpenFsm}>{copy.fsm}</button>}
       {node.sourceFile && <button type="button" onClick={onOpenRtl}>{copy.rtl}</button>}
       {!readOnly && onGroup && <button type="button" disabled={pending} onClick={() => setGroupName('')}>{labels.groupRegion}</button>}
       {!readOnly && onUngroup && <button type="button" disabled={pending} onClick={onUngroup}>{labels.ungroupRegion}</button>}

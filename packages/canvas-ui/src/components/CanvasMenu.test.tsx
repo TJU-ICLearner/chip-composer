@@ -67,3 +67,29 @@ it('shows applicable IP card actions, confirms delete, and hides mutating action
   expect(screen.getByRole('button', { name: '打开 RTL' })).toBeTruthy();
   expect(screen.getByRole('alert').textContent).toBe('操作被拒绝');
 });
+
+it('v3.5.1 shows View FSM / 查看状态机 in CanvasMenu only when the IP node has FSMs', () => {
+  const gpio = acceptanceNodes().find((node) => node.id === 'u_gpio')!;
+  const onOpenFsm = vi.fn();
+  const actions = callbacks();
+  const { rerender } = render(
+    <CanvasMenu language="en" x={40} y={50} packages={packages} node={{ ...gpio, fsms: [] }} onOpenFsm={onOpenFsm} {...actions} />,
+  );
+  expect(screen.queryByRole('button', { name: 'View FSM' })).toBeNull();
+
+  const withFsm = {
+    ...gpio,
+    fsms: [{ fsmName: 'ctrl', stateVar: 'st', resetState: 'IDLE', states: ['IDLE'], transitions: [], issues: [] }],
+  };
+  rerender(
+    <CanvasMenu language="en" x={40} y={50} packages={packages} node={withFsm} readOnly onOpenFsm={onOpenFsm} {...actions} />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'View FSM' }));
+  expect(onOpenFsm).toHaveBeenCalledOnce();
+
+  rerender(
+    <CanvasMenu language="zh" x={40} y={50} packages={packages} node={withFsm} readOnly onOpenFsm={onOpenFsm} {...actions} />,
+  );
+  fireEvent.click(screen.getByRole('button', { name: '查看状态机' }));
+  expect(onOpenFsm).toHaveBeenCalledTimes(2);
+});

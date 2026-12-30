@@ -387,7 +387,7 @@ def _inspect_hierarchy(filePath, instancePath, text=None, bundleBuses=True):
     if sub_spec is not None:
         return _hierarchy_result(load_stitch_yaml(sub_spec), breadcrumb, "editable", bundleBuses)
     target = breadcrumb[-1]
-    project, report = reverse_import_top(inputs.files, target["module"], **inputs.options)
+    project, report = reverse_import_top(inputs.files, target["module"], smart_open=True, **inputs.options)
     loaded = load_rtl_preview(project, target["sourceFile"], inputs.files, warnings=report.warnings, **inputs.options)
     return _hierarchy_result(loaded, breadcrumb, "readonly_rtl", bundleBuses)
 
@@ -645,7 +645,7 @@ def _promote_sub_project(filePath, instancePath, text=None, bundleBuses=True):
         module = target["module"]
         suffix = ".chip.yaml" if root.yaml_path.name.lower().endswith(".chip.yaml") else ".soc.yaml"
         sub_spec = source.with_name(f"{module}{suffix}")
-        project, _ = reverse_import_top(inputs.files, module, **inputs.options)
+        project, _ = reverse_import_top(inputs.files, module, smart_open=True, **inputs.options)
         project.path = sub_spec
         project.original_rtl = str(source)
         output = wrapper_path(project)
@@ -1111,6 +1111,7 @@ def _surgical_patch(filePath, originalRtl, text=None, oldText=None, bundleBuses=
             old_project, _ = reverse_import_top(
                 [*files, wrapper], new_project.settings.top_module_name,
                 include_paths=includes, defines=new_project.settings.defines,
+                smart_open=bool(getattr(new_project, "allow_mixed_timescales", False)),
             )
     result = apply_project_surgical_patch(originalRtl, old_project, new_project)
     return {
@@ -1399,6 +1400,7 @@ def _sync_from_wrapper(filePath, wrapperText, text=None, bundleBuses=True):
                 imported, report = reverse_import_top(
                     [*files, wrapper], project.settings.top_module_name, include_paths=includes,
                     defines=project.settings.defines,
+                    smart_open=bool(getattr(project, "allow_mixed_timescales", False)),
                 )
             except ValueError as error:
                 raise ValueError(f"Cannot sync wrapper: {error}") from error
@@ -1575,7 +1577,7 @@ def _reverse(sources, topModule, outputYamlPath, bundleBuses=True):
     if not isinstance(sources, list) or not sources:
         raise ValueError("sources must be a nonempty list of paths")
     files, options, warnings = collect_source_inputs(sources)
-    project, report = reverse_import_top(files, topModule, **options)
+    project, report = reverse_import_top(files, topModule, smart_open=True, **options)
     report.warnings.extend(warnings)
     target, = checked_destinations([outputYamlPath], protected=[*files, *sources, *project.source_fingerprints],
                                    label="YAML output")

@@ -5,7 +5,8 @@ const { join } = require("node:path");
 const { test } = require("node:test");
 const { requireWithVscode, vscode } = require("./vscodeStub");
 const {
-  assertManagedOutput, logicalDraftPath, PREVIEW_SCHEME, PreviewStore, readOutput, rejectExisting, sameContext, saveDraftAs,
+  assertManagedOutput, logicalDraftPath, nextAvailableProjectPath, normalizeSaveAsUri, PREVIEW_SCHEME, PreviewStore,
+  readOutput, rejectExisting, sameContext, saveDraftAs,
 } = requireWithVscode("../out/sessionStore");
 
 test("PreviewStore serves virtual documents and fires onDidChange only when text changes", (t) => {
@@ -126,4 +127,21 @@ test("readOutput and assertManagedOutput reject symlinks, hardlinks, and externa
   // Hardlink (nlink > 1) rejected
   await link(managedPath, hardPath);
   await assert.rejects(readOutput(managedPath), /no aliases/);
+});
+
+test("v3.5.1 nextAvailableProjectPath avoids existing files and normalizeSaveAsUri upgrades bare .yaml to .chip.yaml", async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "chip-composer-nextpath-")));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  assert.equal(await nextAvailableProjectPath(dir, "apb_wdt_asild"), join(dir, "apb_wdt_asild.chip.yaml"));
+  await writeFile(join(dir, "apb_wdt_asild.chip.yaml"), "top: apb_wdt_asild\n");
+  assert.equal(await nextAvailableProjectPath(dir, "apb_wdt_asild"), join(dir, "apb_wdt_asild.2.chip.yaml"));
+  await writeFile(join(dir, "apb_wdt_asild.2.chip.yaml"), "top: apb_wdt_asild\n");
+  assert.equal(await nextAvailableProjectPath(dir, "apb_wdt_asild"), join(dir, "apb_wdt_asild.3.chip.yaml"));
+
+  assert.equal(normalizeSaveAsUri(vscode.Uri.file(join(dir, "my_wdt.yaml"))).fsPath, join(dir, "my_wdt.chip.yaml"));
+  assert.equal(normalizeSaveAsUri(vscode.Uri.file(join(dir, "my_wdt.chip.yaml"))).fsPath, join(dir, "my_wdt.chip.yaml"));
+  assert.equal(normalizeSaveAsUri(vscode.Uri.file(join(dir, "my_wdt.soc.yaml"))).fsPath, join(dir, "my_wdt.soc.yaml"));
+  assert.equal(normalizeSaveAsUri(vscode.Uri.file(join(dir, "soc_top.yaml"))).fsPath, join(dir, "soc_top.yaml"));
+  assert.equal(normalizeSaveAsUri(vscode.Uri.file(join(dir, "bad.sv"))).fsPath, join(dir, "bad.sv"));
 });

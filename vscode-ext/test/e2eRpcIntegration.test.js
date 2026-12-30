@@ -1148,7 +1148,7 @@ test("v3.5.0 real Python RPC previews and applies a source-backed patch with SHA
   });
 
   const caps = await rpc.request("backend.capabilities", {});
-  assert.equal(caps.backendVersion, "3.5.0");
+  assert.equal(caps.backendVersion, "3.5.1");
   assert.ok(caps.methods.includes("project.previewRtlChanges"));
   assert.ok(caps.methods.includes("project.applySurgicalPatch"));
   assert.equal(caps.previewRtlChanges, true);

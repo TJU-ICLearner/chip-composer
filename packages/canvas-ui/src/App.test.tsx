@@ -1288,3 +1288,71 @@ it('keeps a surgical project editable and posts the opt-in patch action', () => 
   expect(screen.queryByRole('button', { name: 'Smart Connect' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Apply Patch to Original RTL' })).toBeNull();
 });
+
+it('v3.5.1 keeps pointerEvents all on read-only nodes, supports View FSM in context menu, and hides Save As in sub-hierarchy', async () => {
+  const { container, push, postMessage } = connectedCanvas();
+  const { state } = acceptanceState([], false);
+  const ip = state.nodes.find((node) => node.kind === 'ip')!;
+  ip.hasChildren = true;
+  ip.childCount = 3;
+  ip.fsms = [{
+    fsmName: 'ctrl_fsm',
+    stateVar: 'state_q',
+    resetState: 'IDLE',
+    sourceFile: '/design/ctrl.v',
+    line: 20,
+    states: ['IDLE', 'RUN'],
+    transitions: [{ src: 'IDLE', dst: 'RUN', condition: 'go', line: 28 }],
+    issues: [],
+  }];
+  push({
+    type: 'state',
+    state,
+    ctx: { sessionId: 's-ro', revision: 1, instancePath: [] },
+    mode: 'inspect',
+    editMode: 'readonly',
+    language: 'zh',
+    canSaveDraft: true,
+  });
+
+  await waitFor(() => expect(container.querySelectorAll('.react-flow__node').length).toBeGreaterThan(0));
+  for (const nodeEl of container.querySelectorAll<HTMLElement>('.react-flow__node')) {
+    expect(nodeEl.style.pointerEvents).toBe('all');
+  }
+
+  // Right-clicking IP card in read-only inspect mode shows 查看状态机 and opens FsmDrawer
+  const ipNodeEl = container.querySelector<HTMLElement>(`.react-flow__node[data-id="${ip.id}"]`)!;
+  fireEvent.contextMenu(ipNodeEl, { clientX: 120, clientY: 120 });
+  const fsmMenuBtn = await screen.findByRole('button', { name: '查看状态机' });
+  fireEvent.click(fsmMenuBtn);
+  expect(await screen.findByRole('heading', { name: '状态机 FSM' })).toBeTruthy();
+
+  // Clicking enter button in read-only inspect mode posts drillDown
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+  fireEvent.click(ipNodeEl.querySelector('.ip-enter')!);
+  expect(postMessage).toHaveBeenCalledWith({ type: 'drillDown', instance: ip.id, module: ip.subtitle });
+
+  // Drilled-down readonly_rtl sub-hierarchy hides greyed-out 另存为 .chip.yaml in SmartOpenBar
+  push({
+    type: 'state',
+    state: {
+      ...state,
+      hierarchyContext: {
+        mode: 'readonly_rtl',
+        canPromoteEditable: true,
+        rtlFile: '/design/ctrl.v',
+        breadcrumb: [
+          { instance: 'top', module: 'top', sourceFile: '/design/top.v', specPath: '/design/top.chip.yaml' },
+          { instance: ip.id, module: ip.subtitle, sourceFile: '/design/ctrl.v', specPath: '' },
+        ],
+      },
+    },
+    ctx: { sessionId: 's-ro', revision: 2, instancePath: [ip.id] },
+    mode: 'inspect',
+    editMode: 'readonly',
+    language: 'zh',
+    canSaveDraft: false,
+  });
+  expect(screen.queryByRole('button', { name: '另存为 .chip.yaml' })).toBeNull();
+  expect(screen.getByRole('navigation', { name: '画布层级' })).toBeTruthy();
+});

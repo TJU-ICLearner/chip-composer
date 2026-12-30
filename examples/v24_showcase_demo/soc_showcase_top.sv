@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Acme SoC Labs
 // Author      : SoC Integration Team
 // Top Module  : soc_showcase_top (SystemVerilog)
-// Generator   : SoC Composer (rtl-studio v3.5.0)
+// Generator   : SoC Composer (rtl-studio v3.5.1)
 // ============================================================
 // verilator lint_off PINCONNECTEMPTY
 

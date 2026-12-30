@@ -133,7 +133,7 @@ def cli(*args, cwd):
 
 def test_cli_version_doctor_example_and_drc(tmp_path):
     result = cli("--version", cwd=tmp_path)
-    assert result.returncode == 0 and result.stdout.strip() == "3.5.0"
+    assert result.returncode == 0 and result.stdout.strip() == "3.5.1"
     result = cli("doctor", "--json", cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     doctor = json.loads(result.stdout)

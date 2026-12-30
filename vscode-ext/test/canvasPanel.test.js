@@ -1870,3 +1870,33 @@ test("confirms a surgical patch and checks the original SHA-256 again before app
   await panel.applySurgicalPatch();
   assert.equal(await readFile(originalRtlPath, "utf8"), preview.proposedText);
 });
+
+test("v3.5.1 Save As picks non-colliding default filename, normalizes bare .yaml, and surfaces failures via error toast", async (t) => {
+  const { panel, posts, yamlPath } = await sourceWorkbench(t);
+  const dir = dirname(yamlPath);
+  const existingDefault = join(dir, "apb_wdt_asild.chip.yaml");
+  await writeFile(existingDefault, "top: old\n");
+
+  const shownErrors = [];
+  vscode.window.showErrorMessage = async (msg) => { shownErrors.push(msg); };
+
+  // 1. Failing saveDraft via versioned webview request MUST show an error toast (never silently swallow).
+  vscode.window.showSaveDialog = async ({ defaultUri }) => {
+    assert.equal(defaultUri.fsPath, join(dir, "apb_wdt_asild.2.chip.yaml"));
+    return vscode.Uri.file(existingDefault);
+  };
+  const currentCtx = panel.context;
+  panel.receive({ type: "saveDraft", ctx: currentCtx, requestId: "req-save-fail" });
+  const failReply = await waitForOperation(posts, "req-save-fail");
+  assert.equal(failReply.ok, false);
+  assert.equal(shownErrors.length, 1);
+  assert.match(shownErrors[0], /already exists/);
+
+  // 2. Picking a bare .yaml filename normalizes to .chip.yaml and succeeds cleanly.
+  vscode.window.showSaveDialog = async () => vscode.Uri.file(join(dir, "fresh_top.yaml"));
+  panel.receive({ type: "saveDraft", ctx: panel.context, requestId: "req-save-norm" });
+  const okReply = await waitForOperation(posts, "req-save-norm");
+  assert.equal(okReply.ok, true);
+  assert.match(await readFile(join(dir, "fresh_top.chip.yaml"), "utf8"), /original_rtl: handwritten\.v/);
+  assert.equal(posts.findLast(({ type }) => type === "state").mode, "existing");
+});

@@ -218,3 +218,38 @@ it('renders Tie and NC stubs at their sockets and keeps quick actions on editabl
   expect(floatingRow.getByText('⊘ NC').closest('.port-stub')?.tagName).toBe('SPAN');
   expect(screen.queryByRole('button', { name: /⊥|⊘|Promote/ })).toBeNull();
 });
+
+it('v3.5.1 supports double-click drill-down and FSM opening in IpSummary LOD mode', () => {
+  const card = acceptanceNodes().find(({ id }) => id === 'u_gpio')!;
+  card.hasChildren = true;
+  card.childCount = 4;
+  card.fsms = [{
+    fsmName: 'gpio_fsm', stateVar: 'st_q', resetState: 'IDLE', sourceFile: 'gpio.v', line: 10,
+    states: ['IDLE', 'BUSY'], transitions: [], issues: [],
+  }];
+  const onDrillDown = vi.fn();
+  const onOpenFsm = vi.fn();
+  const props: NodeProps<IpFlowNode> = {
+    id: card.id, type: 'ipNode', selected: false, dragging: false, zIndex: 0, selectable: false, deletable: false,
+    draggable: false, isConnectable: false, positionAbsoluteX: 0, positionAbsoluteY: 0,
+    data: { card, open: new Set(), synced: new Set(), language: 'zh', readOnly: true,
+      onReveal: vi.fn(), onPromote: vi.fn(), onToggle: vi.fn(), onRevealRtl: vi.fn(),
+      onEditTieOff: vi.fn(), onSetFloating: vi.fn(), onDrillDown, onOpenFsm },
+  };
+  let setZoom!: (zoom: number) => void;
+  function Harness() {
+    const store = useStoreApi();
+    setZoom = (zoom) => store.setState({ transform: [0, 0, zoom] });
+    return <IpNode {...props} />;
+  }
+  const { container } = render(<ReactFlowProvider><Harness /></ReactFlowProvider>);
+  act(() => setZoom(0.3));
+  const summary = container.querySelector('.ip-summary')!;
+  expect(summary).toBeTruthy();
+
+  fireEvent.doubleClick(summary.querySelector('.ip-header')!);
+  expect(onDrillDown).toHaveBeenCalledExactlyOnceWith(card.id, card.subtitle);
+
+  fireEvent.click(summary.querySelector('.ip-fsm')!);
+  expect(onOpenFsm).toHaveBeenCalledOnce();
+});

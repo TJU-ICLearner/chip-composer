@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { Background, ConnectionMode, getViewportForBounds, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow, useStore, useStoreApi,
   type Connection, type OnConnectEnd, type OnConnectStart, type OnNodesChange, type Viewport } from '@xyflow/react';
 import type { HostBridge } from './bridge';
@@ -17,6 +17,7 @@ import { EdgeActionMenu } from './components/EdgeActionMenu';
 import { GlueConcatDialog } from './components/GlueConcatDialog';
 import { InstanceEditPopover } from './components/InstanceEditPopover';
 import { IpNode, type IpFlowNode } from './components/IpNode';
+import { LazyBoundary } from './components/LazyBoundary';
 import { RegionNode, type RegionFlowNode } from './components/RegionNode';
 import { SignalLegend } from './components/SignalLegend';
 import { SmartConnectBanner } from './components/SmartConnectBanner';
@@ -959,7 +960,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
   const nodes = graphNodes.flatMap<FlowNode>((card) => {
     const position = nodePosition(card.id, layout, moved);
     if (!position || regionView.hidden.has(card.id)) return [];
-    const node = { id: card.id, position, selectable: false,
+    const node = { id: card.id, position, selectable: false, style: { pointerEvents: 'all' as const },
       className: focusedTarget && 'nodeId' in focusedTarget && focusedTargetId === card.id ? 'canvas-node-focus' : undefined,
       measured: Object.hasOwn(measured, card.id) ? measured[card.id] : undefined };
     const data: CanvasNodeData = {
@@ -1690,6 +1691,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             }
           }}
           nodesConnectable={!readOnly} nodesDraggable={!readOnly} nodesFocusable={false} deleteKeyCode={null}
+          onNodeClick={() => {}}
           multiSelectionKeyCode={['Meta', 'Control', 'Shift']}
           connectionMode={ConnectionMode.Loose} minZoom={minZoom} maxZoom={2.25}
           isValidConnection={(connection) => Boolean(!readOnly && state &&
@@ -1777,7 +1779,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
             onTheme={(next) => { setTheme(next); bridge.post({ type: 'toggleTheme', theme: next }); }}
             onOpenYaml={readOnly ? undefined : () => bridge.post({ type: 'openYaml' })}
             onLanguage={(next) => { setLanguage(next); bridge.post({ type: 'toggleLanguage', language: next }); }}>
-            <SmartOpenBar progress={openProgress} mode={mode} issues={state?.issues} language={language}
+            <SmartOpenBar progress={openProgress} mode={hierarchy && hierarchy.breadcrumb.length > 1 ? undefined : mode} issues={state?.issues} language={language}
               pending={feedback.open?.pending} error={feedback.open?.error} editMode={editMode}
               canSaveDraft={canSaveDraft} rtlChanged={rtlChanged}
               onReload={() => bridge.post({ type: 'reloadRtl' })}
@@ -1846,13 +1848,13 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           onFocus={(target) => focusDiagnostic(target, 'diagnostics')}
           onReveal={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })}
           onClose={() => setDiagnosticsOpen(false)} />}
-        {signoffView === 'ioPadRing' && <Suspense fallback={null}><IoPadRingDrawer report={state?.ioPadRing} topModule={state?.topModule ?? ''} language={language}
+        {signoffView === 'ioPadRing' && <LazyBoundary language={language} resetKey="ioPadRing" onClose={() => setSignoffView(undefined)}><IoPadRingDrawer report={state?.ioPadRing} topModule={state?.topModule ?? ''} language={language}
           onClose={() => setSignoffView(undefined)} onExport={() => bridge.post({ type: 'exportPadWrapper' })}
           onFocusFor={(port) => {
             const endpoint = topPortEndpoint(port);
             const target = pinsByEndpoint.get(endpoint);
             return target ? () => focusDiagnostic({ nodeId: target.node.id, endpoint }, 'ioPadRing') : undefined;
-          }} /></Suspense>}
+          }} /></LazyBoundary>}
         {(smokeRunning || sdcResult) && <div className="tapeout-toasts">
           {smokeRunning && <p className="tapeout-toast" role="status">{copy.smokeRunning}</p>}
           {sdcResult && <aside className="tapeout-toast tapeout-result" role="status">
@@ -1864,21 +1866,21 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           </aside>}
         </div>}
         {smokeResult && <SmokeSimModal result={smokeResult} language={language} onClose={() => setSmokeResult(undefined)} />}
-        {fsmCard && <Suspense fallback={null}><FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)}
-          onRevealSource={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })} /></Suspense>}
-        {signoffView === 'clockResetTrees' && <Suspense fallback={null}><ClockResetTreeDrawer report={state?.clockResetTrees} language={language}
+        {fsmCard && <LazyBoundary language={language} resetKey={fsmCard.id} onClose={() => setFsmNodeId(undefined)}><FsmDrawer key={fsmCard.id} card={fsmCard} language={language} onClose={() => setFsmNodeId(undefined)}
+          onRevealSource={(path, line) => bridge.post({ type: 'revealSource', file: 'rtl', path, line })} /></LazyBoundary>}
+        {signoffView === 'clockResetTrees' && <LazyBoundary language={language} resetKey="clockResetTrees" onClose={() => setSignoffView(undefined)}><ClockResetTreeDrawer report={state?.clockResetTrees} language={language}
           onFocusIp={(nodeId, endpoint) => {
             selectSearchNode(nodeId, endpoint);
             if (!readOnly && state?.nodes.some((node) => node.id === nodeId && node.kind === 'ip')) setSelectedIps(new Set([nodeId]));
           }}
-          onClose={() => setSignoffView(undefined)} /></Suspense>}
-        {signoffView === 'addressMapMatrix' && <Suspense fallback={null}><AddressMapDrawer report={state?.addressMap} language={language}
-          onClose={() => setSignoffView(undefined)} /></Suspense>}
-        {signoffView === 'dftBroadcast' && <Suspense fallback={null}><DftBroadcastModal pins={state?.dftPins} language={language} readOnly={readOnly}
+          onClose={() => setSignoffView(undefined)} /></LazyBoundary>}
+        {signoffView === 'addressMapMatrix' && <LazyBoundary language={language} resetKey="addressMapMatrix" onClose={() => setSignoffView(undefined)}><AddressMapDrawer report={state?.addressMap} language={language}
+          onClose={() => setSignoffView(undefined)} /></LazyBoundary>}
+        {signoffView === 'dftBroadcast' && <LazyBoundary language={language} resetKey="dftBroadcast" onClose={() => setSignoffView(undefined)}><DftBroadcastModal pins={state?.dftPins} language={language} readOnly={readOnly}
           {...feedback.dft}
           onClose={() => setSignoffView(undefined)}
-          onBroadcast={(payload) => sendRequest('dft', { type: 'broadcastDft', payload }, () => setSignoffView(undefined))} /></Suspense>}
-        {signoffView === 'archDiff' && <Suspense fallback={null}><ArchDiffDrawer language={language} diff={archDiff} gitRefs={gitRefs}
+          onBroadcast={(payload) => sendRequest('dft', { type: 'broadcastDft', payload }, () => setSignoffView(undefined))} /></LazyBoundary>}
+        {signoffView === 'archDiff' && <LazyBoundary language={language} resetKey="archDiff" onClose={() => setSignoffView(undefined)}><ArchDiffDrawer language={language} diff={archDiff} gitRefs={gitRefs}
           selectedRef={selectedGitRef} {...feedback.archDiff}
           onSelectRef={setSelectedGitRef}
           onCompare={(gitRef) => sendRequest('archDiff', { type: 'computeArchDiff', payload: { gitRef } })}
@@ -1892,7 +1894,7 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
               (netName && edge.netName === netName));
             if (wire) selectSearchEdge(wire.id);
           }}
-          onClose={() => setSignoffView(undefined)} /></Suspense>}
+          onClose={() => setSignoffView(undefined)} /></LazyBoundary>}
         {!readOnly && selectedIpList.length >= 2 && <AlignBar count={selectedIpList.length} language={language}
           pending={feedback.layout?.pending} raised={hasSmartConnectBanner} onAction={alignSelectedIps} />}
         {syncInsert && !readOnly && <SyncInsertPopover wire={syncInsert.wire} crossing={syncInsert.crossing} language={language}
@@ -1900,11 +1902,11 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           {...feedback.syncInsert} onClose={() => setSyncInsert(undefined)} onInsert={(syncKind, target) =>
             sendRequest('syncInsert', { type: 'insertSynchronizer', payload: { ...(target ?? { netName: syncInsert.wire.netName,
               dstEndpoint: syncInsert.wire.targetEndpoint }), syncKind } }, () => setSyncInsert(undefined))} />}
-        {bitSlice && !readOnly && <Suspense fallback={null}><BitSliceModal prompt={bitSlice} language={language} wires={sliceWires}
+        {bitSlice && !readOnly && <LazyBoundary language={language} resetKey="bitSlice" onClose={() => setBitSlice(undefined)}><BitSliceModal prompt={bitSlice} language={language} wires={sliceWires}
           sources={slicePins.filter(({ node, pin }) => pinBitRange(pin) && pinCanDrive(node.kind, pin)).map(({ pin }) => pin)}
           destinations={slicePins.filter(({ node, pin }) => pinBitRange(pin) && pinCanReceive(node.kind, pin)).map(({ pin }) => pin)}
           {...feedback.bitSlice} onClose={() => setBitSlice(undefined)} onApply={(payload) =>
-            sendRequest('bitSlice', { type: 'updateBitSlice', payload }, () => setBitSlice(undefined))} /></Suspense>}
+            sendRequest('bitSlice', { type: 'updateBitSlice', payload }, () => setBitSlice(undefined))} /></LazyBoundary>}
         {crossTrace && <CrossTraceDrawer endpointOrNet={crossTrace.endpointOrNet} trace={crossTrace.result}
           language={language} onClose={closeCrossTrace} onJump={(hop) => { jumpingTrace.current = true; setTraceJump({ hop }); }} />}
         {bubbleResult && <div className="bubble-up-result" role={bubbleResult.ok ? 'status' : 'alert'}>
@@ -1963,18 +1965,19 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           onDelete={() => contextNode && sendRequest('context', { type: 'removeInstance', instanceName: contextNode.id },
             () => setCanvasMenu(undefined))}
           onEnter={() => { if (contextNode) enterModule(contextNode.id, contextNode.subtitle); }}
+          onOpenFsm={contextNode?.fsms?.length ? () => { closePopovers(); setFsmNodeId(contextNode.id); } : undefined}
           onOpenRtl={() => {
             if (contextNode?.sourceFile) bridge.post({ type: 'revealSource', file: 'rtl',
               path: contextNode.sourceFile, line: contextNode.sourceLine ?? 1 });
           }}
           onClose={() => setCanvasMenu(undefined)} />}
-        {syncDiffOpen && <Suspense fallback={null}><SyncDiffPanel key={context?.revision} diff={syncDiff} language={language} {...feedback.syncDiff}
+        {syncDiffOpen && <LazyBoundary language={language} resetKey={context?.revision ?? 'syncDiff'} onClose={() => setSyncDiffOpen(false)}><SyncDiffPanel key={context?.revision} diff={syncDiff} language={language} {...feedback.syncDiff}
           onClose={() => setSyncDiffOpen(false)} onApply={readOnly ? undefined : (acceptRenames) => {
             sendRequest('syncDiff', { type: 'applySyncDiff', acceptRenames }, () => {
               setSyncDiff(undefined);
               setSyncDiffOpen(false);
             });
-          }} /></Suspense>}
+          }} /></LazyBoundary>}
         {instanceEditor && editedInstance && !readOnly && <InstanceEditPopover node={editedInstance} language={language}
           x={canvasAnchor(root.current, instanceEditor.anchor).screenX} y={canvasAnchor(root.current, instanceEditor.anchor).screenY}
           existingNames={state?.nodes.filter((node) => node.kind === 'ip').map((node) => node.id) ?? []}
@@ -2009,8 +2012,8 @@ function Canvas({ bridge }: { bridge: HostBridge }) {
           onClose={() => setTiePrompt(undefined)}
           onApply={(message) => sendRequest('tie', message, () => setTiePrompt(undefined))} />}
       </main>
-      {bridge.preview && state && <Suspense fallback={null}><CodePreview host={bridge.preview} state={state} language={language}
-        cursor={cursor} onCursor={(fileKind, line) => setCursor({ fileKind, line })} /></Suspense>}
+      {bridge.preview && state && <LazyBoundary language={language} resetKey="codePreview"><CodePreview host={bridge.preview} state={state} language={language}
+        cursor={cursor} onCursor={(fileKind, line) => setCursor({ fileKind, line })} /></LazyBoundary>}
     </div>
   );
 }

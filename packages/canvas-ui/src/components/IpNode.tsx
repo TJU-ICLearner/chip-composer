@@ -162,6 +162,13 @@ function PinRow({ pin, group, data, reorder }: PinProps) {
 const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps<IpFlowNode>, 'id' | 'data' | 'selected'>) {
   const { card, language, open, cdcCount = 0 } = data;
   const copy = strings(language);
+  const canDrillDown = card.kind === 'ip' && card.hasChildren === true && Boolean(data.onDrillDown);
+  const revealTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLayoutEffect(() => () => clearTimeout(revealTimer.current), [id]);
+  const enter = () => {
+    clearTimeout(revealTimer.current);
+    data.onDrillDown?.(card.id, card.subtitle);
+  };
   const { stubs, headerHeight, ports, interfaces, errors, warnings } = useMemo(() => {
     const { stubs, headerHeight } = ipSummaryGeometry(card, open);
     const stubIds = new Set([...stubs.left, ...stubs.right].map(({ pin }) => pin.endpoint));
@@ -187,8 +194,17 @@ const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps
     data-power-colored={Boolean(data.powerColor) || undefined} data-power-match={data.powerMatch}
     style={data.powerColor ? { '--power-domain': data.powerColor } as CSSProperties : undefined}
     data-synced={data.synced.has(id)} data-highlighted={data.highlighted?.has(id)} data-health={health(errors > 0, warnings + cdcCount > 0)}>
-    <div className="ip-header" style={{ height: headerHeight }}>
-      <button type="button" className="ip-heading nodrag" aria-label={`${card.title} ${card.subtitle}`} onClick={() => data.onReveal(card)}>
+    <div className="ip-header nopan" style={{ height: headerHeight }} onDoubleClick={canDrillDown ? (event) => {
+      event.stopPropagation();
+      if (event.target instanceof Element && event.target.closest('.ip-enter, .ip-fsm')) return;
+      enter();
+    } : undefined}>
+      <button type="button" className="ip-heading nodrag" aria-label={`${card.title} ${card.subtitle}`} onClick={(event) => {
+        if (!canDrillDown || event.detail === 0) data.onReveal(card);
+        else if (event.detail === 1) {
+          revealTimer.current = setTimeout(() => data.onReveal(card), 500);
+        }
+      }}>
         <span className="ip-heading-text"><strong title={card.title}>{card.title}</strong>
           <span className="ip-module" title={card.subtitle}>{card.subtitle}</span></span>
       </button>
@@ -201,9 +217,9 @@ const IpSummary = memo(function IpSummary({ id, data, selected }: Pick<NodeProps
           {[errors > 0 && `⛔ ${errors}`, warnings > 0 && `⚠ ${warnings}`, cdcCount > 0 && `CDC ${cdcCount}`].filter(Boolean).join(' · ')}
         </span>}
         <FsmButton data={data} />
-        {card.hasChildren && data.onDrillDown && <button type="button" className="ip-enter summary-enter nodrag nopan"
+        {canDrillDown && <button type="button" className="ip-enter summary-enter nodrag nopan"
           title={copy.drillInto(card.subtitle, card.childCount ?? 0)} aria-label={copy.enterIp}
-          onClick={(event) => { event.stopPropagation(); data.onDrillDown?.(card.id, card.subtitle); }}>↳</button>}
+          onClick={(event) => { event.stopPropagation(); if (event.detail < 2) enter(); }}>↳</button>}
       </div>
       {(['left', 'right'] as const).flatMap((side) => {
         const sidePorts = ports.filter((port) => port.side === side);
@@ -268,7 +284,7 @@ function DetailedIpNode({ id, data, selected }: NodeProps<IpFlowNode>) {
       data-power-colored={Boolean(data.powerColor) || undefined} data-power-match={data.powerMatch}
       style={data.powerColor ? { '--power-domain': data.powerColor } as CSSProperties : undefined}
       data-health={health(card.hasError, card.hasWarning)}>
-      <div className="ip-header" onDoubleClick={canDrillDown ? (event) => {
+      <div className="ip-header nopan" onDoubleClick={canDrillDown ? (event) => {
         event.stopPropagation();
         if (event.target instanceof Element && event.target.closest('.rtl-link, .ip-enter, .ip-edit, .ip-fsm')) return;
         enter();

@@ -10,8 +10,8 @@ import { IpTreeProvider } from "./ipTreeProvider";
 import { isMissing, isProjectUri, workspaceRoot, writeTextAtomically } from "./projectPaths";
 import { RpcClient, RpcError } from "./rpcClient";
 import {
-  assertManagedOutput, originalRtlLine, PREVIEW_SCHEME, PreviewStore, readOutput, rejectExisting, sameContext, saveDraftAs,
-  savedOriginalRtl, topPortSourceKeys,
+  assertManagedOutput, nextAvailableProjectPath, normalizeSaveAsUri, originalRtlLine, PREVIEW_SCHEME, PreviewStore,
+  readOutput, rejectExisting, sameContext, saveDraftAs, savedOriginalRtl, topPortSourceKeys,
   type ManagedOutput,
 } from "./sessionStore";
 import type { LaunchCommand } from "./backendResolver";
@@ -1415,12 +1415,14 @@ export class CanvasPanel implements vscode.Disposable {
   async saveDraft(expectedContext = this.context): Promise<void> {
     const project = this.requireActiveProject(this.activeProject?.uri.fsPath);
     if (project.mode === "existing" || !project.yamlText) throw new Error("Open a serializable draft to save it as .chip.yaml.");
-    const destination = await vscode.window.showSaveDialog({
+    const defaultPath = await nextAvailableProjectPath(dirname(project.uri.fsPath), this.requireState(project).topModule);
+    const chosen = await vscode.window.showSaveDialog({
       title: "Save Draft as .chip.yaml",
-      defaultUri: vscode.Uri.file(join(dirname(project.uri.fsPath), `${this.requireState(project).topModule}.chip.yaml`)),
+      defaultUri: vscode.Uri.file(defaultPath),
       filters: { "Chip Composer YAML": ["yaml"] },
     });
-    if (!destination) return;
+    if (!chosen) return;
+    const destination = normalizeSaveAsUri(chosen);
     await this.enqueue(async () => {
       this.assertContext(expectedContext);
       if (project !== this.activeProject || project.mode === "existing") throw new Error("The active draft changed.");
@@ -2188,6 +2190,9 @@ export class CanvasPanel implements vscode.Disposable {
         if (request.ctx.sessionId === this.context?.sessionId) {
           this.postState();
           reply(false, issueFor(error));
+        }
+        if (message.type === "saveDraft") {
+          void vscode.window.showErrorMessage(errorMessage(error));
         }
       } else {
         void vscode.window.showErrorMessage(errorMessage(error));
